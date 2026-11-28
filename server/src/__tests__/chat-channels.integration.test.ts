@@ -16706,19 +16706,29 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
         const initial = await windows();
         expect(initial).toHaveLength(5);
         expect(new Set(initial.map(row => row.companyId)).size).toBe(2);
-        // Advance fake time one pass interval at a time and wait for that pass to land, so slow hosts
-        // cannot push the fake clock past the 60s recovery interval before the batches finish.
+        // A pass cancels its own timer when it starts and arms the next one only after it ends, and the
+        // row count changes BEFORE that. So never guess a step: wait until the coordinator has armed
+        // its next wake, move the fake clock exactly to that deadline, then wait for the pass to land.
+        // Real time never moves the fake clock, so a slow host cannot cross the 60s recovery interval.
+        const pollUntil = async (done: () => boolean | Promise<boolean>) => {
+          const stopAt = performance.now() + 10_000;
+          while (performance.now() < stopAt) {
+            if (await done()) return true;
+            await new Promise<void>(resolve => setImmediate(resolve));
+          }
+          return done();
+        };
         let count = initial.length;
         const startedAt = performance.now();
         while (count < 106 && performance.now() - startedAt < 120_000) {
-          await vi.advanceTimersByTimeAsync(1000);
-          const stopAt = performance.now() + 10_000;
-          let next = count;
-          while (next === count && performance.now() < stopAt) {
-            await new Promise<void>(resolve => setImmediate(resolve));
-            next = (await windows()).length;
-          }
-          if (next === count) break;
+          if (!await pollUntil(() => coordinator.nextWakeAt() !== null)) break;
+          const wake = coordinator.nextWakeAt();
+          if (wake === null || wake - Date.now() > 5000) break;
+          await vi.advanceTimersByTimeAsync(Math.max(1, wake - Date.now()));
+          const before = count;
+          let next = before;
+          await pollUntil(async () => (next = (await windows()).length) !== before);
+          if (next === before) break;
           count = next;
         }
         expect(count).toBe(106);
