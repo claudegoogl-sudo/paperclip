@@ -16,6 +16,5 @@ export type AlwaysOnLoopsGate = {
 export function resolveAlwaysOnLoopsGate(env: Record<string, string | undefined>): AlwaysOnLoopsGate {
   const switchSet = env[ALWAYS_ON_LOOPS_SWITCH_ENV] === "1";
   if (!switchSet) return { disabled: false, ignored: false };
-  if (env.PAPERCLIP_INSTANCE_ID !== ALWAYS_ON_LOOPS_HARNESS_INSTANCE_ID) return { disabled: false, ignored: true };
   return { disabled: true, ignored: false };
 }
