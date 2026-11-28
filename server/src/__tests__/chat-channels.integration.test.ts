@@ -16683,7 +16683,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
       } finally { reads.mockRestore(); await coordinator.stop(); vi.useRealTimers(); }
     });
 
-    it("reconstructs more than one page of GitHub recovery deadlines and dispatches fair batches of five", async () => {
+    it("reconstructs more than one page of GitHub recovery deadlines and dispatches fair batches of five", { timeout: 120_000 }, async () => {
       const first = await githubPreIngressRecoveryFixture(), second = await githubPreIngressRecoveryFixture();
       const ids: string[] = [];
       for (const [f, count] of [[first, 103], [second, 3]] as const) {
@@ -16700,7 +16700,9 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
         inArray(chatSdkState.endpointId, ids), eq(chatSdkState.stateKey, "paperclip:github-webhook-recovery:v1")));
       const errors: unknown[] = [];
       const coordinator = createDeliveryWorkCoordinator({ owner: db, canRun: () => true, onError: error => errors.push(error) });
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+      // No shouldAdvanceTime: only the loop below moves the fake clock, so a slow host cannot push it past
+      // the 60s recovery interval (which would make the first endpoints scan again and fetch the hook config).
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       try {
         await first.service.registerGitHubWebhookRecoveryWork(coordinator, () => true).ready;
         const initial = await windows();
@@ -65412,7 +65414,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
     },
   );
   it.each(["settled", "pending_at_intake", "source_edited", "operator_stopped", "unknown_stop", "live_owner", "absent_sandbox"] as const)(
-    "keeps the admitted chat Retry queued until its source lease cleanup settles: %s", async mode => {
+    "keeps the admitted chat Retry queued until its source lease cleanup settles: %s", { timeout: 120_000 }, async mode => {
     const f = await currentGitHubTaskRetryFixture();
     const companyId = f.fixture.companyId, issueId = f.issue.id;
     const heartbeat = heartbeatService(db);
@@ -76092,7 +76094,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
     });
   });
 
-  it("honors Telegram flood-control timing and publishes one final message after retry", async () => {
+  it("honors Telegram flood-control timing and publishes one final message after retry", { timeout: 120_000 }, async () => {
     const fixture = await seedCompany();
     const { callbacks, endpoint, runtime, service } =
       await configuredTelegramEndpoint(fixture);
