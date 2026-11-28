@@ -10,6 +10,7 @@ import { gzipSync, zstdCompressSync } from "node:zlib";
 import tar from "tar-stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { canonicalProviderPackJson } from "./remote-provider-pack-verification.js";
+import { providerPackExtractionProbe } from "./provider-pack-extraction.js";
 import { uploadVerifiedProviderPack } from "./provider-pack-upload.js";
 import * as archiveOwner from "./provider-pack-archive.js";
 import { resolveProviderPackUploadSource } from "./retained-provider-pack-source.js";
@@ -131,6 +132,10 @@ async function fixture(options: { wrongCode?: boolean; unsafeOverlay?: boolean; 
   const tarCommand = (await exec("sh", ["-c", "command -v gtar || command -v tar"])).stdout.trim();
   await fs.symlink(tarCommand, path.join(bin, "tar"));
   const execute = vi.fn(async (input: { command: string; args?: string[] }) => {
+    // The capability probe needs zstd/GNU tar on the host; the fixture extracts with the symlinked tar below, so answer the probe here.
+    if (input.command === "sh" && input.args?.[1]?.startsWith(providerPackExtractionProbe)) {
+      return { exitCode: 0, timedOut: false, stdout: "", stderr: "" };
+    }
     try {
       const result = await exec(input.command, input.args ?? [], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
       return { exitCode: 0, timedOut: false, stdout: result.stdout, stderr: result.stderr };
