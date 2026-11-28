@@ -16709,6 +16709,8 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
         // A pass cancels its own timer when it starts and arms the next one only after it ends, and the
         // row count changes BEFORE that. So never guess a step: wait until the coordinator has armed
         // its next wake, move the fake clock exactly to that deadline, then wait for the pass to land.
+        // A write that settles during a pass can arm a wake at "now"; that pass is a no-op because
+        // the minimum pass interval is not over yet, and it re-arms the real deadline.
         // Real time never moves the fake clock, so a slow host cannot cross the 60s recovery interval.
         const pollUntil = async (done: () => boolean | Promise<boolean>) => {
           const stopAt = performance.now() + 10_000;
@@ -16725,10 +16727,17 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
           const wake = coordinator.nextWakeAt();
           if (wake === null || wake - Date.now() > 5000) break;
           await vi.advanceTimersByTimeAsync(Math.max(1, wake - Date.now()));
+          // A pass ends either with new rows or, when it starts a little before its own
+          // minimum interval is over, as a no-op that arms a later wake. Both are progress.
           const before = count;
           let next = before;
-          await pollUntil(async () => (next = (await windows()).length) !== before);
-          if (next === before) break;
+          const settled = await pollUntil(async () => {
+            next = (await windows()).length;
+            if (next !== before) return true;
+            const rearmed = coordinator.nextWakeAt();
+            return rearmed !== null && rearmed !== wake;
+          });
+          if (!settled) break;
           count = next;
         }
         expect(count).toBe(106);
