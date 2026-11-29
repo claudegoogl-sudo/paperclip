@@ -76,6 +76,9 @@ test("execute renders prompt API base from adapter env PAPERCLIP_API_URL", async
       },
       config: {
         hermesCommand: cliPath,
+        // Pin the provider to an allowlisted target. Without it execute() reads the host's ~/.hermes/config.yaml
+        // (detectModel), falls back to "auto" on a clean host, and the default-deny key gate refuses to spawn.
+        provider: "anthropic",
         env: {
           PAPERCLIP_API_URL: { type: "plain", value: "http://127.0.0.1:3101" },
         },
