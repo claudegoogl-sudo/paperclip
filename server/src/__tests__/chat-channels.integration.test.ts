@@ -16710,17 +16710,21 @@ describeEmbeddedPostgres("chat channel control-plane integration", { timeout: 12
         expect(initial).toHaveLength(5);
         expect(new Set(initial.map(row => row.companyId)).size).toBe(2);
         // Drive the fake clock by the coordinator's own wake time: wait (real time) until the current pass is idle
-        // and the next wake is armed, then advance exactly to it. Total fake time stays one pass interval per
-        // batch, so a slow host cannot push the clock past the 60s recovery interval (a rescan would fetch the
-        // hook config).
+        // and the next wake is armed, then advance exactly to it. vi.waitFor is not used here because it advances
+        // fake timers on every poll, which on a slow host pushes the clock past the 60s recovery interval (a
+        // rescan would then fetch the hook config).
+        const settled = async (ready: () => boolean) => {
+          const stopAt = performance.now() + 120_000;
+          while (!ready()) {
+            if (performance.now() > stopAt) throw new Error("recovery pass did not settle");
+            await new Promise<void>(resolve => setImmediate(resolve));
+          }
+        };
         let count = initial.length;
         for (let pass = 0; count < 106 && pass < 100; pass += 1) {
-          await vi.waitFor(() => {
-            expect(idleWorkSnapshot().active).toBe(0);
-            expect(coordinator.nextWakeAt()).not.toBeNull();
-          }, { timeout: 60_000, interval: 20 });
+          await settled(() => idleWorkSnapshot().active === 0 && coordinator.nextWakeAt() !== null);
           await vi.advanceTimersByTimeAsync(Math.max(0, coordinator.nextWakeAt()! - Date.now()));
-          await vi.waitFor(() => expect(idleWorkSnapshot().active).toBe(0), { timeout: 60_000, interval: 20 });
+          await settled(() => idleWorkSnapshot().active === 0);
           count = (await windows()).length;
         }
         expect(count).toBe(106);
