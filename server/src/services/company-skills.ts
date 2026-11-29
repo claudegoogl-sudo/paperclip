@@ -3056,18 +3056,22 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     }
   }
 
+  async function dbgT<T>(label: string, work: () => Promise<T>): Promise<T> {
+    const t0 = Date.now();
+    try { return await work(); } finally { const d = Date.now() - t0; if (d >= 50) console.error(`SKILLDBG ${label} ${d}ms`); }
+  }
   async function ensureBundledSkills(companyId: string) {
     // Onboarding owns this skill's wording. The server build copies this asset
     // directory into dist, so it uses the same import path in source and npm.
-    const firstTaskSkill = await readLocalSkillImportFromDirectory(
+    const firstTaskSkill = await dbgT("firstTask.read", () => readLocalSkillImportFromDirectory(
       companyId,
       fileURLToPath(new URL("../onboarding-assets/first-task/skills/first-task/", import.meta.url)),
       { metadata: { sourceKind: "paperclip_bundled" } },
-    );
+    ));
     for (const skillsRoot of resolveBundledSkillsRoot()) {
       const stats = await fs.stat(skillsRoot).catch(() => null);
       if (!stats?.isDirectory()) continue;
-      const bundledSkills = await readLocalSkillImports(companyId, skillsRoot)
+      const bundledSkills = await dbgT("readLocalSkillImports", () => readLocalSkillImports(companyId, skillsRoot))
         .then((skills) => skills.map((skill) => ({
           ...skill,
           key: deriveCanonicalSkillKey(companyId, {
@@ -3084,7 +3088,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
         })))
         .catch(() => [] as ImportedSkill[]);
       if (bundledSkills.length === 0) continue;
-      return upsertImportedSkills(companyId, [...bundledSkills, firstTaskSkill], db, { includeFolderPath: false });
+      return dbgT("upsert.bundled", () => upsertImportedSkills(companyId, [...bundledSkills, firstTaskSkill], db, { includeFolderPath: false }));
     }
     return upsertImportedSkills(companyId, [firstTaskSkill], db, { includeFolderPath: false });
   }
@@ -6386,7 +6390,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     for (const skill of imported) {
       assertImportedSkillKeyAllowed(skill);
       assertImportedSkillSourceAllowed(skill);
-      const existing = options.bases?.get(skill.key) ?? await getByKey(companyId, skill.key, database, options);
+      const existing = options.bases?.get(skill.key) ?? await dbgT(`getByKey ${skill.key}`, () => getByKey(companyId, skill.key, database, options));
       const existingMeta = existing ? getSkillMeta(existing) : {};
       const incomingMeta = skill.metadata && isPlainRecord(skill.metadata) ? skill.metadata : {};
       const incomingOwner = asString(incomingMeta.owner);
@@ -6416,7 +6420,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
       const bundledCategory = paperclipBundledFolderCategory(skill.key, incomingMeta);
       let bundledFolder = bundledCategory ? bundledFolders.get(bundledCategory) : undefined;
       if (bundledCategory && !bundledFolder) {
-        bundledFolder = await folderSvc.ensureBundledCategory(companyId, bundledFolderLabel(bundledCategory));
+        bundledFolder = await dbgT("ensureBundledCategory", () => folderSvc.ensureBundledCategory(companyId, bundledFolderLabel(bundledCategory)));
         bundledFolders.set(bundledCategory, bundledFolder);
       }
       const projectId = asString(incomingMeta.projectId);
@@ -6451,17 +6455,17 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
         updatedAt: new Date(),
       };
       const files = options.snapshots?.get(skill.key) ?? (incomingKind === "paperclip_bundled" && skill.sourceLocator
-        ? await collectVersionFileInventoryFromDirectory(normalizeSourceLocatorDirectory(skill.sourceLocator)!) : undefined);
+        ? await dbgT(`collectInv ${skill.key}`, () => collectVersionFileInventoryFromDirectory(normalizeSourceLocatorDirectory(skill.sourceLocator)!)) : undefined);
       if (files) {
-        const candidate = await managedContent.prepare(companyId, files);
-        const saved = existing
+        const candidate = await dbgT(`prepare ${skill.key}`, () => managedContent.prepare(companyId, files));
+        const saved = await dbgT(`save ${skill.key}`, async () => existing
           ? await managedContent.publish(existing, candidate, values, { type: "system" }, {
             ...options.publication, reuseCurrentVersion: true, validate: async tx => {
               await visibility(tx).assertSkill(companyId, existing.id);
               await options.publication?.validate?.(tx);
             },
           })
-          : await managedContent.create(values, candidate, { type: "system" }, options.publication);
+          : await managedContent.create(values, candidate, { type: "system" }, options.publication));
         out.push(toCompanySkill(saved.skill));
         continue;
       }
