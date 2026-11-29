@@ -641,6 +641,16 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       );
   }
 
+  // These suites exercise run scheduling and recovery, not skill packaging. Upstream's external skill package
+  // storage (tar, upload, verify, extract per bundled skill) costs about 3 s per fresh company on a small host
+  // and would consume the suites' short run-start windows. The documented escape hatch skips only that step.
+  const previousSkillPackageStorage = process.env.PAPERCLIP_SKILL_PACKAGE_STORAGE_ENABLED;
+  beforeAll(() => { process.env.PAPERCLIP_SKILL_PACKAGE_STORAGE_ENABLED = "false"; });
+  afterAll(() => {
+    if (previousSkillPackageStorage === undefined) delete process.env.PAPERCLIP_SKILL_PACKAGE_STORAGE_ENABLED;
+    else process.env.PAPERCLIP_SKILL_PACKAGE_STORAGE_ENABLED = previousSkillPackageStorage;
+  });
+
   beforeAll(async () => {
     if (externalTestDatabaseUrl) {
       db = createDb(externalTestDatabaseUrl);
@@ -4580,7 +4590,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     });
   });
 
-  it.only("persists codex_local spawn identity before hot restart and never loses the live run for missing metadata", async () => {
+  it("persists codex_local spawn identity before hot restart and never loses the live run for missing metadata", async () => {
     let releaseAdapter!: () => void;
     const adapterRelease = new Promise<void>(resolve => { releaseAdapter = resolve; });
     let spawnedPid: number | null = null;
@@ -5330,7 +5340,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
   });
 
-  it.only("schedules bounded retries for failed accepted interaction continuation wakes", async () => {
+  it("schedules bounded retries for failed accepted interaction continuation wakes", async () => {
     const { companyId, agentId, runId, wakeupRequestId, issueId } =
       await seedQueuedIssueRunFixture();
     const interactionId = randomUUID();
@@ -5991,7 +6001,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(notice?.body).not.toContain("secret/env bindings");
   });
 
-  it.only("escalates (does not retry) an accepted-interaction-continuation setup failure whose message matches neither retryable pattern", async () => {
+  it("escalates (does not retry) an accepted-interaction-continuation setup failure whose message matches neither retryable pattern", async () => {
     // Negative-case counterpart to "schedules an infra retry for a setup
     // failure caused by a transient sandbox provider worker restart" above.
     // The injected failure message is the real *permanent* "provider not
@@ -8632,7 +8642,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     }
   });
 
-  it.only.each([false, true])("dispatches interrupted CLI input and cleans up early fixture exits (%s)", async (earlyExit) => {
+  it.each([false, true])("dispatches interrupted CLI input and cleans up early fixture exits (%s)", async (earlyExit) => {
     const actualProcess = await vi.importActual<typeof import("../adapters/process/execute.js")>("../adapters/process/execute.js");
     const { companyId, agentId, issueId, runId } = await seedRunFixture({
       runtimeMode: "legacy", adapterType: "codex_local", agentStatus: "idle", runStatus: "queued",
@@ -13213,7 +13223,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     },
   );
 
-  it.only.each(["issue", "wake", "run", "native", "close", "cancel"] as const)(
+  it.each(["issue", "wake", "run", "native", "close", "cancel"] as const)(
     "rechecks admission after transient database contention: %s",
     async (mode) => {
       const source = await seedCommittedChatControlStop();
