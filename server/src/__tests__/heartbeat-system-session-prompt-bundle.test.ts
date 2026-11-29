@@ -161,10 +161,18 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
+    // Drain the heartbeat service's own in-flight wakeups and run executions
+    // before the TRUNCATE. Run status alone is not enough: the finalize tail
+    // (session/runtime-state upserts, run events, activity log) can still hold
+    // row/relation locks after status flips, and that is what deadlocks with the
+    // TRUNCATE's AccessExclusive locks even when this file runs alone. The retry
+    // in cleanupFixture stays as a backstop.
+    await heartbeat.drainActiveRunExecutions();
     await cleanupFixture(db);
   });
 
   afterAll(async () => {
+    await heartbeat?.drainActiveRunExecutions();
     await tempDb?.cleanup();
   });
 
