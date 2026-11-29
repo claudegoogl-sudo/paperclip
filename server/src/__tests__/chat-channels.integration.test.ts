@@ -16708,19 +16708,18 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
         const initial = await windows();
         expect(initial).toHaveLength(5);
         expect(new Set(initial.map(row => row.companyId)).size).toBe(2);
-        // Advance fake time one pass interval at a time and wait for that pass to land, so slow hosts
-        // cannot push the fake clock past the 60s recovery interval before the batches finish.
+        // Advance fake time one pass interval at a time (the pass spacing is 1s) and give each pass up to 1.5s of
+        // real time to land. The cap keeps total fake time under the 60s recovery interval, so slow hosts
+        // cannot make the first endpoints scan again (which would fetch the hook config).
         let count = initial.length;
-        const startedAt = performance.now();
-        while (count < 106 && performance.now() - startedAt < 120_000) {
+        for (let advances = 0; count < 106 && advances < 50; advances += 1) {
           await vi.advanceTimersByTimeAsync(1000);
-          const stopAt = performance.now() + 10_000;
+          const stopAt = performance.now() + 1_500;
           let next = count;
           while (next === count && performance.now() < stopAt) {
             await new Promise<void>(resolve => setImmediate(resolve));
             next = (await windows()).length;
           }
-          if (next === count) break;
           count = next;
         }
         expect(count).toBe(106);

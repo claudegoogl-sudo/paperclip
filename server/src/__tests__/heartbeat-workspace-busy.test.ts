@@ -96,7 +96,8 @@ describe("computeWorkspaceBusyRetryDelayMs", () => {
   });
 });
 
-describeEmbeddedPostgres("shared-workspace run serialization", () => {
+// Embedded-postgres fixtures exceed the global 15s budget on a loaded runner.
+describeEmbeddedPostgres("shared-workspace run serialization", { timeout: 120_000 }, () => {
   let db!: ReturnType<typeof createDb>;
   let heartbeat!: ReturnType<typeof heartbeatService>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
@@ -902,7 +903,7 @@ describeEmbeddedPostgres("shared-workspace run serialization", () => {
         .toHaveLength(0);
     });
 
-    it("hands the workspace to three waiting siblings in arrival order, one writer at a time", { timeout: 120_000 }, async () => {
+    it("hands the workspace to three waiting siblings in arrival order, one writer at a time", async () => {
       const fixture = await seedInheritedWorkspace();
       const [issueRow] = await db.select().from(issues).where(eq(issues.id, fixture.issueId));
       const thirdAgentId = randomUUID();
