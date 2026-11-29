@@ -16709,22 +16709,22 @@ describeEmbeddedPostgres("chat channel control-plane integration", { timeout: 12
         const initial = await windows();
         expect(initial).toHaveLength(5);
         expect(new Set(initial.map(row => row.companyId)).size).toBe(2);
-        // Drive the fake clock by the coordinator's own wake time: wait (real time) until the current pass is idle
-        // and the next wake is armed, then advance exactly to it. vi.waitFor is not used here because it advances
-        // fake timers on every poll, which on a slow host pushes the clock past the 60s recovery interval (a
-        // rescan would then fetch the hook config).
-        const settled = async (ready: () => boolean) => {
+        // Move the fake clock only while the coordinator is idle, in small steps, with a hard cap well under the 60s
+        // recovery interval. A rescan of an early endpoint (which would fetch the hook config) needs 60s of fake
+        // time, so a slow host can only make this test slower, never move the clock past the interval. vi.waitFor
+        // is not used because it advances fake timers on every poll.
+        const idle = async () => {
           const stopAt = performance.now() + 300_000;
-          while (!ready()) {
+          while (idleWorkSnapshot().active !== 0) {
             if (performance.now() > stopAt) throw new Error("recovery pass did not settle");
             await new Promise<void>(resolve => setImmediate(resolve));
           }
         };
         let count = initial.length;
-        for (let pass = 0; count < 106 && pass < 100; pass += 1) {
-          await settled(() => idleWorkSnapshot().active === 0 && coordinator.nextWakeAt() !== null);
-          await vi.advanceTimersByTimeAsync(Math.max(0, coordinator.nextWakeAt()! - Date.now()));
-          await settled(() => idleWorkSnapshot().active === 0);
+        for (let advanced = 0; count < 106 && advanced < 50_000; advanced += 50) {
+          await idle();
+          await vi.advanceTimersByTimeAsync(50);
+          await idle();
           count = (await windows()).length;
         }
         expect(count).toBe(106);
