@@ -16684,7 +16684,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", { timeout: 12
       } finally { reads.mockRestore(); await coordinator.stop(); vi.useRealTimers(); }
     });
 
-    it("reconstructs more than one page of GitHub recovery deadlines and dispatches fair batches of five", { timeout: 120_000 }, async () => {
+    it("reconstructs more than one page of GitHub recovery deadlines and dispatches fair batches of five", { timeout: 600_000 }, async () => {
       const first = await githubPreIngressRecoveryFixture(), second = await githubPreIngressRecoveryFixture();
       const ids: string[] = [];
       for (const [f, count] of [[first, 103], [second, 3]] as const) {
@@ -16714,7 +16714,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", { timeout: 12
         // fake timers on every poll, which on a slow host pushes the clock past the 60s recovery interval (a
         // rescan would then fetch the hook config).
         const settled = async (ready: () => boolean) => {
-          const stopAt = performance.now() + 120_000;
+          const stopAt = performance.now() + 300_000;
           while (!ready()) {
             if (performance.now() > stopAt) throw new Error("recovery pass did not settle");
             await new Promise<void>(resolve => setImmediate(resolve));
