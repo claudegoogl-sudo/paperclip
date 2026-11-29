@@ -61,6 +61,8 @@ import { buildSlackAppManifest, SLACK_MANAGER_SCOPES } from "@paperclipai/shared
 import { registerChatActionWork, dueChatAction } from "../services/chat-action-work.js";
 import { chatRunMilestoneWork } from "../services/chat-run-milestone-work.js";
 import { createDeliveryWorkCoordinator } from "../services/delivery-work-coordinator.js";
+import { githubWebhookRecoverySchedule } from "../services/chat-channels/github/webhook-recovery-schedule.js";
+import { registerGitHubWebhookRecoveryWork } from "../services/chat-channels/github/webhook-recovery-work.js";
 import { registerChatDeliveryWork } from "../services/chat-delivery-work.js";
 import { notifyChatPublicationWork, notifyChatActionWork, CHAT_ACTION_QUEUES } from "../services/chat-work-notifications.js";
 import { DELIVERY_QUEUES, subscribeDeliveryWork } from "../services/delivery-work-notifications.js";
@@ -16684,7 +16686,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", { timeout: 12
       } finally { reads.mockRestore(); await coordinator.stop(); vi.useRealTimers(); }
     });
 
-    it("reconstructs more than one page of GitHub recovery deadlines and dispatches fair batches of five", { timeout: 600_000 }, async () => {
+    it("reconstructs more than one page of GitHub recovery deadlines and dispatches fair batches of five", { timeout: 180_000 }, async () => {
       const first = await githubPreIngressRecoveryFixture(), second = await githubPreIngressRecoveryFixture();
       const ids: string[] = [];
       for (const [f, count] of [[first, 103], [second, 3]] as const) {
@@ -16697,39 +16699,54 @@ describeEmbeddedPostgres("chat channel control-plane integration", { timeout: 12
           publicId: copy.id, botExternalId: copy.appId, botUsername: "recovery-" + copy.id })));
         ids.push(...copies.map(copy => copy.id));
       }
-      const windows = () => db.select({ companyId: chatSdkState.companyId }).from(chatSdkState).where(and(
-        inArray(chatSdkState.endpointId, ids), eq(chatSdkState.stateKey, "paperclip:github-webhook-recovery:v1")));
+      // Drive the real deadline pass with real timers and the real reconstruction query (the page loader of the
+      // recovery schedule). Only the per-endpoint recovery check is replaced by a recorder, so the test does not
+      // depend on a fake clock, on the 60s recovery interval, or on the process-wide idle counter.
+      const schedule = githubWebhookRecoverySchedule(db, {
+        runtimeGeneration: () => 0, credentialFingerprint: () => "",
+        getWebhookPublicBaseUrl: () => "https://paperclip.example", recover: async () => undefined,
+      });
+      // More than one page (100 rows) of deadlines is reconstructed.
+      const loaded = await schedule.load(undefined, () => true);
+      expect(ids).toHaveLength(106);
+      expect(loaded.length).toBeGreaterThanOrEqual(ids.length);
+      const companyOf = new Map(loaded.map(entry => [entry.id, entry.companyId]));
+      for (const id of ids) expect(companyOf.has(id)).toBe(true);
+      expect(new Set(ids.map(id => companyOf.get(id))).size).toBe(2);
+      // Checks of one dispatched batch run back to back in microtasks. The next batch waits for a later pass, so a
+      // macrotask boundary (setImmediate) separates batches without any timing threshold.
+      const batches: string[][] = [];
+      let open = false;
       const errors: unknown[] = [];
       const coordinator = createDeliveryWorkCoordinator({ owner: db, canRun: () => true, onError: error => errors.push(error) });
-      // No shouldAdvanceTime: only the loop below moves the fake clock, so a slow host cannot push it past
-      // the 60s recovery interval (which would make the first endpoints scan again and fetch the hook config).
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       try {
-        await first.service.registerGitHubWebhookRecoveryWork(coordinator, () => true).ready;
-        const initial = await windows();
-        expect(initial).toHaveLength(5);
-        expect(new Set(initial.map(row => row.companyId)).size).toBe(2);
-        // Move the fake clock only while the coordinator is idle, in small steps, with a hard cap well under the 60s
-        // recovery interval. A rescan of an early endpoint (which would fetch the hook config) needs 60s of fake
-        // time, so a slow host can only make this test slower, never move the clock past the interval. vi.waitFor
-        // is not used because it advances fake timers on every poll.
-        const idle = async () => {
-          const stopAt = performance.now() + 300_000;
-          while (idleWorkSnapshot().active !== 0) {
-            if (performance.now() > stopAt) throw new Error("recovery pass did not settle");
-            await new Promise<void>(resolve => setImmediate(resolve));
-          }
-        };
-        let count = initial.length;
-        for (let advanced = 0; count < 106 && advanced < 50_000; advanced += 50) {
-          await idle();
-          await vi.advanceTimersByTimeAsync(50);
-          await idle();
-          count = (await windows()).length;
+        await registerGitHubWebhookRecoveryWork(coordinator, {
+          load: schedule.load,
+          check: async id => {
+            if (!open) { open = true; batches.push([]); setImmediate(() => { open = false; }); }
+            batches[batches.length - 1].push(id);
+            return null;
+          },
+        }, () => true).ready;
+        await vi.waitFor(() => expect(batches.flat().length).toBeGreaterThanOrEqual(loaded.length),
+          { timeout: 150_000, interval: 200 });
+        const checked = batches.flat();
+        expect(new Set(checked).size).toBe(checked.length);
+        for (const id of ids) expect(checked.filter(item => item === id)).toHaveLength(1);
+        // Batches of five, the last one holds the rest.
+        expect(batches.length).toBe(Math.ceil(checked.length / 5));
+        for (const batch of batches.slice(0, -1)) expect(batch).toHaveLength(5);
+        // Fair: while both companies still have due endpoints, every batch serves both.
+        const remaining = new Map<string, number>();
+        for (const id of checked) remaining.set(companyOf.get(id)!, (remaining.get(companyOf.get(id)!) ?? 0) + 1);
+        for (const batch of batches) {
+          const served = new Set(batch.map(id => companyOf.get(id)));
+          const waiting = [...remaining.values()].filter(count => count > 0).length;
+          if (waiting >= 2) expect(served.size).toBeGreaterThanOrEqual(2);
+          for (const id of batch) remaining.set(companyOf.get(id)!, remaining.get(companyOf.get(id)!)! - 1);
         }
-        expect(count).toBe(106);
-        expect(first.requests).toEqual([]); expect(second.requests).toEqual([]); expect(errors).toEqual([]);
-      } finally { await coordinator.stop(); vi.useRealTimers(); }
+        expect(errors).toEqual([]);
+      } finally { await coordinator.stop(); }
     });
 
     it.each([
