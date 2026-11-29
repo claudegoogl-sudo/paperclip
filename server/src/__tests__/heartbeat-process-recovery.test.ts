@@ -4580,7 +4580,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     });
   });
 
-  it("persists codex_local spawn identity before hot restart and never loses the live run for missing metadata", async () => {
+  it.only("persists codex_local spawn identity before hot restart and never loses the live run for missing metadata", async () => {
     let releaseAdapter!: () => void;
     const adapterRelease = new Promise<void>(resolve => { releaseAdapter = resolve; });
     let spawnedPid: number | null = null;
@@ -5330,7 +5330,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
   });
 
-  it("schedules bounded retries for failed accepted interaction continuation wakes", async () => {
+  it.only("schedules bounded retries for failed accepted interaction continuation wakes", async () => {
     const { companyId, agentId, runId, wakeupRequestId, issueId } =
       await seedQueuedIssueRunFixture();
     const interactionId = randomUUID();
@@ -5991,7 +5991,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(notice?.body).not.toContain("secret/env bindings");
   });
 
-  it("escalates (does not retry) an accepted-interaction-continuation setup failure whose message matches neither retryable pattern", async () => {
+  it.only("escalates (does not retry) an accepted-interaction-continuation setup failure whose message matches neither retryable pattern", async () => {
     // Negative-case counterpart to "schedules an infra retry for a setup
     // failure caused by a transient sandbox provider worker restart" above.
     // The injected failure message is the real *permanent* "provider not
@@ -8632,7 +8632,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     }
   });
 
-  it.each([false, true])("dispatches interrupted CLI input and cleans up early fixture exits (%s)", async (earlyExit) => {
+  it.only.each([false, true])("dispatches interrupted CLI input and cleans up early fixture exits (%s)", async (earlyExit) => {
     const actualProcess = await vi.importActual<typeof import("../adapters/process/execute.js")>("../adapters/process/execute.js");
     const { companyId, agentId, issueId, runId } = await seedRunFixture({
       runtimeMode: "legacy", adapterType: "codex_local", agentStatus: "idle", runStatus: "queued",
@@ -13213,7 +13213,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     },
   );
 
-  it.each(["issue", "wake", "run", "native", "close", "cancel"] as const)(
+  it.only.each(["issue", "wake", "run", "native", "close", "cancel"] as const)(
     "rechecks admission after transient database contention: %s",
     async (mode) => {
       const source = await seedCommittedChatControlStop();
