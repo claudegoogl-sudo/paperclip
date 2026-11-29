@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agentRuntimeState,
+  agentWakeupRequests,
   agentTaskSessions,
   agents,
   authUsers,
@@ -112,6 +113,40 @@ async function cleanupFixture(db: ReturnType<typeof createDb>) {
   }
 }
 
+// Polls until the heartbeat service has been quiet for QUIET_POLLS consecutive
+// polls (see afterEach). Bounded: it gives up after about 10 s and lets the
+// drain + the deadlock-tolerant cleanup below decide, so a stuck row never hangs
+// the suite.
+async function waitForHeartbeatQuiet(db: ReturnType<typeof createDb>) {
+  const QUIET_POLLS = 5;
+  let quietPolls = 0;
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const runs = await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns);
+    const activeRun = runs.some((run) => run.status === "queued" || run.status === "running");
+    const wakes = await db
+      .select({ status: agentWakeupRequests.status })
+      .from(agentWakeupRequests)
+      .where(inArray(agentWakeupRequests.status, ["queued", "claimed", "deferred_issue_execution"]));
+    const busyBackends = await db.execute<{ n: number }>(sql`
+      select count(*)::int as n
+      from pg_stat_activity
+      where datname = current_database()
+        and pid <> pg_backend_pid()
+        and backend_type = 'client backend'
+        and state is not null
+        and state <> 'idle'
+    `);
+    const busy = Number(busyBackends[0]?.n ?? 0) > 0;
+    if (!activeRun && wakes.length === 0 && !busy) {
+      quietPolls += 1;
+      if (quietPolls >= QUIET_POLLS) return;
+    } else {
+      quietPolls = 0;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 async function waitForCondition(fn: () => Promise<boolean>, timeoutMs = 5_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -145,22 +180,14 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
     adapterPromptBundleKey = "bundle-A";
     observedRuntimeSessionParams.length = 0;
     runningProcesses.clear();
-    // Require several consecutive idle polls: a run's status flips to succeeded
-    // just before its finalize writes commit, so a single idle read is not proof
-    // the finalize tail has drained.
-    let idlePolls = 0;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const runs = await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns);
-      const active = runs.some((run) => run.status === "queued" || run.status === "running");
-      if (!active) {
-        idlePolls += 1;
-        if (idlePolls >= 3) break;
-      } else {
-        idlePolls = 0;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Wait until the heartbeat service is quiet for several consecutive polls.
+    // Run status alone is not proof: a run's status flips to succeeded just
+    // before its finalize writes commit, and the wake-queue / work-intent outbox
+    // and recovery paths can still write after that. Quiet means: no queued or
+    // running run, no pending wake request (queued, claimed or deferred), and no
+    // other backend of this database executing a statement or holding an open
+    // transaction (that last check covers write paths this test does not name).
+    await waitForHeartbeatQuiet(db);
     // Drain the heartbeat service's own in-flight wakeups and run executions
     // before the TRUNCATE. Run status alone is not enough: the finalize tail
     // (session/runtime-state upserts, run events, activity log) can still hold
