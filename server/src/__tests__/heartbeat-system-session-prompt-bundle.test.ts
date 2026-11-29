@@ -90,11 +90,24 @@ async function cleanupFixture(db: ReturnType<typeof createDb>) {
       `));
       return;
     } catch (error) {
+      // Each test file owns its own embedded Postgres cluster, so there is no
+      // cross-file lock contention. The contention is inside this file: a late
+      // heartbeat finalize write holds a lock the TRUNCATE (AccessExclusive)
+      // needs, while it waits for a lock the TRUNCATE already holds. Postgres
+      // aborts one side with 40P01 "deadlock detected". The failed TRUNCATE is
+      // atomic (nothing is deleted), so the retry is safe. The jittered backoff
+      // lets the late writer's transaction commit before the next attempt.
+      const code = (error as { code?: string; cause?: { code?: string } } | null)?.code
+        ?? (error as { cause?: { code?: string } } | null)?.cause?.code;
+      const message = error instanceof Error ? error.message : "";
+      const causeMessage = error instanceof Error && error.cause instanceof Error ? error.cause.message : "";
+      const isDeadlock =
+        code === "40P01" || message.includes("deadlock detected") || causeMessage.includes("deadlock detected");
       const isLateWriteRace =
         error instanceof Error &&
-        (error.message.includes("foreign key constraint") || error.message.includes("_fk"));
-      if (!isLateWriteRace || attempt === 9) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+        (message.includes("foreign key constraint") || message.includes("_fk"));
+      if (!(isLateWriteRace || isDeadlock) || attempt === 9) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100 + Math.floor(Math.random() * 100)));
     }
   }
 }
