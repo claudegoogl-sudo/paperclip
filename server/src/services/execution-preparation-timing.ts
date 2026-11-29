@@ -186,6 +186,7 @@ export function drainRunPreparationPhases(runId: string): RecordedPreparationPha
 function measure<T>(runId: string, name: string, work: () => T | Promise<T>, independent = false, counts: { fileCount?: number; bytes?: number } = {}, activeParent?: Context): Promise<T> {
   const startedAtMs = Date.now();
   const operation = measureTraced(runId, name, work, independent, counts, activeParent);
+  operation.then(() => { const d = Date.now() - startedAtMs; if (d >= 100) console.error(`PHASEDBG ${runId.slice(0, 8)} ${name} ${d}ms`); }, () => undefined);
   // Only pre-dispatch preparation reaches the run log here; execution attempts
   // and runtime timings belong to the turn, not to the next attempt's prepare.
   if (isPreparationPhaseName(name)) operation.then(
