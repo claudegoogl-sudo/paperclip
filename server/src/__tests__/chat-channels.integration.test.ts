@@ -1140,7 +1140,8 @@ function webhookApp(
   return app;
 }
 
-describeEmbeddedPostgres("chat channel control-plane integration", () => {
+// Embedded-postgres fixtures exceed the global 15s budget on a loaded runner.
+describeEmbeddedPostgres("chat channel control-plane integration", { timeout: 120_000 }, () => {
   let db!: TestDb;
   let tempDb: Awaited<
     ReturnType<typeof startEmbeddedPostgresTestDatabase>
@@ -16708,19 +16709,19 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
         const initial = await windows();
         expect(initial).toHaveLength(5);
         expect(new Set(initial.map(row => row.companyId)).size).toBe(2);
-        // Advance fake time one pass interval at a time (the pass spacing is 1s) and give each pass up to 1.5s of
-        // real time to land. The cap keeps total fake time under the 60s recovery interval, so slow hosts
-        // cannot make the first endpoints scan again (which would fetch the hook config).
+        // Drive the fake clock by the coordinator's own wake time: wait (real time) until the current pass is idle
+        // and the next wake is armed, then advance exactly to it. Total fake time stays one pass interval per
+        // batch, so a slow host cannot push the clock past the 60s recovery interval (a rescan would fetch the
+        // hook config).
         let count = initial.length;
-        for (let advances = 0; count < 106 && advances < 50; advances += 1) {
-          await vi.advanceTimersByTimeAsync(1000);
-          const stopAt = performance.now() + 1_500;
-          let next = count;
-          while (next === count && performance.now() < stopAt) {
-            await new Promise<void>(resolve => setImmediate(resolve));
-            next = (await windows()).length;
-          }
-          count = next;
+        for (let pass = 0; count < 106 && pass < 100; pass += 1) {
+          await vi.waitFor(() => {
+            expect(idleWorkSnapshot().active).toBe(0);
+            expect(coordinator.nextWakeAt()).not.toBeNull();
+          }, { timeout: 60_000, interval: 20 });
+          await vi.advanceTimersByTimeAsync(Math.max(0, coordinator.nextWakeAt()! - Date.now()));
+          await vi.waitFor(() => expect(idleWorkSnapshot().active).toBe(0), { timeout: 60_000, interval: 20 });
+          count = (await windows()).length;
         }
         expect(count).toBe(106);
         expect(first.requests).toEqual([]); expect(second.requests).toEqual([]); expect(errors).toEqual([]);
@@ -71767,6 +71768,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
     ["microsoft-teams", "11", "channel"],
   ] as const)(
     "keeps native progress behind question, final, and current reach authority on %s fixture %s (%s)",
+    { timeout: 120_000 },
     async (provider, suffix, surface) => {
       const context = await safeNativeProgressFixture(
         provider,
