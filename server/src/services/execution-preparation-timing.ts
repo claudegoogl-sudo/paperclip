@@ -285,6 +285,7 @@ export function measureRunPhase<T>(phase: ExecutionPhase, work: () => T | Promis
       outcome = "ok";
       return value;
     } finally {
+      if (Date.now() - startedAtMs >= 100) console.error(`PHASEDBG ${owned.runId.slice(0, 8)} step ${phase} ${Date.now() - startedAtMs}ms`);
       if (recordedRunId) recordPreparationPhase(recordedRunId, { name: phase, startedAtMs, endedAtMs: Date.now(), outcome });
     }
   });
