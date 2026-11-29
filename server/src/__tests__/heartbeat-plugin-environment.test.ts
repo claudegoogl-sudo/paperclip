@@ -74,6 +74,16 @@ describeEmbeddedPostgres("heartbeat plugin environments", () => {
     });
   }
 
+  // These suites exercise run scheduling and recovery, not skill packaging. Upstream's external skill package
+  // storage (tar, upload, verify, extract per bundled skill) costs about 3 s per fresh company on a small host
+  // and would consume the suites' short run-start windows. The documented escape hatch skips only that step.
+  const previousSkillPackageStorage = process.env.PAPERCLIP_SKILL_PACKAGE_STORAGE_ENABLED;
+  beforeAll(() => { process.env.PAPERCLIP_SKILL_PACKAGE_STORAGE_ENABLED = "false"; });
+  afterAll(() => {
+    if (previousSkillPackageStorage === undefined) delete process.env.PAPERCLIP_SKILL_PACKAGE_STORAGE_ENABLED;
+    else process.env.PAPERCLIP_SKILL_PACKAGE_STORAGE_ENABLED = previousSkillPackageStorage;
+  });
+
   beforeAll(async () => {
     const started = await startEmbeddedPostgresTestDatabase("heartbeat-plugin-environment");
     stopDb = started.cleanup;
