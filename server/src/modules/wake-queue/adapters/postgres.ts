@@ -205,6 +205,7 @@ export type WakeQueuePostgresAdapterDeps = {
   resolveResponsibleUserId: WakeQueueHost["resolveResponsibleUserId"];
   getRoutineEnv: WakeQueueHost["getRoutineEnv"];
   resolveSessionBeforeForWakeup: WakeQueueHost["resolveSessionBeforeForWakeup"];
+  failedRunRetryBudgetSpent?: WakeQueueHost["failedRunRetryBudgetSpent"];
 };
 
 function buildHost(_tx: Db, deps: WakeQueuePostgresAdapterDeps): WakeQueueHost {
@@ -212,6 +213,7 @@ function buildHost(_tx: Db, deps: WakeQueuePostgresAdapterDeps): WakeQueueHost {
     resolveResponsibleUserId: deps.resolveResponsibleUserId,
     getRoutineEnv: deps.getRoutineEnv,
     resolveSessionBeforeForWakeup: deps.resolveSessionBeforeForWakeup,
+    ...(deps.failedRunRetryBudgetSpent ? { failedRunRetryBudgetSpent: deps.failedRunRetryBudgetSpent } : {}),
   };
 }
 

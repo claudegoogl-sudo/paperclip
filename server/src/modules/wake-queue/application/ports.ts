@@ -76,6 +76,12 @@ export interface WakeQueueHost {
     agentId: string;
     taskKey: string | null;
   }): Promise<string | null>;
+  /**
+   * True when a failed run has already spent its durable retry budget. The
+   * retry budget lives in `services/heartbeat/retries.ts`; the module receives
+   * it here so the application layer never imports a service.
+   */
+  failedRunRetryBudgetSpent?(run: RunSnapshot): boolean;
 }
 
 export type DeferredWakeCandidate = {

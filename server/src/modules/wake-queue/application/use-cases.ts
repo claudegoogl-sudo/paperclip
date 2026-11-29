@@ -1,4 +1,3 @@
-import { failedRunRetryBudgetSpent } from "../../../services/heartbeat/retries.js";
 import { readWakeChatConversationId } from "../../run-dispatch/index.js";
 import { enrichPromotedWakeContext, wakeMustNotJoinActiveRun } from "../domain/context.js";
 import {
@@ -640,7 +639,7 @@ async function runReleaseRecoveryTail(
       automaticRecoveryAlreadyFailed: didAutomaticRecoveryFail(
         run,
         expectedRetryReason,
-      ) || (run.errorCode === "process_lost" && failedRunRetryBudgetSpent(run)),
+      ) || (run.errorCode === "process_lost" && (host.failedRunRetryBudgetSpent?.(run) ?? false)),
       sourceRequiresExplicitRecovery,
     },
     shared: {

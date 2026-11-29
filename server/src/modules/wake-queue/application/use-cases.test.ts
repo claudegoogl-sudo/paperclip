@@ -740,6 +740,27 @@ describe("releaseIssueExecution", () => {
     }
   });
 
+  it("asks the host retry budget before queuing an immediate successor for a process-lost run", async () => {
+    const spentTransaction = createFakeTransaction();
+    const spent = vi.fn((_run: RunSnapshot) => true);
+    const spentResult = await createReleaseIssueExecution({
+      issueLock: createFakeIssueLock(createFakeHost({ failedRunRetryBudgetSpent: spent }), spentTransaction, ISSUE, { ...RUN, errorCode: "process_lost" }),
+      recovery: createFakeRecovery(),
+    })({ companyId: RUN.companyId, runId: RUN.id, now: new Date() });
+    expect(spent).toHaveBeenCalledTimes(1);
+    expect(spentResult.outcome.kind).not.toBe("queued_recovery");
+    expect(spentTransaction.queueImmediateRecoveryRun).not.toHaveBeenCalled();
+
+    const openTransaction = createFakeTransaction();
+    const open = vi.fn((_run: RunSnapshot) => false);
+    const openResult = await createReleaseIssueExecution({
+      issueLock: createFakeIssueLock(createFakeHost({ failedRunRetryBudgetSpent: open }), openTransaction, ISSUE, { ...RUN, errorCode: "process_lost" }),
+      recovery: createFakeRecovery(),
+    })({ companyId: RUN.companyId, runId: RUN.id, now: new Date() });
+    expect(openResult.outcome.kind).toBe("queued_recovery");
+    expect(openTransaction.queueImmediateRecoveryRun).toHaveBeenCalledTimes(1);
+  });
+
   it("still recovers a control-plane cancelled run that no person stopped", async () => {
     const transaction = createFakeTransaction();
     const release = createReleaseIssueExecution({
