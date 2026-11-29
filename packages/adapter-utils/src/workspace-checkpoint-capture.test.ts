@@ -24,7 +24,10 @@ async function fixture(failure: "none" | "read" | "mutation" | "full_db" | "walk
   const root = path.join(temp, "root");
   await fs.mkdir(root);
   for (let index = 0; index < 32; index++) {
-    await fs.writeFile(path.join(root, `${failure === "full_db" ? "x".repeat(200) : ""}file-${String(index).padStart(2, "0")}`), Buffer.alloc(64 * 1024, index));
+    const file = path.join(root, `${failure === "full_db" ? "x".repeat(200) : ""}file-${String(index).padStart(2, "0")}`);
+    await fs.writeFile(file, Buffer.alloc(64 * 1024, index));
+    // Fixed mode: the fixture must not depend on the host umask (022 vs 002).
+    await fs.chmod(file, 0o644);
   }
   const baseline = await captureDirectorySnapshot(root, { diskBacked: true, exclude: [] });
   snapshots.push(baseline);

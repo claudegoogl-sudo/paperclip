@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { watch } from "node:fs";
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -515,7 +515,12 @@ describe("managed GitHub launcher environment", () => {
 
   it("checks command availability with the launch environment, not the provider default", async () => {
     const fixture = await sandbox("nvm/bin");
-    const env = { PATH: "/usr/bin:/bin" };
+    // Hermetic launch PATH: only `sh`, so a host-installed `claude` (for example
+    // /usr/bin/claude) cannot satisfy the lookup.
+    const shOnly = path.join(fixture.root, "sh-only");
+    await mkdir(shOnly, { recursive: true });
+    await symlink("/bin/sh", path.join(shOnly, "sh"));
+    const env = { PATH: shOnly };
     // The binary exists on the provider PATH, but the requested launch excludes it.
     await expect(ensureAdapterExecutionTargetCommandResolvable(
       "claude", fixture.target, fixture.root, env,
