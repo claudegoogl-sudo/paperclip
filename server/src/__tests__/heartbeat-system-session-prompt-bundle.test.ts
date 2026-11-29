@@ -147,7 +147,11 @@ async function waitForHeartbeatQuiet(db: ReturnType<typeof createDb>) {
   }
 }
 
-async function waitForCondition(fn: () => Promise<boolean>, timeoutMs = 5_000) {
+// Time-bound poll. The 30 s budget is for a loaded CI host (3 vCPU VPS): the first
+// heartbeat run in a file pays cold module-load and finalize costs that exceed a
+// 5 s budget there, which made the persist assertions fail on a slow machine and
+// pass on a fast one. It still returns as soon as the condition holds.
+async function waitForCondition(fn: () => Promise<boolean>, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await fn()) return true;
@@ -251,13 +255,14 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
     installAdapterMock();
     const run = await heartbeat.wakeup(agentId, { source: "on_demand", triggerDetail: "manual" });
     expect(run).not.toBeNull();
-    await waitForCondition(async () => {
+    const persisted = await waitForCondition(async () => {
       const [row] = await db
         .select({ params: agentRuntimeState.sessionParamsJson })
         .from(agentRuntimeState)
         .where(eq(agentRuntimeState.agentId, agentId));
       return (row?.params as Record<string, unknown> | null)?.promptBundleKey === expectedKey;
     });
+    expect(persisted, `system session params with promptBundleKey=${expectedKey} were not persisted in time`).toBe(true);
     await waitForNoActiveRuns();
     return run!;
   }
@@ -296,7 +301,7 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
       sessionId: "sys-session-1",
       promptBundleKey: "bundle-A",
     });
-  });
+  }, 90_000);
 
   it("surfaces a changed promptBundleKey on the next wake so the resume guard can bust the pinned session", async () => {
     const { agentId } = await seedAgent();
@@ -321,7 +326,7 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
       .from(agentRuntimeState)
       .where(eq(agentRuntimeState.agentId, agentId));
     expect(runtimeAfterSecond?.params).toMatchObject({ promptBundleKey: "bundle-B" });
-  });
+  }, 90_000);
 
   it("does not touch agent_runtime_state.session_params_json for per-issue runs (those persist in agent_task_sessions)", async () => {
     const { companyId, agentId } = await seedAgent();
@@ -345,13 +350,14 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
     expect(run).not.toBeNull();
     // The task-session upsert is the finalize write under test; wait for the row
     // rather than run status (status flips succeeded before the upsert commits).
-    await waitForCondition(async () => {
+    const taskSessionPersisted = await waitForCondition(async () => {
       const rows = await db
         .select({ id: agentTaskSessions.id })
         .from(agentTaskSessions)
         .where(eq(agentTaskSessions.agentId, agentId));
       return rows.length > 0;
     });
+    expect(taskSessionPersisted, "per-issue task session was not persisted in time").toBe(true);
     await waitForNoActiveRuns();
 
     // Per-issue params live in agent_task_sessions; the system-session column
@@ -368,5 +374,5 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
       .where(eq(agentTaskSessions.agentId, agentId));
     expect(taskSessions).toHaveLength(1);
     expect(taskSessions[0]?.params).toMatchObject({ promptBundleKey: "bundle-A" });
-  });
+  }, 90_000);
 });
