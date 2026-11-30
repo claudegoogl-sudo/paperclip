@@ -53,10 +53,28 @@ describe("unescapeEqualsSigns", () => {
   });
 
   it("stays linear on one long line with many assignments", () => {
-    const line = Array.from({ length: 25_000 }, (_, index) => `k${index}\\=v`).join(" ");
-    const started = performance.now();
-    expect(unescapeEqualsSigns(line)).toBe(line.replaceAll("\\=", "="));
-    expect(performance.now() - started).toBeLessThan(1_000);
+    // Compare how the time grows with the input instead of a fixed wall-clock limit:
+    // a fixed limit fails when the CPU is starved (1140 ms vs 1000 ms in PLA-13728),
+    // while a quadratic rewrite still shows a ~16x time for 4x the input. Take the
+    // fastest of a few runs per size so one load spike cannot decide the result.
+    const lineOf = (count: number) => Array.from({ length: count }, (_, index) => `k${index}\\=v`).join(" ");
+    const bestOf = (line: string, runs = 3) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let run = 0; run < runs; run += 1) {
+        const started = performance.now();
+        const result = unescapeEqualsSigns(line);
+        best = Math.min(best, performance.now() - started);
+        expect(result).toBe(line.replaceAll("\\=", "="));
+      }
+      return best;
+    };
+    const small = lineOf(10_000);
+    const large = lineOf(40_000);
+    unescapeEqualsSigns(small); // warm up the JIT before timing
+    const smallMs = bestOf(small);
+    const largeMs = bestOf(large);
+    // Linear is ~4x, quadratic ~16x; 8x plus a 25 ms floor for timer noise sits between.
+    expect(largeMs).toBeLessThan(smallMs * 8 + 25);
   });
 
   it("leaves text without escaped equals untouched", () => {
