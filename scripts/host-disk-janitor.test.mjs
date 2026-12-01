@@ -514,6 +514,122 @@ test("evaluateTmpEntry excludes an empty scratch dir created moments ago (blocke
 });
 
 // ---------------------------------------------------------------------------
+// /tmp pv-* (test-runner scratch): 24h max age, skip when in use (PLA-13758)
+// ---------------------------------------------------------------------------
+
+const HOUR_MS = 60 * 60 * 1000;
+const PV_NOW = Date.now();
+const NO_LIVE = { ok: true, paths: new Set() };
+
+function pvFixture(name, ageHours) {
+  const root = tmpdir("janitor-pv-");
+  const dir = path.join(root, name);
+  touch(path.join(dir, "t", "scratch.txt"), { mtime: new Date(PV_NOW - ageHours * HOUR_MS) });
+  return { root, dir };
+}
+
+test("default config scans pv-* and gives it a 24h rule that skips in-use dirs", () => {
+  assert.ok(CONFIG.TMP_SCRATCH_PATTERNS.some((p) => p.test("pv-0VpkqF")));
+  const rule = CONFIG.TMP_SCRATCH_RULE_OVERRIDES.find((r) => r.pattern.test("pv-0VpkqF"));
+  assert.equal(rule.maxAgeHours, 24);
+  assert.equal(rule.skipInUse, true);
+  assert.ok(!CONFIG.TMP_SCRATCH_RULE_OVERRIDES.some((r) => r.pattern.test("pla9001") || r.pattern.test("pcvt-x")));
+});
+
+test("pv-* dir older than 24h is a candidate (30-day default does not apply)", () => {
+  const { root, dir } = pvFixture("pv-AbC123", 25);
+  const config = { ...CONFIG, TMP_DIR: root };
+  assert.deepEqual(scanTmpCandidates(config), [dir]);
+  const ev = evaluateTmpEntry(dir, PV_NOW, config, [], NO_LIVE);
+  assert.equal(ev.eligible, true);
+  assert.equal(ev.inUse, false);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("pv-* dir younger than 24h is not a candidate", () => {
+  const { root, dir } = pvFixture("pv-AbC123", 23);
+  const ev = evaluateTmpEntry(dir, PV_NOW, { ...CONFIG, TMP_DIR: root }, [], NO_LIVE);
+  assert.equal(ev.eligible, false);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("pv-* dir held open by a live process is skipped (real /proc scan)", async () => {
+  const { root, dir } = pvFixture("pv-AbC123", 48);
+  const { spawn } = await import("node:child_process");
+  const child = spawn("sleep", ["30"], { cwd: path.join(dir, "t"), stdio: "ignore" });
+  try {
+    await new Promise((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", reject);
+    });
+    const live = collectLiveProcessPaths();
+    assert.equal(live.ok, true);
+    const ev = evaluateTmpEntry(dir, PV_NOW, { ...CONFIG, TMP_DIR: root }, [], live);
+    assert.equal(ev.inUse, true);
+    assert.equal(ev.eligible, false);
+    child.kill();
+    await new Promise((resolve) => child.once("close", resolve));
+    const after = evaluateTmpEntry(dir, PV_NOW, { ...CONFIG, TMP_DIR: root }, [], collectLiveProcessPaths());
+    assert.equal(after.eligible, true, "dir is deletable again once the process is gone");
+  } finally {
+    child.kill();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("pv-* dir fails closed when the live-process scan failed or was not run", () => {
+  const { root, dir } = pvFixture("pv-AbC123", 48);
+  const config = { ...CONFIG, TMP_DIR: root };
+  for (const live of [{ ok: false, error: "boom", paths: new Set() }, null]) {
+    const ev = evaluateTmpEntry(dir, PV_NOW, config, [], live);
+    assert.equal(ev.eligible, false);
+    assert.equal(ev.liveScanFailed, true);
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("non-pv- names are untouched by the pv rule (pva, xpv-, pv without dash)", () => {
+  const root = tmpdir("janitor-pv-names-");
+  for (const name of ["pv-AbC123", "pvAbC123", "xpv-AbC123", "pva-1", "playwright-artifacts-x"]) {
+    touch(path.join(root, name, "f.txt"), { mtime: new Date(PV_NOW - 48 * HOUR_MS) });
+  }
+  const config = { ...CONFIG, TMP_DIR: root };
+  assert.deepEqual(scanTmpCandidates(config).map((p) => path.basename(p)), ["pv-AbC123"]);
+  // 48h-old entries of other patterns keep the 30-day default.
+  const pla = path.join(root, "pla9001");
+  touch(path.join(pla, "f.txt"), { mtime: new Date(PV_NOW - 48 * HOUR_MS) });
+  assert.equal(evaluateTmpEntry(pla, PV_NOW, config, [], NO_LIVE).eligible, false);
+  assert.equal(tmpUnmatchedExclusionReason({ name: "pv-AbC123", uid: config.TMP_OWNER_UID, kind: "dir" }, config), "pattern-category");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("run() pv-* sandbox: dry-run lists old pv- under tmp scratch, apply deletes only it, second apply is a no-op", async () => {
+  const { home, remotes, config } = buildSandbox();
+  const old = new Date(Date.now() - 30 * HOUR_MS);
+  touch(path.join(config.TMP_DIR, "pv-old001", "t", "a.txt"), { mtime: old });
+  touch(path.join(config.TMP_DIR, "pv-new001", "t", "a.txt"));
+  touch(path.join(config.TMP_DIR, "other-old", "a.txt"), { mtime: old });
+  const cfg = { ...config, TMP_SCRATCH_PATTERNS: [/^pla/, /^pv-/] };
+
+  const dry = await run({ apply: false, config: cfg, loadRegistered: testRegistered() });
+  const dryNames = dry.categories.tmpScratch.eligiblePaths.map((p) => path.basename(p)).sort();
+  assert.deepEqual(dryNames, ["pla9001", "pv-old001"]);
+  assert.ok(existsSync(path.join(cfg.TMP_DIR, "pv-old001")), "dry-run deletes nothing");
+
+  const applied = await run({ apply: true, config: cfg, loadRegistered: testRegistered() });
+  assert.equal(applied.categories.tmpScratch.eligible, 2);
+  assert.ok(!existsSync(path.join(cfg.TMP_DIR, "pv-old001")));
+  assert.ok(existsSync(path.join(cfg.TMP_DIR, "pv-new001")));
+  assert.ok(existsSync(path.join(cfg.TMP_DIR, "other-old")));
+
+  const second = await run({ apply: true, config: cfg, loadRegistered: testRegistered() });
+  assert.equal(second.categories.tmpScratch.eligible, 0);
+
+  rmSync(home, { recursive: true, force: true });
+  for (const remote of remotes) rmSync(remote, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
 // df parsing
 // ---------------------------------------------------------------------------
 
