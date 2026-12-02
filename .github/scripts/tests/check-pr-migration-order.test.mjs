@@ -113,6 +113,8 @@ test('isSyncHeadRef accepts routine and hand-cut sync branch names only', () => 
   assert.equal(isSyncHeadRef('sync/upstream-v2026.1117.0'), true);
   assert.equal(isSyncHeadRef('sync/v2026.1117.0'), true);
   assert.equal(isSyncHeadRef('sync/validate-things'), false);
+  assert.equal(isSyncHeadRef('sync/v2-anything'), false);
+  assert.equal(isSyncHeadRef('sync/v20'), false);
   assert.equal(isSyncHeadRef('feat/sync/v2026.1117.0'), false);
   assert.equal(isSyncHeadRef('master'), false);
   assert.equal(isSyncHeadRef(undefined), false);

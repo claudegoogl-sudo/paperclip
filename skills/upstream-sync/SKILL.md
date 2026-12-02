@@ -203,7 +203,7 @@ fork-only; never open a PR against `paperclipai/*`.
    to the commit of the upstream tag the branch re-lands (`git ls-remote upstream
    refs/tags/<tag>`). A stale base makes `check-no-internal-ids.mjs` diff the
    whole old range (over 64 MB, so it crashes). Branch names `sync/upstream-<tag>`
-   and `sync/v<tag>` both select sync mode in `pr.yml` and
+   and `sync/<tag>` (for example `sync/v2026.1117.0`) both select sync mode in `pr.yml` and
    `check-pr-migration-order.mjs`.
 3. When both gates pass, merge into `claudegoogl-sudo/paperclip:master`
    through the normal merge queue.

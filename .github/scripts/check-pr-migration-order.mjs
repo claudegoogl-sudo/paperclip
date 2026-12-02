@@ -19,10 +19,10 @@ function migrationSlug(file) {
 }
 
 // Sync branches: `sync/upstream-<tag>` (the upstream-sync routine) and
-// `sync/v2<tag>` (hand-cut, e.g. `sync/v2026.1117.0`). Keep in step with the
+// `sync/v20<yy>.<tag>` (hand-cut, e.g. `sync/v2026.1117.0`). Keep in step with the
 // head_ref conditions in .github/workflows/pr.yml.
 export function isSyncHeadRef(ref) {
-  return /^sync\/(upstream-|v2)/.test(ref ?? '');
+  return /^sync\/(upstream-|v20\d\d\.)/.test(ref ?? '');
 }
 
 export function checkMigrationOrder(baseMigrationFiles, prMigrationFiles, opts = {}) {
