@@ -1,7 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { getTableName } from "drizzle-orm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "../errors.js";
 
 vi.mock("../services/fast-responses.js", () => ({
@@ -388,6 +388,19 @@ function createScheduledRetry() {
 }
 
 describe("issue comment reopen routes", () => {
+  // Warm the heavy module graph (routes/issues.ts and its dependencies) once,
+  // inside a hook budget, so the first test does not pay the cold transform
+  // cost against its own 15s testTimeout. On the loaded VPS that cost crossed
+  // 15s, failed the first test and leaked its in-flight request into the next
+  // test (a second mockDb.transaction call).
+  beforeAll(async () => {
+    await Promise.all([
+      import("../routes/issues.js"),
+      import("../middleware/index.js"),
+      import("../services/issue-execution-policy.js"),
+    ]);
+  }, 120_000);
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockIssueService.getById.mockReset();
