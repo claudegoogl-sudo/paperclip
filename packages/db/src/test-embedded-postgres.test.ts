@@ -129,6 +129,25 @@ describe("startEmbeddedPostgresWithRetry", () => {
     // generic "embedded Postgres startup failed" text.
     expect((error as Error).message).toContain("Address already in use");
   });
+
+  it("does not retry a non-collision failure", async () => {
+    // A failure that is not a port collision (here: running as root) cannot be
+    // cured by a fresh port, so the retry must surface it on the first attempt.
+    const { ctor, constructed } = makeFakeCtor(0);
+    class RootRefusedPostgres extends ctor {
+      async start(): Promise<void> {
+        (this as unknown as { options: FakeOptions }).options.onLog?.("initdb: cannot be run as root; Postgres cannot run as a root user");
+        throw new Error();
+      }
+    }
+    __setEmbeddedPostgresCtorProviderForTests(async () => RootRefusedPostgres);
+
+    await expect(startWithRetry("paperclip-retry-noncollision-")).rejects.toThrow(/Postgres cannot run as a root user/);
+
+    // Exactly one attempt, and its data directory was cleaned up.
+    expect(constructed).toHaveLength(1);
+    expect(fs.existsSync(constructed[0].databaseDir)).toBe(false);
+  });
 });
 
 describe("computeEmbeddedPostgresTemplateKey", () => {
