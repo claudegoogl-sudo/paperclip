@@ -17,7 +17,10 @@ import {
   SECURITY_POSTURE_COLUMNS,
   type SecurityPostureColumn,
 } from "./security-posture-columns.js";
-import type { SecurityPostureRejection } from "./security-posture-rejections.js";
+import {
+  SECURITY_POSTURE_REJECTIONS,
+  type SecurityPostureRejection,
+} from "./security-posture-rejections.js";
 import {
   TABLE_SIZE_ESTIMATE_FACTOR,
   TABLE_SIZE_BUCKET_THRESHOLDS,
@@ -1127,5 +1130,60 @@ describe("security-posture classification is total", () => {
       ]),
     ).rejects.toThrow(/classified in neither list/);
     await expect(runMigrationSafetyCheck()).resolves.toMatch(/Migration safety check passed/);
+  });
+});
+
+describe("v2026.1117.0 sync columns read as security predicates are registered", () => {
+  // The sync's provisional triage rejected these as "not read as an authorization
+  // predicate", which left the migration lint blind to them. Each pair below has a
+  // consumer that reads it as a predicate (grant or actor selection, revocation
+  // index, gateway token identity, attribution, provider-account binding).
+  const syncPredicates: readonly (readonly [string, string])[] = [
+    ["projects", "git_authorization_grant_id"],
+    ["projects", "git_authorized_by_user_id"],
+    ["mcp_oauth_grants", "revocation_revision"],
+    ["mcp_oauth_grants", "revocation_index_receipt"],
+    ["mcp_oauth_tokens", "revocation_revision"],
+    ["tool_mcp_gateway_tokens", "responsible_user_id"],
+    ["budget_resume_claims", "actor_user_id"],
+    ["budget_resume_claims", "actor_source"],
+    ["chat_voice_inbound_calls", "provider_account_id"],
+  ];
+
+  it.each(syncPredicates)("%s.%s is registered and not rejected", (table, column) => {
+    expect(SECURITY_POSTURE_COLUMNS.some((entry) => entry.table === table && entry.column === column)).toBe(true);
+    expect(
+      SECURITY_POSTURE_REJECTIONS.some((entry) => entry.table === table && entry.columns.includes(column)),
+    ).toBe(false);
+  });
+
+  it.each(syncPredicates)("a migration that clears %s.%s without a WHERE fails the lint", (table, column) => {
+    // Red on the provisional classification (no finding), green on the registry.
+    const result = analyzeMigrationSafety(
+      [{ fileName: "9999_clear_posture_column.sql", sql: `UPDATE "${table}" SET "${column}" = NULL;` }],
+      { baselineIds: [], estimates: testEstimates },
+    );
+    const finding = result.newFindings.find((entry) => entry.rule === POSTURE_RULE);
+    expect(finding?.severity).toBe("error");
+    expect(finding?.table).toBe(table);
+    expect(finding?.message).toContain(column);
+  });
+
+  it("still lets a selective write to a registered sync column through", () => {
+    expect(
+      postureFindings(`UPDATE "projects" SET "git_authorized_by_user_id" = NULL WHERE "id" = '00000000-0000-0000-0000-000000000000';`),
+    ).toEqual([]);
+  });
+
+  it("keeps the classification total", () => {
+    expect(() => assertSchemaColumnsClassified()).not.toThrow();
+  });
+
+  it("leaves no reviewed rejection carrying the provisional triage text", () => {
+    for (const entry of SECURITY_POSTURE_REJECTIONS) {
+      expect(entry.reason, `${entry.table}: ${entry.columns.join(", ")}`).not.toMatch(
+        /Needs a security review before it is relied on/,
+      );
+    }
   });
 });
