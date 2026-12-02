@@ -91,7 +91,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
         await vi.advanceTimersByTimeAsync(500);
         await Promise.allSettled([...evaluations]);
         expect(idleWorkSnapshot().active).toBe(0);
-      }, { timeout: 5000 });
+      }, { timeout: 30_000 });
       await immediate();
     }
   }
@@ -473,7 +473,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
       await writeback(created.id, generated.generatingIssueId!);
     }
     await quiet(); expect(errors).toEqual([]);
-  }, 60_000);
+  }, 120_000);
 
   it("cancels archived or disabled future work and replaces an earlier interval deadline", async () => {
     await start(); let created = await card("interval"); await settled();

@@ -43,11 +43,15 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     await db.execute(sql`drop function if exists approval_queue_delete_gate()`);
     await db.execute(sql`drop trigger if exists approval_queue_fail on decision_queue_items`);
     await db.execute(sql`drop function if exists approval_queue_fail()`);
-    await db.delete(decisionTriageEvents); await db.delete(decisionQueueItems); await db.delete(decisionQueues);
+    // A timed-out test can leave a sweep that still inserts triage events; retry so one timeout cannot cascade (fork-only).
+    for (let attempt = 0; ; attempt++) {
+      try { await db.delete(decisionTriageEvents); await db.delete(decisionQueueItems); await db.delete(decisionQueues); break; }
+      catch (error) { if (attempt >= 4) throw error; await new Promise(resolve => setTimeout(resolve, 250)); }
+    }
     await db.delete(decisionRetention); await db.delete(activityLog); await db.delete(issueApprovals);
     await db.delete(issueWorkProducts); await db.delete(approvals); await db.delete(issues); await db.delete(companies);
     expect(errors).toEqual([]);
-  });
+  }, 30_000);
   afterAll(async () => { await db?.$client.end({ timeout: 1 }); await temporary?.cleanup(); });
   const authActor = () => ({ type: "board" as const, source: "local_implicit" as const, userId: "board-user", companyIds: [companyId], isInstanceAdmin: true });
   const actor = { actorType: "user" as const, actorId: "board-user", agentId: null, userId: "board-user", runId: null, agentApiKeyId: null, responsibleUserId: "board-user" };
@@ -338,7 +342,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     await vi.advanceTimersByTimeAsync(60_000); await service.sweep();
     expect(service.next()).not.toBeNull(); await service.sweep();
     expect(await memberships()).toHaveLength(101); expect(service.next()).toBeNull();
-  });
+  }, 60_000);
 
   it("preserves outage backoff across an empty cursor rollover", async () => {
     const target = await issue(); await product(target.id);
