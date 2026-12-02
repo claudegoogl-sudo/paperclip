@@ -3940,7 +3940,7 @@ describe("issue comment reopen routes", () => {
     );
   });
 
-  it("delivers exactly one reviewer wake and commits the handoff marker when the actor's run is stopped by the handoff (PLA-12409)", async () => {
+  it("delivers exactly one reviewer wake and commits the handoff marker when the actor's run is stopped by the handoff", async () => {
     const reviewerId = "33333333-3333-4333-8333-333333333333";
     const executorId = "22222222-2222-4222-8222-222222222222";
     const policy = await normalizePolicy({

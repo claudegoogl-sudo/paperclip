@@ -82,7 +82,7 @@ export function legacyExecutionNeedsReconciliation(
 export const HANDOFF_PENDING_GRACE_MS = 5 * 60_000;
 
 /**
- * A run the server stopped for its own handoff (PLA-12409) carries
+ * A run the server stopped for its own handoff carries
  * resultJson.handoffPending {runId, stopId, toAgentId, at}. No hold is minted
  * while the handoff is committed (handoffCommitted, written in the same
  * transaction as the assignment) or still inside the grace window. After the
@@ -134,7 +134,7 @@ export async function terminalizeLegacyExecution(input: {
   /** Adapter settlement records a copy-back failure before host finalization. */
   recordRestoreFailureOnly?: boolean;
   workspaceRestoreSource?: LegacyWorkspaceRestoreSource;
-  /** Drop resultJson.handoffPending from the LOCKED run row (PLA-12409). */
+  /** Drop resultJson.handoffPending from the LOCKED run row. */
   dropHandoffPending?: boolean;
 }) {
   const { db, run, status } = input;
