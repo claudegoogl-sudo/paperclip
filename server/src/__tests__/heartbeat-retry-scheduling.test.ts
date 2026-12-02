@@ -199,6 +199,7 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
     retryNotBefore?: string | null;
     scheduledRetryAttempt?: number;
     resultJson?: Record<string, unknown> | null;
+    contextSnapshotExtra?: Record<string, unknown>;
     adapterType?: string;
     agentName?: string;
   }) {
@@ -252,6 +253,7 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
       contextSnapshot: {
         issueId: randomUUID(),
         wakeReason: "issue_assigned",
+        ...(input.contextSnapshotExtra ?? {}),
       },
       updatedAt: input.now,
       createdAt: input.now,
@@ -2256,6 +2258,87 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
       maxAttempts: BOUNDED_TRANSIENT_HEARTBEAT_RETRY_DELAYS_MS.length,
     });
   });
+
+  async function seedExhaustedRoutineExecutionRun(input?: {
+    issueStatus?: string;
+    originKind?: string;
+    otherLiveRun?: boolean;
+  }) {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+    const issueId = randomUUID();
+    const routineId = randomUUID();
+    const now = new Date("2026-04-20T18:00:00.000Z");
+    const issuePrefix = `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix,
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "ScanBot",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: { heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 } },
+      permissions: {},
+    });
+
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Cross-company plugin support scan",
+      status: input?.issueStatus ?? "in_progress",
+      priority: "medium",
+      responsibleUserId: "responsible-user",
+      assigneeAgentId: agentId,
+      originKind: input?.originKind ?? "routine_execution",
+      originId: routineId,
+      issueNumber: 1,
+      identifier: `${issuePrefix}-1`,
+    });
+
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      invocationSource: "automation",
+      status: "failed",
+      error: "You've hit your session limit · resets 1:50pm (UTC)",
+      errorCode: "claude_transient_upstream",
+      finishedAt: now,
+      scheduledRetryAttempt: BOUNDED_TRANSIENT_HEARTBEAT_RETRY_DELAYS_MS.length,
+      scheduledRetryReason: "transient_failure",
+      resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } },
+      contextSnapshot: { issueId, wakeReason: "transient_failure_retry" },
+      updatedAt: now,
+      createdAt: now,
+    });
+
+    if (input?.otherLiveRun) {
+      await db.insert(heartbeatRuns).values({
+        id: randomUUID(),
+        companyId,
+        agentId,
+        invocationSource: "automation",
+        status: "running",
+        startedAt: now,
+        contextSnapshot: { issueId },
+        updatedAt: now,
+        createdAt: now,
+      });
+    }
+
+    return { companyId, agentId, issueId, runId, now };
+  }
 
   it("releases the routine execution issue when bounded retries are exhausted", async () => {
     const { companyId, issueId, runId, now } = await seedExhaustedRoutineExecutionRun();
