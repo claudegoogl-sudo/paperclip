@@ -14,8 +14,8 @@ vi.mock("../services/muse-identity.js", () => ({ museIdentity: () => ({}) }));
 vi.mock("../services/muse-receiver.js", () => ({ museReceiver: () => ({}) }));
 
 // Each case below spawns python3 (a cold interpreter plus the contract fixture), which is slow
-// when the host is loaded. The vitest default of 15 s (server/vitest.config.ts) timed out in
-// PLA-13728, so the cases carry their own timeout, longer than the execFileSync one.
+// when the host is loaded. The vitest default of 15 s (server/vitest.config.ts) timed out on a loaded
+// host, so the cases carry their own timeout, longer than the execFileSync one.
 const PYTHON_SPAWN_TEST_TIMEOUT_MS = 60_000;
 
 /** Execute the shipped Python client, with synthetic transport responses and private temporary state. */

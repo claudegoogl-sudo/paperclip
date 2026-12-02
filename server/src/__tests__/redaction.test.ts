@@ -43,7 +43,7 @@ function receiptNotice(version: 1 | 2 = 1): Record<string, any> {
 const receiptSchemaValue = (notice: Record<string, any>) => notice.details.find((detail: any) => detail.name === "schema").value;
 
 describe("redaction", () => {
-  // PRP v3 case skipped: known fork-vs-upstream drift, follow-up PLA-13088
+  // PRP v3 case skipped: known fork-vs-upstream drift, tracked as a fork follow-up
   it.each([1, 2] as const)("preserves structured panel activation and redacts adjacent secrets in PRP v%s", version => {
     const event = { schema: `paperclip.prp.event.v${version}`, schemaVersion: version,
       eventType: "runtime.activity.recorded", payload: { namespace: "example.runtime", activityKey: "desktop.used" } };
@@ -51,7 +51,7 @@ describe("redaction", () => {
     expect(redactEventPayload({ prpEvent: { ...event, payload: { ...event.payload, apiKey: "secret-sentinel" } } }))
       .toEqual({ prpEvent: { ...event, payload: { ...event.payload, apiKey: REDACTED_EVENT_VALUE } } });
   });
-  // PRP v3 case skipped: known fork-vs-upstream drift, follow-up PLA-13088
+  // PRP v3 case skipped: known fork-vs-upstream drift, tracked as a fork follow-up
   it.each([1, 2] as const)("preserves credential update metadata and masks adjacent secrets in PRP v%s", version => {
     const event = { schema: `paperclip.prp.event.v${version}`, schemaVersion: version,
       eventType: "auth.credentials.updated", payload: { schema: "paperclip.auth.credentials.updated.v1",
@@ -934,7 +934,7 @@ describe("redaction of long letter/digit runs", () => {
     return output;
   }
 
-  // Skipped: known fork-vs-upstream drift, follow-up PLA-13088
+  // Skipped: known fork-vs-upstream drift, tracked as a fork follow-up
   it("redacts secret field names that carry a prefix in plain and escaped JSON", () => {
     const cases = [
       [`{"myApiKey": "plain-prefixed-secret"}`, `{"myApiKey": "${REDACTED_EVENT_VALUE}"}`],
@@ -975,7 +975,7 @@ describe("redaction of long letter/digit runs", () => {
     expect(gluedSecret).toBe(`${blob}apiKey:"${REDACTED_EVENT_VALUE}"`);
   });
 
-  // Skipped: known fork-vs-upstream drift, follow-up PLA-13088
+  // Skipped: known fork-vs-upstream drift, tracked as a fork follow-up
   it("phase value cap: short dotted phase names stay readable", () => {
     expect(redactEventPayload({ phase: "task.run.measured" })).toEqual({ phase: "task.run.measured" });
   });

@@ -68,7 +68,7 @@ async function flushReact() {
 
 /**
  * `flushReact()` only waits one macrotask. Under CPU load the concurrent render can
- * still be pending then, so a button read straight after it is missing (PLA-13728).
+ * still be pending then, so a button read straight after it is missing.
  * Poll until the button shows up instead of assuming one flush is enough.
  */
 async function waitForButton(label: string | RegExp, timeoutMs = 3_000): Promise<HTMLButtonElement> {

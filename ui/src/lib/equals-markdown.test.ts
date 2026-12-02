@@ -54,7 +54,7 @@ describe("unescapeEqualsSigns", () => {
 
   it("stays linear on one long line with many assignments", () => {
     // Compare how the time grows with the input instead of a fixed wall-clock limit:
-    // a fixed limit fails when the CPU is starved (1140 ms vs 1000 ms in PLA-13728),
+    // a fixed limit fails when the CPU is starved (1140 ms vs 1000 ms once),
     // while a quadratic rewrite still shows a ~16x time for 4x the input. Take the
     // fastest of a few runs per size so one load spike cannot decide the result.
     const lineOf = (count: number) => Array.from({ length: count }, (_, index) => `k${index}\\=v`).join(" ");
