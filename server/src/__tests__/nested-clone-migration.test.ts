@@ -489,7 +489,7 @@ describeEmbeddedPostgres("nested repository clone migration", () => {
     expect(await second.migrate()).toMatchObject({ outcome: "migrated" });
     expect(await second.expire()).toMatchObject({ expired: false, skipReason: "unpushed_managed_checkout_branches" });
     expect(await exists(second.checkout)).toBe(true);
-  });
+  }, 90_000); // fork-only budget: many real git processes; 15 s default timed out PR-only under lane load
 
   it("is disabled by default, changes nothing in dry run, and runs from the reaper when enabled", async () => {
     const f = await fixture();
