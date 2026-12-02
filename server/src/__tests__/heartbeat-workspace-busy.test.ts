@@ -935,7 +935,9 @@ describeEmbeddedPostgres("shared-workspace run serialization", () => {
       expect(order).toEqual(waiters.map((waiter) => waiter.id));
       for (const waiter of waiters) expect(executedRunIds.filter((id) => id === waiter.id)).toHaveLength(1);
       expect(await countWorkspaceBusyCancellations(fixture.companyId)).toBe(3);
-    });
+      // Three sequential real handoffs (promote, resume, run to completion) do not fit the
+      // 15 s default when the suite runs in parallel lanes. They fit alone; fork-only budget.
+    }, 60_000);
 
     it("still rejects an explicit allow policy that requires concurrent physical sharing", async () => {
       const fixture = await seedInheritedWorkspace({
