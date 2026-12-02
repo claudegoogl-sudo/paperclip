@@ -31,8 +31,8 @@ test("the upstream-gated form is rejected (regression that left master unverifie
         "  verify_canary:\n    name: Reuse exact-source verification\n    if: github.repository == 'paperclipai/paperclip' && github.event_name == 'push' && github.ref == 'refs/heads/master'\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n",
       )
       .replace(
-        "  publish_canary:\n    if: github.event_name == 'push' && github.repository == 'paperclipai/paperclip'\n",
-        "  publish_canary:\n    if: github.event_name == 'push'\n",
+        /(  publish_canary:\n(?:\s+#.*\n)*    if: )[^\n]*\n/,
+        "$1github.event_name == 'push'\n",
       );
     writeFileSync(file, body);
     const result = runChecker(file);

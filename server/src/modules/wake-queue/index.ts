@@ -28,6 +28,7 @@ export type {
   RunSummary,
 } from "./application/types.js";
 export { WakeQueueApplicationError } from "./application/types.js";
+export { hasRetainedExternalChatRetry } from "./domain/context.js";
 export type {
   IssueSnapshot,
   RunSnapshot,
@@ -64,6 +65,8 @@ export type WakeQueueDeps = {
   getRoutineEnv: WakeQueueHost["getRoutineEnv"];
   /** Stays in `heartbeat.ts`; resolves the session-before display id for a wakeup. */
   resolveSessionBeforeForWakeup: WakeQueueHost["resolveSessionBeforeForWakeup"];
+  /** Stays in `heartbeat/retries.ts`; true when a failed run has spent its durable retry budget. */
+  failedRunRetryBudgetSpent: NonNullable<WakeQueueHost["failedRunRetryBudgetSpent"]>;
   /**
    * The four wake-admission decision helpers stay in `heartbeat.ts` today;
    * the module receives them here so it never imports the service it is
@@ -91,6 +94,7 @@ export function createWakeQueue(db: Db, deps: WakeQueueDeps) {
     resolveResponsibleUserId: deps.resolveResponsibleUserId,
     getRoutineEnv: deps.getRoutineEnv,
     resolveSessionBeforeForWakeup: deps.resolveSessionBeforeForWakeup,
+    failedRunRetryBudgetSpent: deps.failedRunRetryBudgetSpent,
   });
 
   return {

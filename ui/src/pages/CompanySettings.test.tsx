@@ -118,8 +118,11 @@ async function flushReact() {
 }
 
 async function waitForAssertion(assertion: () => void) {
+  // Time-bound (not iteration-bound): a loaded machine must not exhaust a fixed
+  // iteration budget before React and the mocked queries have settled.
   let lastError: unknown;
-  for (let i = 0; i < 20; i += 1) {
+  const deadline = Date.now() + 5_000;
+  do {
     await flushReact();
     try {
       assertion();
@@ -127,7 +130,8 @@ async function waitForAssertion(assertion: () => void) {
     } catch (error) {
       lastError = error;
     }
-  }
+    await new Promise((resolve) => window.setTimeout(resolve, 10));
+  } while (Date.now() < deadline);
   throw lastError;
 }
 
