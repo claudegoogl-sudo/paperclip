@@ -122,7 +122,9 @@ test("canary delegates to full release verification on the fork, matching stable
   assert.match(canary, /uses: \.\/\.github\/workflows\/release-verify\.yml/);
   assert.match(canary, /ref: \$\{\{ github\.sha \}\}/);
   assert.doesNotMatch(canary, /continue-on-error|always\(\)/);
-  assert.match(releaseWorkflow, /publish_canary:\n\s+if: github\.event_name == 'push' && github\.repository == 'paperclipai\/paperclip'\n\s+needs: verify_canary/);
+  // Fork delta: publish_canary keeps the repository gate (the fork never publishes a
+  // canary) on top of the upstream verify + exact-source daemon assembly contract.
+  assert.match(releaseWorkflow, /publish_canary:\n(?:\s+#.*\n)*\s+if: .*github\.event_name == 'push' && github\.repository == 'paperclipai\/paperclip' && needs\.verify_canary\.result == 'success'.*\n\s+needs: \[verify_canary, release_runner_source, release_runner_binaries\]/);
   // The stable lane is gated on the stable channel since the nightly lane
   // was added; a `needs:` line (for example a preflight job) may sit between
   // the gate and the delegation.
