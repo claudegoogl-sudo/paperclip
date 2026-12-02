@@ -583,6 +583,7 @@ async function runGeneralGroup(routeTests, groupName, shardIndex = null, shardCo
       [
         "--project",
         "@paperclipai/server",
+        ...serializedServerVitestArgs,
         ...excludeRouteArgs,
       ],
       `${groupName} server suites excluding ${routeTests.length} serialized suites`,
