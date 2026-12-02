@@ -18,6 +18,13 @@ function migrationSlug(file) {
   return file.split('/').pop().replace(/^\d{4}_/, '');
 }
 
+// Sync branches: `sync/upstream-<tag>` (the upstream-sync routine) and
+// `sync/v2<tag>` (hand-cut, e.g. `sync/v2026.1117.0`). Keep in step with the
+// head_ref conditions in .github/workflows/pr.yml.
+export function isSyncHeadRef(ref) {
+  return /^sync\/(upstream-|v2)/.test(ref ?? '');
+}
+
 export function checkMigrationOrder(baseMigrationFiles, prMigrationFiles, opts = {}) {
   const invalidFiles = [...baseMigrationFiles, ...prMigrationFiles]
     .filter((file) => !parseMigration(file));
@@ -141,7 +148,7 @@ function main() {
   ]).filter((file) => file.endsWith('.sql'));
   const result = checkMigrationOrder(baseMigrationFiles, prMigrationFiles, {
     deletedBaseFiles,
-    syncHead: /^sync\/upstream-/.test(process.env.GITHUB_HEAD_REF ?? ''),
+    syncHead: isSyncHeadRef(process.env.GITHUB_HEAD_REF),
   });
 
   if (result.passed) {

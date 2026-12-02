@@ -13,6 +13,7 @@ on:
       # check — the largest, riskiest merges (sync conflict resolution)
       # would ship with no CI signal at all.
       - 'sync/upstream-**'
+      - 'sync/v2**'
   # Merge queue. No `branches:` filter: the queue ref is
   # refs/heads/gh-readonly-queue/<base>/..., so a `branches: [master]` filter
   # would match nothing and the required `verify` check would never report.
@@ -57,7 +58,8 @@ jobs:
 
       # The lockfile is CI-owned, so PRs may not hand-edit pnpm-lock.yaml. Two
       # exemptions: `chore/refresh-lockfile` (the dedicated refresh branch) and
-      # `sync/upstream-*` branches produced by the upstream-sync routine —
+      # `sync/upstream-*` and `sync/v2*` branches (the routine names `sync/upstream-<tag>`;
+      # hand-cut syncs have used `sync/<tag>`) —
       # an upstream release merge necessarily carries upstream's
       # pnpm-lock.yaml, and the verify/build/e2e jobs install with
       # --frozen-lockfile, so the matching lockfile MUST travel with the sync.
@@ -69,6 +71,7 @@ jobs:
           github.event_name == 'pull_request' &&
           github.head_ref != 'chore/refresh-lockfile' &&
           !startsWith(github.head_ref, 'sync/upstream-') &&
+          !startsWith(github.head_ref, 'sync/v2') &&
           github.event.pull_request.user.login != 'dependabot[bot]'
         run: |
           # Diff the PR branch against its merge base so recent base-branch commits
@@ -152,7 +155,7 @@ jobs:
       # instance UI. Scoped to added lines only, base...head.
       - name: Reject internal/instance-local references added in this diff
         # Deliberately PR-only: the PR run already scanned the same added lines.
-        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'sync/upstream-')
+        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'sync/upstream-') && !startsWith(github.head_ref, 'sync/v2')
         env:
           # Pass GitHub context through env, never interpolated into the shell
           # line: these two are GitHub-generated hex, but this is the canonical
@@ -172,9 +175,9 @@ jobs:
       # UPSTREAM_SYNC_BASE whenever a new sync branch re-lands a newer
       # upstream release.
       - name: Reject internal/instance-local references in the fork delta (sync branches)
-        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'sync/upstream-')
+        if: github.event_name == 'pull_request' && (startsWith(github.head_ref, 'sync/upstream-') || startsWith(github.head_ref, 'sync/v2'))
         env:
-          UPSTREAM_SYNC_BASE: bba6a45f0d364cfd962ac59b3bdf2426a8222adb
+          UPSTREAM_SYNC_BASE: c0f132898d2a2677312d8c72096187b27a3d9a38  # upstream tag v2026.1117.0
           PR_HEAD_SHA: ${{ env.DIFF_HEAD_SHA }}
         run: node ./scripts/check-no-internal-ids.mjs "$UPSTREAM_SYNC_BASE" "$PR_HEAD_SHA"
 

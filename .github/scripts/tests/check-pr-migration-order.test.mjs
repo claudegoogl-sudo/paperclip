@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkMigrationOrder } from '../check-pr-migration-order.mjs';
+import { checkMigrationOrder, isSyncHeadRef } from '../check-pr-migration-order.mjs';
 
 const migration = (name) => `packages/db/src/migrations/${name}.sql`;
 
@@ -107,4 +107,13 @@ test("ambient GITHUB_HEAD_REF does not flip a plain call into sync mode", () => 
   } finally {
     delete process.env.GITHUB_HEAD_REF;
   }
+});
+
+test('isSyncHeadRef accepts routine and hand-cut sync branch names only', () => {
+  assert.equal(isSyncHeadRef('sync/upstream-v2026.1117.0'), true);
+  assert.equal(isSyncHeadRef('sync/v2026.1117.0'), true);
+  assert.equal(isSyncHeadRef('sync/validate-things'), false);
+  assert.equal(isSyncHeadRef('feat/sync/v2026.1117.0'), false);
+  assert.equal(isSyncHeadRef('master'), false);
+  assert.equal(isSyncHeadRef(undefined), false);
 });
