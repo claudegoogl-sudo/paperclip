@@ -19,6 +19,10 @@ import { nestedRepositoryBaseCandidates, nestedWorktreeBranchPrefix, readLinkedN
 import { listNestedCloneMigrationNames, migrateNestedRepositoryClone, nextNestedCloneMigrationBatch, type NestedCloneMigrationOptions } from "../services/nested-clone-migration.js";
 import { getStorageService } from "../storage/index.js";
 
+// Fork-only budget: every test spawns many real git processes and timed out at the 15 s default
+// (a different test each run) under lane load. File-wide, same precedent as issue-recovery.test-fixture.ts.
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
+
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test",
   GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.test", GIT_TERMINAL_PROMPT: "0" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -489,7 +493,7 @@ describeEmbeddedPostgres("nested repository clone migration", () => {
     expect(await second.migrate()).toMatchObject({ outcome: "migrated" });
     expect(await second.expire()).toMatchObject({ expired: false, skipReason: "unpushed_managed_checkout_branches" });
     expect(await exists(second.checkout)).toBe(true);
-  }, 90_000); // fork-only budget: many real git processes; 15 s default timed out PR-only under lane load
+  });
 
   it("is disabled by default, changes nothing in dry run, and runs from the reaper when enabled", async () => {
     const f = await fixture();
