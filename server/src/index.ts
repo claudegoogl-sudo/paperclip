@@ -255,6 +255,7 @@ import { migrateCloudConfiguration } from "./services/cloud-configuration-migrat
 import { qualifyCloudConfigurationForCurrentImage } from "./services/cloud-configuration-qualification.js";
 import { systemdNotify } from "./services/systemd-notify.js";
 import { flushInFlightRunLogMirrors } from "./services/run-log-store.js";
+import { resolveAlwaysOnLoopsGate } from "./always-on-loops-gate.js";
 import {
   createEmbeddedPostgresSupervisor,
   type EmbeddedPostgresSupervisor,
@@ -2218,7 +2219,12 @@ async function startServerWithDatabaseTeardown(
   // stops running when an unrelated scheduling flag is off is failure-open.
   // Test-only switch, set solely by the maintenance quiet-window harness. Default
   // (unset) keeps both loops on. Follow-up: run them on the maintenance clock.
-  const alwaysOnLoopsDisabledForTest = process.env.PAPERCLIP_TEST_DISABLE_ALWAYS_ON_LOOPS === "1";
+  // Honored only together with the harness instance id; see always-on-loops-gate.ts.
+  const alwaysOnLoopsGate = resolveAlwaysOnLoopsGate(process.env);
+  const alwaysOnLoopsDisabledForTest = alwaysOnLoopsGate.disabled;
+  if (alwaysOnLoopsGate.ignored) {
+    logger.warn("PAPERCLIP_TEST_DISABLE_ALWAYS_ON_LOOPS=1 IGNORED: instance id is not the maintenance test harness; always-on loops stay ON");
+  }
   if (alwaysOnLoopsDisabledForTest) {
     logger.warn("PAPERCLIP_TEST_DISABLE_ALWAYS_ON_LOOPS=1: egress posture sweep, task_bridge renewer and fork retention sweeps are DISABLED (test harness only)");
   } else {
