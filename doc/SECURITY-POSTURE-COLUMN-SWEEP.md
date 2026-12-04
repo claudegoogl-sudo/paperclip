@@ -230,3 +230,24 @@ by the security reviewer:
 - `issues.origin_issue_id` is audit provenance; the reader re-checks `issue:read`.
 - Tenancy keys (`company_id`, `agent_id`, ...) stay in the deferred tenancy-key
   rule shape.
+
+## Client-mirror outbox and state re-reviewed (PLA-13849 review note)
+
+`mcp_oauth_client_changes` (`operation`, `revision`) and `mcp_oauth_client_mirror_state`
+(`enabled`, `remote_responsibility`, `receipt`, `revision`, `device_cutover_stack_id`,
+`device_cutover_at`) were first rejected as delivery bookkeeping. They are now registered.
+
+- The front door that consumes the mirror is not in this repository, so "the remote
+  re-checks the client against the grant" cannot be shown from the source here. The
+  mirrored fields (client id, redirect URIs, grant types) are what an authorization
+  front door validates against, so the safe reading is that the mirror is a predicate.
+- `operation` is the only carrier of a local client deletion to the front door.
+  The publisher throws on an `upsert` row whose client is gone, which recovers with a
+  full resync, but that is an incidental guard and not a reason to leave the column unlinted.
+- `remote_responsibility = false` with a NULL or retired `receipt` reads as "absent" in
+  `idle-client-mirror.ts`, and `client-mirror-sync.ts` then never sends `disable`. The
+  earlier claim that a flatten fails toward "blocked" was wrong for this pair.
+- `device_cutover_*` is read by `requiresMcpDeviceBroker()` to decide whether device
+  requests are brokered by the front door.
+- Still rejected, with a reason: `mcp_oauth_client_changes.client_id` (primary key) and
+  `mcp_oauth_client_mirror_state.id` (singleton key with a check constraint).
