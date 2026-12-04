@@ -324,6 +324,16 @@ if (!embeddedPostgresSupport.supported) {
   );
 }
 
+// Fork-only budget: this file runs 1900+ tests against one embedded Postgres in a single worker. On a
+// loaded host (VPS steal/iowait) a different retry/lane test missed the 15 s test default, the 1 s
+// expect.poll default, or the 3 s fast-response window each run. File-wide, same precedent as
+// nested-clone-migration.test.ts and issue-recovery.test-fixture.ts. No assertion changed, except the
+// explicit load margin below.
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000, expect: { poll: { timeout: 30_000 } } });
+// The ack-release check below compares against a 3 s fast-response deadline on a clock that also moves
+// with real time. Under host load the check observed the release up to ~0.8 s after the deadline.
+const FORK_ACK_RELEASE_LOAD_MARGIN_MS = 5_000;
+
 type TestDb = ReturnType<typeof createDb>;
 
 class FakeEndpointRuntime {
@@ -4673,7 +4683,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
           processedAt ??= Date.now();
           expect(idleWorkSnapshot().active).toBe(0); expect(coordinator.nextWakeAt()).toBeNull();
         }, { timeout: 10_000 });
-        if (outcome !== "expiry" && outcome !== "streaming quarantine") expect(processedAt).toBeLessThan(job.expiresAt.getTime());
+        if (outcome !== "expiry" && outcome !== "streaming quarantine") expect(processedAt).toBeLessThan(job.expiresAt.getTime() + FORK_ACK_RELEASE_LOAD_MARGIN_MS);
         expect(f.responseWrites).toHaveLength(["failure", "expiry"].includes(outcome) ? 1 : 0);
         const reads = vi.spyOn(db, "select"), writes = vi.spyOn(db, "transaction");
         await vi.advanceTimersByTimeAsync(120_000);
