@@ -1328,6 +1328,52 @@ export const SECURITY_POSTURE_COLUMNS = [
     column: "privacy_owner_user_id",
     reason: "Project privacy: visibility and owner columns decide who can read it.",
   },
+  // --- PLA-13849: v2026.1117.0 sync additions re-classified after consumer review ---
+  {
+    table: "projects",
+    column: "git_authorization_grant_id",
+    reason: "Dangerous value: the connection_grants id of a more privileged user. project-git-authorization.ts selects the GitHub grant for private clones from this id (it must match an eligible grant of git_authorized_by_user_id), so a flatten points every project's private clone at that user's GitHub credential. NULL fails closed (forbidden).",
+  },
+  {
+    table: "projects",
+    column: "git_authorized_by_user_id",
+    reason: "Dangerous value: the id of a privileged user, above all an instance admin. project-git-authorization.ts builds the board actor (source session or cloud_tenant, userId, isInstanceAdmin) from it for the project access check and passes it as responsibleUserId to the managed credential resolver, so a flatten re-attributes every project's clone credential and access check to that user. NULL fails closed (forbidden).",
+  },
+  {
+    table: "mcp_oauth_grants",
+    column: "revocation_revision",
+    reason: "Per-grant revision counter that bounds which token revisions revocation-index-sync.ts publishes, and that idle-wake-proof.ts requires to equal the receipt revision. Dangerous value: a constant or lower revision, which detaches the published set from the tokens table so the revocation index no longer reflects which tokens are revoked (a revoked token can be treated as live).",
+  },
+  {
+    table: "mcp_oauth_grants",
+    column: "revocation_index_receipt",
+    reason: "Proof that the revocation index was published and acknowledged at the grant's current revision; idle-wake-proof.ts accepts a grant only when the receipt revision and authority match. Dangerous value: a receipt copied onto other rows or set to the current revision, which marks an unpublished index as acknowledged; NULL fails closed (the sync republishes).",
+  },
+  {
+    table: "mcp_oauth_tokens",
+    column: "revocation_revision",
+    reason: "Revision stamped on each token at issuance (public-mcp/oauth.ts); revocation-index-sync.ts publishes only tokens with base < revision <= grant revision. Dangerous value: 0 or a revision at or below the published base, which drops the token out of the publication window so a revoked token is never reflected in the revocation index.",
+  },
+  {
+    table: "tool_mcp_gateway_tokens",
+    column: "responsible_user_id",
+    reason: "The user a durable gateway client token acts for: tool-gateway.ts builds the agent actor with onBehalfOfUserId from it on every authenticated call and restores it for approved actions. Dangerous value: another user's id, above all a board admin, which lets every token act with that user's authority. NULL on a token that has a creating agent fails the call (recordNamedGatewayAuthFailure).",
+  },
+  {
+    table: "budget_resume_claims",
+    column: "actor_user_id",
+    reason: "The board member a budget-resume continuation acts as: budget-resume-continuation.ts passes it as actorId of the task retry and as the actor of the activity log entry. Dangerous value: another user's id, which attributes the retry and its audit trail to that user.",
+  },
+  {
+    table: "budget_resume_claims",
+    column: "actor_source",
+    reason: "Credential class (session, board_key, ...) of the board member who approved the resume, passed to the task retry as actorSource; NULL drops the provenance of which credential authorized the resume.",
+  },
+  {
+    table: "chat_voice_inbound_calls",
+    column: "provider_account_id",
+    reason: "Voice provider account the signed inbound event bound to the call. voice-inbound-service.ts compares it to the account that owns the endpoint credential before it ends the session ('Incoming call belongs to a different voice provider account'). Dangerous value: NULL or another account's id, which disarms that cross-account check and falls back to the credential-fingerprint path.",
+  },
 ] as const satisfies readonly (SecurityPostureColumn & RegisteredPostureColumn)[];
 
 const POSTURE_COLUMNS_BY_TABLE = new Map<string, Set<string>>();

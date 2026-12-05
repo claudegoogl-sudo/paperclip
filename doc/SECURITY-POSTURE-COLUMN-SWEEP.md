@@ -197,3 +197,36 @@ The last of those was proved the same way: adding a fabricated
 confirming `check:migrations` exits 1 naming that exact pair. All three
 assertions run inside `runMigrationSafetyCheck`, so they share the single CI step
 the rest of the lint already occupies rather than needing a new one.
+
+## v2026.1117.0 sync: provisional rejections re-reviewed
+
+The 1117 upstream sync added 37 rejection entries (186 columns) with the
+provisional reason "not read as an authorization predicate ... needs a security
+review". That text was a placeholder to make the totality check pass, and it left
+the migration lint blind to whatever those columns really are. Every column was
+re-checked against non-test consumers in `server/src` and `packages`
+(`rg` for the table property in WHERE, comparison and actor-build positions).
+
+Moved to `SECURITY_POSTURE_COLUMNS` (9 pairs):
+
+| Column | Consumer | Dangerous direction |
+| --- | --- | --- |
+| `projects.git_authorization_grant_id`, `.git_authorized_by_user_id` | `project-git-authorization.ts` picks the GitHub grant for private clones and builds the board actor from them | another user's grant or id; NULL fails closed |
+| `mcp_oauth_grants.revocation_revision`, `.revocation_index_receipt`, `mcp_oauth_tokens.revocation_revision` | `revocation-index-sync.ts`, `idle-wake-proof.ts` | revision or receipt detached from the tokens table, so the revocation index stops reflecting revoked tokens |
+| `tool_mcp_gateway_tokens.responsible_user_id` | `tool-gateway.ts` builds `onBehalfOfUserId` from it on every call | another user's id |
+| `budget_resume_claims.actor_user_id`, `.actor_source` | `budget-resume-continuation.ts` passes them to the task retry as the actor | another user's id; NULL drops provenance |
+| `chat_voice_inbound_calls.provider_account_id` | `voice-inbound-service.ts` compares it to the account of the endpoint credential | NULL or another account |
+
+The remaining entries keep a rejection, with a per-table claim in place of the
+placeholder. These classes were judgment calls and are open to a different ruling
+by the security reviewer:
+
+- Concurrency quotas (`execution_admissions`, `project_task_execution_policies`)
+  and lease/fence liveness (`controller_instances`, `native_run_finalizations`,
+  `heartbeat_runs`) are treated as availability controls, in line with
+  `routines.concurrency_policy` above.
+- `native_provider_artifacts.upload_token` is a process-local compare-and-swap
+  nonce, not a bearer credential.
+- `issues.origin_issue_id` is audit provenance; the reader re-checks `issue:read`.
+- Tenancy keys (`company_id`, `agent_id`, ...) stay in the deferred tenancy-key
+  rule shape.
