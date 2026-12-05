@@ -1374,6 +1374,47 @@ export const SECURITY_POSTURE_COLUMNS = [
     column: "provider_account_id",
     reason: "Voice provider account the signed inbound event bound to the call. voice-inbound-service.ts compares it to the account that owns the endpoint credential before it ends the session ('Incoming call belongs to a different voice provider account'). Dangerous value: NULL or another account's id, which disarms that cross-account check and falls back to the credential-fingerprint path.",
   },
+  // --- PLA-13979: client-registration mirror outbox and state, re-classified after review ---
+  {
+    table: "mcp_oauth_client_changes",
+    column: "operation",
+    reason: "Dangerous value: 'upsert' on a row that is a 'delete'. The outbox row is the only thing that carries a local client deletion to the remote front door (client-mirror-sync.ts maps operation to an append of {operation:'delete'}); the front door holds the mirrored registry (id, redirect URIs, grant types) that the tenant publishes for it, and its consumer is not in this repository. Flattening to 'upsert' is caught locally only by the 'MCP client changed during publication' throw; do not rely on that. A flatten to 'delete' unregisters live clients at the front door.",
+  },
+  {
+    table: "mcp_oauth_client_changes",
+    column: "revision",
+    reason: "Window selector of the mirror delta: client-mirror-sync.ts publishes only rows with base < revision <= captured revision. Dangerous value: a constant or lower revision, which drops a pending 'delete' out of the window so the client stays registered at the front door.",
+  },
+  {
+    table: "mcp_oauth_client_mirror_state",
+    column: "enabled",
+    reason: "Whether this instance mirrors its client registry to the front door (client-mirror-sync.ts, idle-client-mirror.ts). Dangerous value: false while a mirror exists. client-mirror-sync.ts re-derives it from the instance setting, so a flatten alone self-heals while the setting is on; the danger is the pair with remote_responsibility cleared, which reads as no mirror to retire.",
+  },
+  {
+    table: "mcp_oauth_client_mirror_state",
+    column: "remote_responsibility",
+    reason: "Marks that the front door holds this instance's registry and must be told to disable it (client-mirror-sync.ts returns without sending 'disable' when it is false). idle-client-mirror.ts reads false plus a null or retired receipt as 'absent', not blocked. Dangerous value: false, which leaves the front door serving a registry the tenant believes is retired, including clients deleted locally.",
+  },
+  {
+    table: "mcp_oauth_client_mirror_state",
+    column: "receipt",
+    reason: "Front door acknowledgement of the mirrored revision, generation hash and front-door profile; it is the base of every delta and the proof idle-client-mirror.ts and requiresMcpDeviceBroker() compare. Dangerous value: NULL (with remote_responsibility false, reads as retired and skips the remote disable) or a receipt copied from another revision (marks an unpublished registry as acknowledged).",
+  },
+  {
+    table: "mcp_oauth_client_mirror_state",
+    column: "revision",
+    reason: "Revision of the local registry that the receipt must equal (idle-client-mirror.ts) and the upper bound of the delta window. Dangerous value: a constant or lower revision, which makes an older receipt look current or drops pending deletes out of the delta.",
+  },
+  {
+    table: "mcp_oauth_client_mirror_state",
+    column: "device_cutover_stack_id",
+    reason: "Stack that the device-code flow was cut over to at the front door. device-cutover.ts requiresMcpDeviceBroker() reads it to decide whether device requests for the canonical resource are brokered by the front door. Dangerous value: NULL or another stack id, which makes the tenant treat the device flow as local again (or as cut over before the front door took it).",
+  },
+  {
+    table: "mcp_oauth_client_mirror_state",
+    column: "device_cutover_at",
+    reason: "Timestamp that completes the device cutover pair with device_cutover_stack_id (check mcp_device_cutover_identity). Read by requiresMcpDeviceBroker() and idle-client-mirror.ts readiness. Dangerous value: NULL (device flow no longer brokered) or a constant timestamp (cutover claimed without a front door acknowledgement).",
+  },
 ] as const satisfies readonly (SecurityPostureColumn & RegisteredPostureColumn)[];
 
 const POSTURE_COLUMNS_BY_TABLE = new Map<string, Set<string>>();
