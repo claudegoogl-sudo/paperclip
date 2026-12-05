@@ -1388,7 +1388,7 @@ export const SECURITY_POSTURE_COLUMNS = [
   {
     table: "mcp_oauth_client_mirror_state",
     column: "enabled",
-    reason: "Whether this instance mirrors its client registry to the front door (client-mirror-sync.ts, idle-client-mirror.ts). Dangerous value: false while a mirror exists, which stops publication of deletes and, with remote_responsibility cleared, reads as no mirror to retire.",
+    reason: "Whether this instance mirrors its client registry to the front door (client-mirror-sync.ts, idle-client-mirror.ts). Dangerous value: false while a mirror exists. client-mirror-sync.ts re-derives it from the instance setting, so a flatten alone self-heals while the setting is on; the danger is the pair with remote_responsibility cleared, which reads as no mirror to retire.",
   },
   {
     table: "mcp_oauth_client_mirror_state",
