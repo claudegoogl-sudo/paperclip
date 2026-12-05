@@ -1,4 +1,4 @@
-# CodeRabbit configuration. Observe-mode additions only (PLA-13072).
+# CodeRabbit configuration. Observe-mode additions only.
 # Unlisted keys keep their defaults / the current app settings. Do not add auto-fix here.
 # NOTE: for a PR from a branch of this repo by a trusted author CodeRabbit reads THIS file from the
 # PR head (docs: configuration/branch, "Auto"). A PR can therefore change its own review rules.
