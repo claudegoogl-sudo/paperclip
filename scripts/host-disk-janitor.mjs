@@ -182,8 +182,17 @@ export const CONFIG = {
   // pattern to `pla` followed by a digit (ticket-numbered dirs like
   // `pla2008-...`) so it cannot collide with `playwright*`.
   TMP_DIR: process.env.PLA_JANITOR_TMP_DIR || os.tmpdir(),
-  TMP_SCRATCH_PATTERNS: [/^pcvt-/, /^pla\d/],
+  // `pv-XXXXXX` is the per-invocation test root that scripts/run-vitest-stable.mjs
+  // (pa-ci / pa-job test runs) creates with mkdtemp. Older runner builds never
+  // removed it (PLA-13758), so each run leaked a few tens of MB.
+  TMP_SCRATCH_PATTERNS: [/^pcvt-/, /^pla\d/, /^pv-/],
   TMP_MAX_AGE_DAYS: 30,
+  // Per-pattern overrides of the default retention above. `maxAgeHours`
+  // replaces TMP_MAX_AGE_DAYS for names matching `pattern`; `skipInUse` also
+  // skips a dir that is the cwd, root, mmap or open fd of a live process (and
+  // fails closed when the live-process scan fails). CEO ruling on PLA-13517:
+  // /tmp/pv-* older than 24h may be pruned; ops kept one dir that was in use.
+  TMP_SCRATCH_RULE_OVERRIDES: [{ pattern: /^pv-/, maxAgeHours: 24, skipInUse: true }],
   // Unmatched /tmp category: any top-level entry owned by the janitor's own
   // uid (the `paperclip` agent user), any name, whose newest leaf-file mtime
   // is older than this. Agents name scratch dirs freely (`f53rb`,
@@ -1054,11 +1063,31 @@ export function scanTmpCandidates(config = CONFIG) {
     .map((e) => path.join(config.TMP_DIR, e.name));
 }
 
-export function evaluateTmpEntry(entryPath, nowMs, config = CONFIG, registeredPaths = []) {
-  const cutoffMs = nowMs - config.TMP_MAX_AGE_DAYS * DAY_MS;
+/** Per-pattern retention/in-use override for a scratch entry name, or null. */
+export function tmpScratchRuleFor(name, config = CONFIG) {
+  return (config.TMP_SCRATCH_RULE_OVERRIDES || []).find((r) => r.pattern.test(name)) || null;
+}
+
+/**
+ * `live` is the result of collectLivePaths(). It is only consulted for rules
+ * with `skipInUse`; when it is missing or `!live.ok` such an entry is NOT
+ * eligible (fail closed: under-deleting is recoverable, deleting a dir a
+ * running test uses is not).
+ */
+export function evaluateTmpEntry(entryPath, nowMs, config = CONFIG, registeredPaths = [], live = null) {
+  const rule = tmpScratchRuleFor(path.basename(entryPath), config);
+  const maxAgeMs = rule?.maxAgeHours !== undefined ? rule.maxAgeHours * 60 * 60 * 1000 : config.TMP_MAX_AGE_DAYS * DAY_MS;
+  const cutoffMs = nowMs - maxAgeMs;
   const registeredRoot = findRegisteredOverlap(entryPath, registeredPaths);
-  const eligible = !directoryHasFileNewerThan(entryPath, cutoffMs) && registeredRoot === null;
-  return { path: entryPath, eligible, registeredRoot };
+  let inUse = false;
+  let liveScanFailed = false;
+  if (rule?.skipInUse) {
+    if (live && live.ok) inUse = isEntryInUse(entryPath, live.paths);
+    else liveScanFailed = true;
+  }
+  const eligible =
+    !directoryHasFileNewerThan(entryPath, cutoffMs) && registeredRoot === null && !inUse && !liveScanFailed;
+  return { path: entryPath, eligible, registeredRoot, inUse, liveScanFailed, skipInUse: Boolean(rule?.skipInUse) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1731,13 +1760,24 @@ export async function run({
   // -- /tmp scratch --
   {
     const candidates = scanTmpCandidates(config);
-    const evaluations = candidates.map((p) => evaluateTmpEntry(p, nowMs, config, registeredPaths));
+    // Live-process scan only when a candidate's rule needs it (skipInUse).
+    const needsLive = candidates.some((p) => tmpScratchRuleFor(path.basename(p), config)?.skipInUse);
+    const live = needsLive ? collectLivePaths(config) : null;
+    const evaluations = candidates.map((p) => evaluateTmpEntry(p, nowMs, config, registeredPaths, live));
     const ageEligible = evaluations.filter((e) => e.eligible);
     // Same fail-closed rule as the worktree category above.
     const eligible = registeredGuardActive ? ageEligible : [];
     const eligibleSizedBytes = eligible.reduce((sum, e) => sum + dirSizeBytes(e.path), 0);
+    const skippedLate = [];
     if (apply) {
+      // Sizing can take a while: re-scan live users right before deleting
+      // and re-check in-use per entry that has the skipInUse rule.
+      const liveNow = needsLive ? collectLivePaths(config) : null;
       for (const e of eligible) {
+        if (e.skipInUse && (!liveNow || !liveNow.ok || isEntryInUse(e.path, liveNow.paths))) {
+          skippedLate.push(e.path);
+          continue;
+        }
         try {
           rmSync(e.path, { recursive: true, force: true });
         } catch {
@@ -1754,6 +1794,10 @@ export async function run({
       excludedRegistered: evaluations
         .filter((e) => e.registeredRoot)
         .map((e) => ({ path: e.path, registeredRoot: e.registeredRoot })),
+      excludedInUse: evaluations.filter((e) => e.inUse).map((e) => e.path),
+      excludedLiveScanFailed: evaluations.filter((e) => e.liveScanFailed).map((e) => e.path),
+      skippedAtDeleteInUse: skippedLate,
+      liveProcessScan: live ? (live.ok ? { ok: true, paths: live.paths.size } : { ok: false, error: live.error }) : null,
       guardFailureExcludedPaths: registeredGuardActive ? [] : ageEligible.map((e) => e.path),
     };
   }
@@ -1969,6 +2013,15 @@ function printSummary(summary) {
   for (const p of c.tmpScratch.eligiblePaths) console.log(`  ${verb}: ${p}`);
   for (const e of c.tmpScratch.excludedRegistered || []) {
     console.log(`  excluded (registered package path root: ${e.registeredRoot}): ${e.path}`);
+  }
+  for (const p of c.tmpScratch.excludedInUse || []) {
+    console.log(`  excluded (in use by a live process): ${p}`);
+  }
+  for (const p of c.tmpScratch.excludedLiveScanFailed || []) {
+    console.log(`  excluded (live-process scan failed): ${p}`);
+  }
+  for (const p of c.tmpScratch.skippedAtDeleteInUse || []) {
+    console.log(`  skipped at delete (in use or live re-scan failed): ${p}`);
   }
   for (const p of c.tmpScratch.guardFailureExcludedPaths || []) {
     console.log(`  excluded (registered-path lookup failed): ${p}`);

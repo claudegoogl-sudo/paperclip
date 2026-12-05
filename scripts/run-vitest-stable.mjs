@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -378,6 +378,31 @@ function selectSerializedSuites(routeTests, shardIndex, shardCount) {
   return shardFiles.map((file) => byRepoPath.get(file));
 }
 
+// Per-invocation test roots (`/tmp/pv-XXXXXX`) that are still on disk. Each one
+// holds a temporary PAPERCLIP_HOME (embedded Postgres data, logs) and TMPDIR, a
+// few tens of MB per run. They were never removed (PLA-13758), so every test run
+// leaked one. runVitest() removes its root in a `finally`; this set plus the
+// `exit` / signal hooks below cover the process being killed mid-run.
+const activeTestRoots = new Set();
+
+function removeTestRoot(testRoot) {
+  activeTestRoots.delete(testRoot);
+  try {
+    // Postgres/vitest children can still be flushing files when the run ends.
+    rmSync(testRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (error) {
+    console.warn(`[test:run] could not remove ${testRoot}: ${error.message}`);
+  }
+}
+
+process.on("exit", () => {
+  for (const testRoot of [...activeTestRoots]) removeTestRoot(testRoot);
+});
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
+  // Without a handler a signal kills the process before `exit` listeners run.
+  process.on(signal, () => process.exit(code));
+}
+
 async function runVitest(args, label, testShard = null) {
   console.log(`\n[test:run] ${label}`);
   invocationIndex += 1;
@@ -385,6 +410,15 @@ async function runVitest(args, label, testShard = null) {
   // Production workspace/security checks reject symlink aliases. In particular
   // /tmp is /private/tmp on macOS, so fixture roots must use the canonical path.
   const testRoot = realpathSync(mkdtempSync(path.join(tempRootParent, "pv-")));
+  activeTestRoots.add(testRoot);
+  try {
+    await runVitestInRoot(testRoot, args, label, testShard);
+  } finally {
+    removeTestRoot(testRoot);
+  }
+}
+
+async function runVitestInRoot(testRoot, args, label, testShard) {
   // Keep per-run paths compact so Unix socket fixtures stay under macOS path limits.
   const env = {
     ...process.env,

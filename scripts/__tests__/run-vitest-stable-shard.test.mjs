@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -624,3 +624,40 @@ test("a failed chat child fails the job after its sibling finishes", { skip: pro
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+// PLA-13758: every runVitest() invocation made a /tmp/pv-XXXXXX root and never
+// removed it (3.5 GB / 62 dirs on the host in four days).
+for (const [label, exitCode] of [["passing", 0], ["failing", 7]]) {
+  test(`the per-invocation /tmp/pv-* test root is removed after a ${label} vitest child`, { skip: process.platform === "win32" }, () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "vt-cleanup-proof-"));
+    const receipt = path.join(directory, "roots.txt");
+    const fakePnpm = path.join(directory, "pnpm");
+    const roots = () => (existsSync(receipt) ? readFileSync(receipt, "utf8").split("\n").filter(Boolean) : []);
+    try {
+      writeFileSync(fakePnpm, `#!${process.execPath}
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const root = path.dirname(process.env.TMPDIR);
+        // The root must exist while the child runs; leave a file in it like a real run.
+        fs.writeFileSync(path.join(root, 'leftover.txt'), 'x');
+        fs.appendFileSync(${JSON.stringify(receipt)}, root + '\\n');
+        process.exit(${exitCode});
+      `);
+      chmodSync(fakePnpm, 0o755);
+      const result = spawnSync(process.execPath, [script, "--mode", "general", "--group", "general-workspaces-a"], {
+        cwd: repoRoot, encoding: "utf8", timeout: 60_000,
+        env: { ...process.env, PATH: `${directory}${path.delimiter}${process.env.PATH}`, PAPERCLIP_CI_PROFILE: "false" },
+      });
+      assert.equal(result.status, exitCode === 0 ? 0 : 1, result.stdout + result.stderr);
+      const seen = roots();
+      assert.ok(seen.length >= 1, "the fake vitest child should have run at least once");
+      for (const root of seen) {
+        assert.match(path.basename(root), /^pv-/);
+        assert.equal(existsSync(root), false, `${root} must be removed`);
+      }
+    } finally {
+      for (const root of roots()) rmSync(root, { recursive: true, force: true });
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
