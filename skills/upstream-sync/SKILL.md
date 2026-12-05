@@ -199,6 +199,12 @@ fork-only; never open a PR against `paperclipai/*`.
 1. Agent posts the PR URL on the sync routine's parent task, with the dry-run
    output as evidence.
 2. SecurityEngineer reviews the PR. CI on `pr.yml` must be green.
+   Before the PR is opened, bump `UPSTREAM_SYNC_BASE` in `.github/workflows/pr.yml`
+   to the commit of the upstream tag the branch re-lands (`git ls-remote upstream
+   refs/tags/<tag>`). A stale base makes `check-no-internal-ids.mjs` diff the
+   whole old range (over 64 MB, so it crashes). Branch names `sync/upstream-<tag>`
+   and `sync/<tag>` (for example `sync/v2026.1117.0`) both select sync mode in `pr.yml` and
+   `check-pr-migration-order.mjs`.
 3. When both gates pass, merge into `claudegoogl-sudo/paperclip:master`
    through the normal merge queue.
 4. Verify the landing. The PR state must be `MERGED`, and

@@ -13,7 +13,7 @@ const base = (over: Record<string, unknown> = {}, pending: Record<string, unknow
 }) as never;
 const committed = { handoffCommitted: { runId: "run-1", stopId: "stop-1", toAgentId: "agent-2" } };
 
-describe("handoffSuppressesHold (PLA-12409)", () => {
+describe("handoffSuppressesHold", () => {
   it("skips the hold when the handoff committed, also after the grace (board self-handoff: marker decides, not actor)", () => {
     const later = new Date(now.getTime() + 10 * HANDOFF_PENDING_GRACE_MS);
     expect(handoffSuppressesHold(base(committed), later)).toBe(true);
