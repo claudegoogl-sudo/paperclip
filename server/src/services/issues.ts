@@ -12275,7 +12275,7 @@ export function issueService(db: Db) {
             task: updated, actor: workspaceSelectionActor,
           }, tx);
         }
-        // PLA-12409: the durable handoff marker commits with the assignment, so a
+        // The durable handoff marker commits with the assignment, so a
         // failed update leaves no marker and the stopped run keeps its hold.
         if (handoffCommit && updated.assigneeAgentId === handoffCommit.toAgentId) {
           const [markedRun] = await tx.update(heartbeatRuns).set({

@@ -1,7 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { getTableName } from "drizzle-orm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError, unprocessable } from "../errors.js";
 import { normalizeIssueExecutionPolicy } from "../services/issue-execution-policy.js";
 import { issueRoutes } from "../routes/issues.js";
@@ -407,6 +407,19 @@ function createScheduledRetry() {
 }
 
 describe("issue comment reopen routes", () => {
+  // Warm the heavy module graph (routes/issues.ts and its dependencies) once,
+  // inside a hook budget, so the first test does not pay the cold transform
+  // cost against its own 15s testTimeout. On the loaded VPS that cost crossed
+  // 15s, failed the first test and leaked its in-flight request into the next
+  // test (a second mockDb.transaction call).
+  beforeAll(async () => {
+    await Promise.all([
+      import("../routes/issues.js"),
+      import("../middleware/index.js"),
+      import("../services/issue-execution-policy.js"),
+    ]);
+  }, 120_000);
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockIssueService.getById.mockReset();
@@ -4011,7 +4024,7 @@ describe("issue comment reopen routes", () => {
     );
   });
 
-  it("delivers exactly one reviewer wake and commits the handoff marker when the actor's run is stopped by the handoff (PLA-12409)", async () => {
+  it("delivers exactly one reviewer wake and commits the handoff marker when the actor's run is stopped by the handoff", async () => {
     const reviewerId = "33333333-3333-4333-8333-333333333333";
     const executorId = "22222222-2222-4222-8222-222222222222";
     const policy = await normalizePolicy({
