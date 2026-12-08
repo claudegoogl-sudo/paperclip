@@ -43,49 +43,39 @@ export const SECURITY_POSTURE_REJECTIONS = [
   },
   // --- upstream v2026.1106.0 sync: provisional, pending security review ---
   {
-    table: "agents",
-    columns: ["created_by_user_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
-  },
-  {
     table: "budget_reservations",
     columns: ["prompt_injection_invocation_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    reason: "Reviewed (PLA-14194), v2026.1106.0 sync addition: none of these columns is read as a security predicate. prompt_injection_invocation_id: Accounting link from a held reservation to its classifier call, used to settle/release it (prompt-injection-prevention.ts:179; agent-deletion.ts:38; billing-reconciliation.ts:160); cost bookkeeping, no access effect.",
   },
   {
     table: "case_access_sources",
-    columns: ["case_id", "company_id", "created_at", "id", "source_id", "source_kind"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    columns: ["company_id", "created_at", "id"],
+    reason: "Reviewed (PLA-14194), v2026.1106.0 sync addition: none of these columns is read as a security predicate. The predicate columns of this table (case_id, source_id, source_kind) are registered posture columns. company_id: Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter. created_at: Creation timestamp (audit/ordering); not compared in an access gate. id: Row identifier; used as lookup key, not as a decision input.",
   },
   {
     table: "case_handoffs",
-    columns: ["actor_context", "actor_id", "actor_type", "applied_issue_status_version", "assignment_applied_at", "attempt_count", "base_workflow_document_revision_id", "cancelled_at", "case_id", "comment_id", "company_id", "completed_at", "created_at", "delivered_at", "destination_kind", "expected_issue_status_version", "from_agent_id", "id", "idempotency_key", "input_fingerprint", "instructions", "issue_id", "last_error", "last_error_code", "lease_expires_at", "next_attempt_at", "phase", "responsible_user_id", "source_run_id", "state", "to_agent_id", "updated_at", "version", "wakeup_request_id", "workflow_prompt", "workflow_transition"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    columns: ["assignment_applied_at", "attempt_count", "base_workflow_document_revision_id", "cancelled_at", "comment_id", "company_id", "completed_at", "created_at", "delivered_at", "id", "idempotency_key", "instructions", "last_error", "last_error_code", "lease_expires_at", "next_attempt_at", "phase", "updated_at", "wakeup_request_id", "workflow_prompt", "workflow_transition"],
+    reason: "Reviewed (PLA-14194), v2026.1106.0 sync addition: none of these columns is read as a security predicate. The predicate columns of this table (actor_context, actor_id, actor_type, applied_issue_status_version, case_id, destination_kind, expected_issue_status_version, from_agent_id, input_fingerprint, issue_id, responsible_user_id, source_run_id, state, to_agent_id, version) are registered posture columns. assignment_applied_at: Timestamp written when the assignment applies (case-handoffs.ts:280); not read as a gate. attempt_count: Retry counter for delivery pacing; not an access decision. base_workflow_document_revision_id: Reference to the workflow document revision; stripped from the public row (case-handoffs.ts:30); content pointer, not a gate. cancelled_at: Timestamp set with state='cancelled' (case-handoff-delivery.ts:40); the state column is the gate. comment_id: Pointer to the authorizing comment; the comment is re-read with company and issue scope before use (case-context.ts:127-129). company_id: Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter. completed_at: Completion timestamp; not read as a gate. created_at: Creation timestamp (audit/ordering); not compared in an access gate. delivered_at: Timestamp set with state='delivered' (case-handoff-delivery.ts:39); the state column is the gate. id: Row identifier; used as lookup key, not as a decision input. idempotency_key: Dedupe key looked up with actor scope (case-handoffs.ts:351); content mismatch is caught by input_fingerprint. instructions: Agent-facing text; delivered only if it equals an authorized comment body (case-context.ts:148,192). Untrusted content, not a decision input. last_error: Diagnostic text; not a gate. last_error_code: Diagnostic code; not a gate. lease_expires_at: Delivery-worker lease/CAS (case-handoff-delivery.ts:41,61,140); a flatten risks duplicate delivery (liveness), same judgment as controller leases in PLA-14190. next_attempt_at: Retry scheduling time (case-handoff-delivery.ts:131,140); pacing only. phase: Workflow phase label copied to the case on apply (case-handoffs.ts:277); no access decision. updated_at: Update timestamp (audit/ordering); not compared in an access gate. wakeup_request_id: Links the handoff to its wake request for context injection to the same target agent (queue.ts:838,2523); no authority input. workflow_prompt: Workflow text captured at handoff (case-handoffs.ts:514); content, stripped from the public row (case-handoffs.ts:30). workflow_transition: Records the workflow transition applied (case-handoffs.ts:280); not a gate.",
   },
   {
     table: "cases",
-    columns: ["handoff_version", "phase", "work_issue_id", "workflow_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    columns: ["phase", "workflow_id"],
+    reason: "Reviewed (PLA-14194), v2026.1106.0 sync addition: none of these columns is read as a security predicate. The predicate columns of this table (handoff_version, work_issue_id) are registered posture columns. phase: Workflow phase label shown to agents/UI (case-agent-read.ts:92; case-context.ts:145); written on handoff apply (case-handoffs.ts:277); no access decision. workflow_id: Selects the workflow definition used to build agent instructions (case-context.ts:74; case-handoffs.ts:277); content selection, the access and trust checks do not read it.",
   },
   {
     table: "chat_endpoint_resources",
     columns: ["execution_defaults"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    reason: "Reviewed (PLA-14194), v2026.1106.0 sync addition: none of these columns is read as a security predicate. execution_defaults: Per-resource routing defaults merged by resolveChatExecutionDefaults and re-authorized at task creation (chat-channels.ts:2154-2169); write path also validates (resource-reconciliation.ts:273-280).",
   },
   {
     table: "chat_endpoints",
     columns: ["execution_defaults"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    reason: "Reviewed (PLA-14194), v2026.1106.0 sync addition: none of these columns is read as a security predicate. execution_defaults: Routing defaults (project/workspace) for chat-created tasks; re-authorized at use by assertChatTaskCreationAccess for both the responsible user and the agent (chat-channels.ts:2156-2169), so a flatten cannot widen access.",
   },
   {
     table: "chat_slack_manager_grants",
-    columns: ["access_secret_id", "company_id", "created_at", "expires_at", "id", "manager_app_id", "rate_limits", "refresh_secret_id", "revision", "slack_user_id", "status", "updated_at", "user_id", "workspace_id", "workspace_name"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
-  },
-  {
-    table: "chat_slack_registrations",
-    columns: ["manager_grant_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    columns: ["company_id", "created_at", "expires_at", "id", "rate_limits", "updated_at", "workspace_name"],
+    reason: "Reviewed (PLA-14194), v2026.1106.0 sync addition: none of these columns is read as a security predicate. The predicate columns of this table (access_secret_id, manager_app_id, refresh_secret_id, revision, slack_user_id, status, user_id, workspace_id) are registered posture columns. company_id: Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter. created_at: Creation timestamp (audit/ordering); not compared in an access gate. expires_at: Refresh trigger (manager-grants.ts:196: refresh when within 60 s); Slack itself rejects an expired token, so a flatten fails closed. id: Row identifier; used as lookup key, not as a decision input. rate_limits: Provider-call throttle state per Slack method (manager-grants.ts:248,256); flatten loses throttling (availability), no access effect. updated_at: Update timestamp (audit/ordering); not compared in an access gate. workspace_name: Display text, length-validated on write (manager-grants.ts:121); not compared.",
   },
   {
     table: "company_observability",
@@ -95,11 +85,6 @@ export const SECURITY_POSTURE_REJECTIONS = [
   {
     table: "company_prompt_injection_prevention",
     columns: ["company_id", "connection_id", "enabled", "grant_id", "model", "updated_at"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
-  },
-  {
-    table: "company_secrets",
-    columns: ["owner_agent_id", "owner_plugin_id", "owner_project_id"],
     reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
   },
   {
@@ -175,22 +160,12 @@ export const SECURITY_POSTURE_REJECTIONS = [
   {
     table: "issue_thread_interactions",
     columns: ["dismissed_at", "dismissed_by_user_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    reason: "Reviewed (PLA-14194), v2026.1106.0 sync addition: none of these columns is read as a security predicate. dismissed_at: Marks a human-dismissed interaction (issue-thread-interactions.ts:5702; native-completion-feedback.ts:264); dismissal never grants approval, a NULL flatten only re-opens a prompt. Decision state is in the status column. dismissed_by_user_id: Audit attribution of the dismissing user (issue-thread-interactions.ts:5708); not read.",
   },
   {
     table: "issues",
-    columns: ["workspace_binding_revision", "workspace_pending_selection", "workspace_selection"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
-  },
-  {
-    table: "mcp_attachment_uploads",
-    columns: ["grant_id", "work_session_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
-  },
-  {
-    table: "mcp_file_tickets",
-    columns: ["work_session_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    columns: ["workspace_pending_selection", "workspace_selection"],
+    reason: "Reviewed (PLA-14194), v2026.1106.0 sync addition: none of these columns is read as a security predicate. The predicate columns of this table (workspace_binding_revision) are registered posture columns. workspace_pending_selection: Staged intent; applied only after validateStoredSelectionForRun under the revision check (execution-workspaces.ts:1704,1714). workspace_selection: Applied selection intent, validated at apply and again via validateStoredSelectionForRun for runs (execution-workspaces.ts:1625,1714,1773); issue-level routing, not authority.",
   },
   {
     table: "muse_agent_bindings",
@@ -245,7 +220,7 @@ export const SECURITY_POSTURE_REJECTIONS = [
   {
     table: "workflows",
     columns: ["company_id", "created_at", "created_by_agent_id", "created_by_user_id", "id", "name", "prompt", "updated_at"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    reason: "Reviewed (PLA-14194), v2026.1106.0 sync addition: none of these columns is read as a security predicate. company_id: Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter. created_at: Creation timestamp (audit/ordering); not compared in an access gate. created_by_agent_id: Provenance of the creator (case-handoffs.ts:461,474); not compared in any gate. created_by_user_id: Provenance of the creator (case-handoffs.ts:461,474); not compared in any gate. id: Row identifier; used as lookup key, not as a decision input. name: Label used for ordering/display (workflows.ts:34). prompt: Agent-facing workflow instruction text selected into a handoff (case-workflows.ts:21); content, write access is route-controlled (workflows.ts:59 audits changes). Treat as untrusted-to-the-model text, not an authority input. updated_at: Update timestamp (audit/ordering); not compared in an access gate.",
   },
   {
     table: "agents",

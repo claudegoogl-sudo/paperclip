@@ -275,3 +275,34 @@ fails closed because decrypt then fails) and `issues.origin_issue_id` (read in
 `routes/issues.ts` only after `decideIssueAccess(issue:read)` on the source issue).
 `muse_credentials` keeps `id`, `created_at`, `family_id` and `company_id` as reasoned
 rejections.
+
+## Security review of the 1106-sync provisional columns, part B (PLA-14194, applied in PLA-14198)
+
+PLA-14194 classified the 400 columns that carried the text "UNREVIEWED upstream v2026.1106.0 sync
+addition". Part B covers the case, chat, secrets, agents, issues, mcp and misc tables: 37
+predicate columns are now registered in `SECURITY_POSTURE_COLUMNS`, and the 48 non-predicate
+columns carry a reviewed, per-column reason in `SECURITY_POSTURE_REJECTIONS` (still enumerated).
+The full per-column list with consumers is the `column-classification` document on PLA-14194.
+
+| Table | Registered predicate columns | Rejected (reasoned) |
+| --- | --- | --- |
+| `agents` | `created_by_user_id` | 0 |
+| `budget_reservations` | - | 1 |
+| `case_access_sources` | `case_id`, `source_id`, `source_kind` | 3 |
+| `case_handoffs` | `actor_context`, `actor_id`, `actor_type`, `applied_issue_status_version`, `case_id`, `destination_kind`, `expected_issue_status_version`, `from_agent_id`, `input_fingerprint`, `issue_id`, `responsible_user_id`, `source_run_id`, `state`, `to_agent_id`, `version` | 21 |
+| `cases` | `handoff_version`, `work_issue_id` | 2 |
+| `chat_endpoint_resources` | - | 1 |
+| `chat_endpoints` | - | 1 |
+| `chat_slack_manager_grants` | `access_secret_id`, `manager_app_id`, `refresh_secret_id`, `revision`, `slack_user_id`, `status`, `user_id`, `workspace_id` | 7 |
+| `chat_slack_registrations` | `manager_grant_id` | 0 |
+| `company_secrets` | `owner_agent_id`, `owner_plugin_id`, `owner_project_id` | 0 |
+| `issue_thread_interactions` | - | 2 |
+| `issues` | `workspace_binding_revision` | 2 |
+| `mcp_attachment_uploads` | `grant_id`, `work_session_id` | 0 |
+| `mcp_file_tickets` | `work_session_id` | 0 |
+| `workflows` | - | 8 |
+
+Runtime code is unchanged. The registry is read by `check-migration-safety.ts` only, so the
+effect is that a migration which rewrites one of these columns without a selective WHERE now
+fails the lint. The tables `muse_*`, `dot_*`, `grok_bot_*` and `external_agent_holds` are in
+other parts of PLA-14194.

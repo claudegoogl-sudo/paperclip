@@ -1475,6 +1475,191 @@ export const SECURITY_POSTURE_COLUMNS = [
     column: "binding_id",
     reason: "Binds a credential to a Muse agent binding: authenticate() loads the binding by this id and builds the subject (company, agent, operator) from it. Dangerous value: another binding's id, which makes the credential authenticate as another agent.",
   },
+  {
+    table: "agents",
+    column: "created_by_user_id",
+    reason: "Creator-owner shortcut: a board user who created an agent draft may configure it via assertCanCreateAgentsForCompany instead of the update check (routes/agents.ts:1894-1898); flatten hands setup rights to another user.",
+  },
+  {
+    table: "case_access_sources",
+    column: "case_id",
+    reason: "Scope of the trust sources: assertCaseTrustedForExecution reads sources by caseId (case-access.ts:61); deleting/re-pointing rows hides a low-trust source from the check.",
+  },
+  {
+    table: "case_access_sources",
+    column: "source_id",
+    reason: "Issue/project whose trust and policy the case inherits and is checked for (case-access.ts:85,90); flatten removes it from the trust check (fail-open).",
+  },
+  {
+    table: "case_access_sources",
+    column: "source_kind",
+    reason: "Selects whether sourceId is checked as an issue or a project (case-access.ts:85,90); flatten skips the check.",
+  },
+  {
+    table: "case_handoffs",
+    column: "actor_context",
+    reason: "Stored snapshot of the original actor's authority (source, key id, session id, scope, on-behalf-of); restoreCaseHandoffActor re-validates against it at delivery (case-handoff-authority.ts:35-107). Flatten widens or swaps the restored authority. Holds ids, not secret values.",
+  },
+  {
+    table: "case_handoffs",
+    column: "actor_id",
+    reason: "Identity of the actor whose authority is restored; must equal actor_context.actorId (case-handoff-authority.ts:59) and the agent key owner (:98); also idempotency scope (case-handoffs.ts:351).",
+  },
+  {
+    table: "case_handoffs",
+    column: "actor_type",
+    reason: "Selects the user vs agent restore path (case-handoff-authority.ts:64,93); flatten routes an agent handoff through the user path or the reverse.",
+  },
+  {
+    table: "case_handoffs",
+    column: "applied_issue_status_version",
+    reason: "Stale-state fence: delivery requires issue.statusVersion equal to the version recorded at assignment (case-handoff-delivery.ts:90).",
+  },
+  {
+    table: "case_handoffs",
+    column: "case_id",
+    reason: "Scope of a handoff: current-handoff lookups for a case filter on it (case-context.ts:80,98).",
+  },
+  {
+    table: "case_handoffs",
+    column: "destination_kind",
+    reason: "Selects agent vs other destination paths and the authority branch (case-handoff-delivery.ts:130,139; case-handoff-authority.ts:113); flatten reroutes delivery.",
+  },
+  {
+    table: "case_handoffs",
+    column: "expected_issue_status_version",
+    reason: "Stale-state fence: handoff applies only if issue.statusVersion equals it (case-handoffs.ts:244; case-handoff-delivery.ts:94).",
+  },
+  {
+    table: "case_handoffs",
+    column: "from_agent_id",
+    reason: "Source agent that must still be the assignee (case-handoff-delivery.ts:94) and run owner (case-handoff-authority.ts:128); flatten changes whose authority the handoff carries.",
+  },
+  {
+    table: "case_handoffs",
+    column: "input_fingerprint",
+    reason: "Replay integrity: same idempotency key with a different fingerprint is refused (case-handoffs.ts:354); flatten lets a reused key carry other input.",
+  },
+  {
+    table: "case_handoffs",
+    column: "issue_id",
+    reason: "Binds the handoff to its task; delivery and supersede logic key on eq(issueId) and compare with case.workIssueId (case-handoffs.ts:221; case-handoff-delivery.ts:88).",
+  },
+  {
+    table: "case_handoffs",
+    column: "responsible_user_id",
+    reason: "Delivery requires issue.responsibleUserId equal to the recorded user (case-handoffs.ts:244); agent key responsibleUserId must match on-behalf-of (case-handoff-authority.ts:102).",
+  },
+  {
+    table: "case_handoffs",
+    column: "source_run_id",
+    reason: "Origin run whose agent and pinned authority are re-checked at delivery (case-handoff-authority.ts:94,113,128); cancel logic keys on it (agent-run-cancellation.ts:34).",
+  },
+  {
+    table: "case_handoffs",
+    column: "state",
+    reason: "State machine gate: only PENDING states (awaiting_release/pending_dispatch/delivered) are delivered or injected into context (case-handoff-delivery.ts:130,139; case-context.ts:82); flatten revives a cancelled handoff.",
+  },
+  {
+    table: "case_handoffs",
+    column: "to_agent_id",
+    reason: "Target agent: context is injected only for eq(toAgentId, agentId) at the current version (case-context.ts:81); flatten shows a handoff to another agent.",
+  },
+  {
+    table: "case_handoffs",
+    column: "version",
+    reason: "Current-handoff fence compared with cases.handoff_version (case-context.ts:81; case-handoff-delivery.ts:88).",
+  },
+  {
+    table: "cases",
+    column: "handoff_version",
+    reason: "Stale-handoff fence: a handoff is current only if its version equals cases.handoff_version (case-context.ts:81; case-handoff-delivery.ts:88); flatten revives or kills a handoff.",
+  },
+  {
+    table: "cases",
+    column: "work_issue_id",
+    reason: "Binds the case to its work issue; case read access and the trust check run against that issue (case-access.ts:85; case-context.ts:38-39; case-handoff-delivery.ts:88).",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "access_secret_id",
+    reason: "Reference to the Slack access-token secret resolved for API calls (manager-grants.ts:170,196); flatten points the grant at another secret. Reference only.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "manager_app_id",
+    reason: "Grant scope: grants are matched on eq(managerAppId) for the Paperclip Slack manager app (manager-grants.ts:52,131); flatten moves a grant to another app.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "refresh_secret_id",
+    reason: "Reference to the Slack refresh-token secret used to re-mint access (manager-grants.ts:170,226); flatten swaps the refresh credential. Reference only.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "revision",
+    reason: "CAS fence for re-authorize/revoke transitions (manager-grants.ts:136,198,208,223): a stale authorization must fail with conflict.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "slack_user_id",
+    reason: "Identity binding: install is refused when existing.slackUserId differs from the authenticated Slack user (manager-grants.ts:124; test-message.ts:83).",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "status",
+    reason: "Grant state gate: only status='active' grants are used (manager-grants.ts:52; test-message.ts:84); reauthorize/revoked block use.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "user_id",
+    reason: "Ownership: grants are used only for eq(userId, actor.userId) (manager-grants.ts:52,63); flatten lends a grant to another Paperclip user.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "workspace_id",
+    reason: "Workspace scope matched against the Slack identity (manager-grants.ts:124,131,247); flatten applies a grant to another workspace.",
+  },
+  {
+    table: "chat_slack_registrations",
+    column: "manager_grant_id",
+    reason: "Links a Slack registration to the manager grant that holds its credentials; restart/reauthorize logic and failed-state handling key on it (manager-grants.ts:146; endpoints.ts:420). Flatten re-attaches a registration to another user's grant.",
+  },
+  {
+    table: "company_secrets",
+    column: "owner_agent_id",
+    reason: "Instance-secret ownership: resolve allowed only when owner agent/project/plugin equal the requester (secrets.ts:1509-1511) and read/set filter on them (secrets.ts:3659-3660,3676); flatten hands a plugin-owned instance secret to another owner.",
+  },
+  {
+    table: "company_secrets",
+    column: "owner_plugin_id",
+    reason: "Instance-secret ownership: resolve allowed only when owner agent/project/plugin equal the requester (secrets.ts:1509-1511) and read/set filter on them (secrets.ts:3659-3660,3676); flatten hands a plugin-owned instance secret to another owner.",
+  },
+  {
+    table: "company_secrets",
+    column: "owner_project_id",
+    reason: "Instance-secret ownership: resolve allowed only when owner agent/project/plugin equal the requester (secrets.ts:1509-1511) and read/set filter on them (secrets.ts:3659-3660,3676); flatten hands a plugin-owned instance secret to another owner.",
+  },
+  {
+    table: "issues",
+    column: "workspace_binding_revision",
+    reason: "CAS fence on task workspace selection: stale changes fail with conflict (execution-workspaces.ts:1687,1704); flatten re-opens stale selections.",
+  },
+  {
+    table: "mcp_attachment_uploads",
+    column: "grant_id",
+    reason: "Ownership binding of an upload to its OAuth grant: a ticket is refused when upload.grantId differs from the ticket's grant (file-transfers.ts:164); flatten (NULL) skips the grant match.",
+  },
+  {
+    table: "mcp_attachment_uploads",
+    column: "work_session_id",
+    reason: "Session binding: upload.workSessionId must equal the ticket's (file-transfers.ts:164); also joined to the Dot assignment for feedback (native-deliverable-feedback.ts:54,57).",
+  },
+  {
+    table: "mcp_file_tickets",
+    column: "work_session_id",
+    reason: "Session gate: tickets with no work session are refused for session transfers and tickets with one are refused for non-session paths (file-transfers.ts:141,147,164).",
+  },
 ] as const satisfies readonly (SecurityPostureColumn & RegisteredPostureColumn)[];
 
 const POSTURE_COLUMNS_BY_TABLE = new Map<string, Set<string>>();
