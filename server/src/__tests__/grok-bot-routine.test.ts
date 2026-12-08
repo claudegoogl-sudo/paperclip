@@ -248,6 +248,23 @@ describe("durable Grok routine qualification", () => {
     expect(await f.service.state(f.company.id, f.agent.id, row.bindingId)).toMatchObject({ recoveryNeeded: false, verified: true });
   });
 
+  it("hands the plaintext challenge to delivery in memory only and stores no challenge once sending starts", async () => {
+    const f = await fixture(); f.delivery.mockResolvedValue({ delivery: "accepted", httpStatus: 202 });
+    const row = await verification(f);
+    const stored = async () => (await db.select({ payload: grokBotDispatches.payload, challengeHash: grokBotDispatches.challengeHash })
+      .from(grokBotDispatches).where(eq(grokBotDispatches.id, row.id)))[0]!;
+    expect(await stored()).toMatchObject({ payload: { challenge: acknowledgement(row).challenge } }); // prepared: needed for delivery
+    await f.service.send(f.company.id, f.agent.id, row.id);
+    expect(f.delivery.mock.calls[0]![1]).toMatchObject({ kind: "verify", challenge: acknowledgement(row).challenge });
+    const after = await stored();
+    expect(after.payload).not.toHaveProperty("challenge");
+    expect(after.payload).toMatchObject({ kind: "verify", correlationId: row.id });
+    expect(after.challengeHash).toEqual(expect.any(String));
+    await f.service.acknowledge(f.principal, acknowledgement(row));
+    expect(await f.service.state(f.company.id, f.agent.id, row.bindingId)).toMatchObject({ verified: true });
+    await expect(f.service.acknowledge(f.principal, { ...acknowledgement(row), challenge: "a-different-nonce-long-enough" })).rejects.toThrow();
+  });
+
   it("does not downgrade an authenticated acknowledgement when an ambiguous transport response arrives later", async () => {
     const f = await fixture(); const row = await verification(f);
     f.delivery.mockImplementation(async () => { await f.service.acknowledge(f.principal, acknowledgement(row)); return { delivery: "unknown", httpStatus: 504 }; });
