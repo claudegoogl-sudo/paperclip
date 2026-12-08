@@ -1297,7 +1297,7 @@ describe("1117-sync reviewed predicates, muse_credentials and corrected reasons 
   it("keeps the non-predicate columns of muse_credentials and sandbox_creation_operations as reasoned rejections", () => {
     const rejectedReason = (table: string, column: string) =>
       SECURITY_POSTURE_REJECTIONS.find((entry) => entry.table === table && entry.columns.includes(column))?.reason;
-    for (const column of ["created_at", "id", "family_id", "company_id"]) {
+    for (const column of ["created_at", "id", "company_id"]) {
       const reason = rejectedReason("muse_credentials", column);
       expect(reason, `muse_credentials.${column}`).toBeDefined();
       expect(reason).not.toMatch(/UNREVIEWED|provisionally/);

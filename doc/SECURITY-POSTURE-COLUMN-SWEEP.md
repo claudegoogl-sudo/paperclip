@@ -273,8 +273,9 @@ Reason text corrected, classification unchanged: `native_runner_checkpoints.mate
 (the header part can hold a plaintext retirement marker that is a deny gate; a flatten
 fails closed because decrypt then fails) and `issues.origin_issue_id` (read in
 `routes/issues.ts` only after `decideIssueAccess(issue:read)` on the source issue).
-`muse_credentials` keeps `id`, `created_at`, `family_id` and `company_id` as reasoned
-rejections.
+`muse_credentials` keeps `id`, `created_at` and `company_id` as reasoned rejections.
+`family_id` was moved to a registered predicate in PLA-14197: the PLA-14194 review found
+that a replay revokes by `family_id`, so a wrong value revokes the wrong chain.
 
 ## External-agent runtime tables (PLA-14194 review, applied in PLA-14197)
 

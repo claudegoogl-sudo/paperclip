@@ -1472,6 +1472,11 @@ export const SECURITY_POSTURE_COLUMNS = [
   },
   {
     table: "muse_credentials",
+    column: "family_id",
+    reason: "Rotation-chain key: a refresh replay revokes every credential with the same family_id (muse-identity.ts:217). Dangerous value: a constant or another chain's id, which makes a detected replay revoke the wrong chain or miss the replayed chain, so the stolen credential stays valid.",
+  },
+  {
+    table: "muse_credentials",
     column: "binding_id",
     reason: "Binds a credential to a Muse agent binding: authenticate() loads the binding by this id and builds the subject (company, agent, operator) from it. Dangerous value: another binding's id, which makes the credential authenticate as another agent.",
   },

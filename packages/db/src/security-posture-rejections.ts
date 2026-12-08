@@ -314,8 +314,8 @@ export const SECURITY_POSTURE_REJECTIONS = [
   },
   {
     table: "muse_credentials",
-    columns: ["company_id", "created_at", "family_id", "id"],
-    reason: "Reviewed (PLA-14190): the credential predicates (token_hash, kind, revoked_at, consumed_at, expires_at, binding_generation, binding_id) are registered posture columns. id is the row key and a constant flatten aborts on the primary key. created_at is an audit timestamp that no authentication path compares. company_id is a tenancy key that authenticate() uses only as a scoping filter on the binding lookup (eq(bindings.companyId, c.companyId)); a flatten makes that lookup miss, so it fails closed. family_id only groups the credentials of one rotation chain so that a replay revokes the whole chain (muse-identity.ts:217); a flatten merges chains and revokes more, not less.",
+    columns: ["company_id", "created_at", "id"],
+    reason: "Reviewed (PLA-14190, PLA-14197): the credential predicates (token_hash, kind, revoked_at, consumed_at, expires_at, binding_generation, binding_id, family_id) are registered posture columns. id is the row key and a constant flatten aborts on the primary key. created_at is an audit timestamp that no authentication path compares. company_id is a tenancy key that authenticate() uses only as a scoping filter on the binding lookup (eq(bindings.companyId, c.companyId)); a flatten makes that lookup miss, so it fails closed.",
   },
   {
     table: "muse_idle_receipts",
