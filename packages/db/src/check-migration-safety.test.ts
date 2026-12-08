@@ -1242,3 +1242,87 @@ describe("mcp client-registration mirror state and outbox are registered posture
     expect(() => assertSchemaColumnsClassified()).not.toThrow();
   });
 });
+
+describe("1117-sync reviewed predicates, muse_credentials and corrected reasons are registered posture columns (PLA-14191)", () => {
+  // PLA-14190 review of the 186 provisional columns found five more predicates, two wrong
+  // reasons, and muse_credentials still triaged as "not a predicate". The write that matters
+  // is a migration clearing the column without a WHERE: each pair below has a consumer that
+  // reads it as a deny gate, a credential pin or a credential-identity selector.
+  const reviewedPredicates: readonly (readonly [string, string])[] = [
+    ["mcp_attachment_uploads", "cleanup_verified_at"],
+    ["sandbox_creation_operations", "config"],
+    ["sandbox_creation_operations", "metadata"],
+    ["sandbox_creation_operations", "plugin_id"],
+    ["sandbox_creation_operations", "driver_key"],
+    ["muse_credentials", "token_hash"],
+    ["muse_credentials", "revoked_at"],
+    ["muse_credentials", "consumed_at"],
+    ["muse_credentials", "expires_at"],
+    ["muse_credentials", "binding_generation"],
+    ["muse_credentials", "kind"],
+    ["muse_credentials", "binding_id"],
+  ];
+
+  it.each(reviewedPredicates)("%s.%s is registered and not rejected", (table, column) => {
+    expect(SECURITY_POSTURE_COLUMNS.some((entry) => entry.table === table && entry.column === column)).toBe(true);
+    expect(
+      SECURITY_POSTURE_REJECTIONS.some((entry) => entry.table === table && entry.columns.includes(column)),
+    ).toBe(false);
+  });
+
+  it.each(reviewedPredicates)("a migration that clears %s.%s without a WHERE fails the lint", (table, column) => {
+    // Red on the provisional classification (no finding), green on the registry.
+    const result = analyzeMigrationSafety(
+      [{ fileName: "9999_clear_posture_column.sql", sql: `UPDATE "${table}" SET "${column}" = NULL;` }],
+      { baselineIds: [], estimates: testEstimates },
+    );
+    const finding = result.newFindings.find((entry) => entry.rule === POSTURE_RULE);
+    expect(finding?.severity).toBe("error");
+    expect(finding?.table).toBe(table);
+    expect(finding?.message).toContain(column);
+  });
+
+  it.each(reviewedPredicates)("a selective write to %s.%s passes the lint", (table, column) => {
+    expect(
+      postureFindings(`UPDATE "${table}" SET "${column}" = NULL WHERE "id" = '00000000-0000-0000-0000-000000000000';`),
+    ).toEqual([]);
+  });
+
+  it("clearing revoked_at or consumed_at revives a credential, so the unqualified write is an error", () => {
+    for (const column of ["revoked_at", "consumed_at"]) {
+      expect(postureFindings(`UPDATE "muse_credentials" SET "${column}" = NULL;`)).toHaveLength(1);
+    }
+  });
+
+  it("keeps the non-predicate columns of muse_credentials and sandbox_creation_operations as reasoned rejections", () => {
+    const rejectedReason = (table: string, column: string) =>
+      SECURITY_POSTURE_REJECTIONS.find((entry) => entry.table === table && entry.columns.includes(column))?.reason;
+    for (const column of ["created_at", "id", "family_id", "company_id"]) {
+      const reason = rejectedReason("muse_credentials", column);
+      expect(reason, `muse_credentials.${column}`).toBeDefined();
+      expect(reason).not.toMatch(/UNREVIEWED|provisionally/);
+    }
+    for (const column of ["state", "run_id", "lease_id", "request_key", "next_attempt_at"]) {
+      expect(rejectedReason("sandbox_creation_operations", column), column).toBeDefined();
+    }
+    expect(() => assertSchemaColumnsClassified()).not.toThrow();
+  });
+
+  it("no longer carries the reasons PLA-14190 found false", () => {
+    const text = SECURITY_POSTURE_REJECTIONS.map((entry) => entry.reason).join("\n");
+    expect(text).not.toContain("gates a janitor, not access to the file");
+    expect(text).not.toContain("the stored config is not re-authorized from");
+    expect(text).not.toContain("no access decision reads it");
+  });
+
+  it("states the retirement marker on native_runner_checkpoints.material and the access check on issues.origin_issue_id", () => {
+    const reasonOf = (table: string, column: string) =>
+      SECURITY_POSTURE_REJECTIONS.find((entry) => entry.table === table && entry.columns.includes(column))?.reason ?? "";
+    const material = reasonOf("native_runner_checkpoints", "material");
+    expect(material).toMatch(/retirement marker/);
+    expect(material).toMatch(/fails closed/);
+    const origin = reasonOf("issues", "origin_issue_id");
+    expect(origin).toContain("routes/issues.ts");
+    expect(origin).toContain("decideIssueAccess");
+  });
+});
