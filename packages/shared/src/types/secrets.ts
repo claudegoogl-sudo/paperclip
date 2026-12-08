@@ -244,7 +244,6 @@ export interface CompanySecretVersion {
   version: number;
   providerVersionRef: string | null;
   status: SecretVersionStatus;
-  fingerprintSha256: string;
   rotationJobId: string | null;
   createdAt: Date;
   revokedAt: Date | null;

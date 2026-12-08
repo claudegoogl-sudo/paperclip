@@ -10,7 +10,7 @@ import type {
   StoredSecretVersionMaterial,
 } from "./types.js";
 import { badRequest } from "../errors.js";
-import { SecretProviderClientError } from "./types.js";
+import { SECRET_VALUE_MAC_PENDING, SecretProviderClientError } from "./types.js";
 
 interface LocalEncryptedMaterial extends StoredSecretVersionMaterial {
   scheme: "local_encrypted_v1";
@@ -117,17 +117,12 @@ function enforceKeyFilePermissionsBestEffort(keyPath: string) {
   }
 }
 
-function sha256Hex(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
-}
-
 function prepareManagedVersion(value: string): PreparedSecretVersion {
   const masterKey = loadOrCreateMasterKey();
-  const valueSha256 = sha256Hex(value);
   return {
     material: encryptValue(masterKey, value),
-    valueSha256,
-    fingerprintSha256: valueSha256,
+    valueSha256: SECRET_VALUE_MAC_PENDING,
+    fingerprintSha256: SECRET_VALUE_MAC_PENDING,
     externalRef: null,
   };
 }

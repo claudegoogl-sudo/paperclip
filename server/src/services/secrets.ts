@@ -54,6 +54,7 @@ import { requireAgentActorSource, requireBoardActorSource } from "./actor-source
 import { logger } from "../middleware/logger.js";
 import { logActivity } from "./activity-log.js";
 import { collectSecretRefs } from "./agent-secret-bindings.js";
+import { secretVersionHashes } from "./secret-value-mac.js";
 import { isValidAllowlistEntry } from "../handle-egress.js";
 import { purgeHandlesByBinding } from "../handle-vault.js";
 import { listEgressWouldDeny, type EgressWouldDenyObservationRow } from "./egress-harvest.js";
@@ -2281,8 +2282,7 @@ export function secretService(db: Db | DbTransaction) {
         secretId: reservedSecret.id,
         version: 1,
         material: preparedSecret.material,
-        valueSha256: preparedSecret.valueSha256,
-        fingerprintSha256: preparedSecret.fingerprintSha256 ?? preparedSecret.valueSha256,
+        ...secretVersionHashes(preparedSecret, reservedSecret.id, input.value),
         providerVersionRef: preparedSecret.providerVersionRef ?? null,
         status: "disabled",
         createdByAgentId: actor?.agentId ?? null,
@@ -2661,8 +2661,7 @@ export function secretService(db: Db | DbTransaction) {
         secretId: secret.id,
         version: nextVersion,
         material: prepared.material,
-        valueSha256: prepared.valueSha256,
-        fingerprintSha256: prepared.fingerprintSha256 ?? prepared.valueSha256,
+        ...secretVersionHashes(prepared, secret.id, input.value),
         providerVersionRef: prepared.providerVersionRef ?? null,
         status: "disabled",
         rotationJobId: input.rotationJobId ?? null,
@@ -3263,8 +3262,7 @@ export function secretService(db: Db | DbTransaction) {
           secretId: reservedSecret.id,
           version: 1,
           material: prepared.material,
-          valueSha256: prepared.valueSha256,
-          fingerprintSha256: prepared.fingerprintSha256 ?? prepared.valueSha256,
+          ...secretVersionHashes(prepared, reservedSecret.id, input.value),
           providerVersionRef: prepared.providerVersionRef ?? null,
           status: "current",
           createdByAgentId: actor?.agentId ?? null,
@@ -4718,8 +4716,7 @@ export function secretService(db: Db | DbTransaction) {
               secretId: inserted.id,
               version: 1,
               material: preparedSecret.material,
-              valueSha256: preparedSecret.valueSha256,
-              fingerprintSha256: preparedSecret.fingerprintSha256 ?? preparedSecret.valueSha256,
+              ...secretVersionHashes(preparedSecret, inserted.id, null),
               providerVersionRef: preparedSecret.providerVersionRef ?? null,
               status: "current",
               createdByAgentId: actor?.agentId ?? null,

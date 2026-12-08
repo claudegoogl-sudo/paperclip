@@ -3319,6 +3319,13 @@
       "when": 1794391958305,
       "tag": "0475_strip_creation_credential_hashes",
       "breakpoints": true
+    },
+    {
+      "idx": 476,
+      "version": "7",
+      "when": 1794395558305,
+      "tag": "0476_strip_secret_value_digests",
+      "breakpoints": true
     }
   ]
 }

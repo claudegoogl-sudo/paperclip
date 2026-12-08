@@ -571,7 +571,7 @@ export const SECURITY_POSTURE_REJECTIONS = [
       "created_at", "created_by_agent_id", "created_by_user_id", "fingerprint_sha256", "id",
       "provider_version_ref", "rotation_job_id", "secret_id", "value_sha256", "version"
     ],
-    reason: "Version numbering, authorship and integrity digests. The two columns that decide whether a version resolves — status and revoked_at — are registered, as is the material itself.",
+    reason: "Version numbering, authorship and integrity values (keyed MACs bound to the secret id for managed values; hashes of the reference string for external references). The two columns that decide whether a version resolves — status and revoked_at — are registered, as is the material itself.",
   },
   {
     table: "company_secrets",
