@@ -1326,3 +1326,229 @@ describe("1117-sync reviewed predicates, muse_credentials and corrected reasons 
     expect(origin).toContain("decideIssueAccess");
   });
 });
+
+describe("external-agent runtime columns are reviewed: predicates registered, no provisional reasons left (PLA-14197)", () => {
+  // PLA-14194 reviewed the provisional upstream-1106 classification of the muse, dot,
+  // grok bot and hold tables. The columns below are read as fences, expiries, revocation
+  // marks, state gates or credential identity by the runtime; a migration that clears one
+  // without a WHERE would disarm the gate, and the lint was blind to them.
+  const runtimePredicates: readonly (readonly [string, string])[] = [
+    ["dot_agent_bindings", "provider_kind"],
+    ["external_agent_holds", "agent_id"],
+    ["external_agent_holds", "assignment_id"],
+    ["external_agent_holds", "binding_generation"],
+    ["external_agent_holds", "binding_id"],
+    ["external_agent_holds", "native_effects_unknown"],
+    ["external_agent_holds", "operator_attested_at"],
+    ["external_agent_holds", "provider"],
+    ["external_agent_holds", "released_at"],
+    ["external_agent_holds", "run_id"],
+    ["external_agent_holds", "stop_boundary"],
+    ["external_agent_holds", "worker_reported_at"],
+    ["external_agent_holds", "worker_unknown"],
+    ["grok_bot_dispatches", "assignment_id"],
+    ["grok_bot_dispatches", "binding_generation"],
+    ["grok_bot_dispatches", "binding_id"],
+    ["grok_bot_dispatches", "challenge_hash"],
+    ["grok_bot_dispatches", "expires_at"],
+    ["grok_bot_dispatches", "grant_id"],
+    ["grok_bot_dispatches", "kind"],
+    ["grok_bot_dispatches", "routine_id"],
+    ["grok_bot_dispatches", "routine_revision"],
+    ["grok_bot_dispatches", "status"],
+    ["grok_bot_routines", "agent_id"],
+    ["grok_bot_routines", "binding_generation"],
+    ["grok_bot_routines", "binding_id"],
+    ["grok_bot_routines", "recovery_reason"],
+    ["grok_bot_routines", "recovery_required_at"],
+    ["grok_bot_routines", "revision"],
+    ["grok_bot_routines", "secret_id"],
+    ["grok_bot_routines", "secret_version"],
+    ["grok_bot_routines", "verified_at"],
+    ["grok_bot_routines", "verified_grant_id"],
+    ["muse_agent_bindings", "agent_id"],
+    ["muse_agent_bindings", "challenge_expires_at"],
+    ["muse_agent_bindings", "challenge_hash"],
+    ["muse_agent_bindings", "cleanup_expires_at"],
+    ["muse_agent_bindings", "deadline_enforced_at"],
+    ["muse_agent_bindings", "detector_removal_requested_at"],
+    ["muse_agent_bindings", "detector_removed_at"],
+    ["muse_agent_bindings", "generation"],
+    ["muse_agent_bindings", "grant_id"],
+    ["muse_agent_bindings", "operator_id"],
+    ["muse_agent_bindings", "paired_at"],
+    ["muse_agent_bindings", "qualification_expires_at"],
+    ["muse_agent_bindings", "qualification_id"],
+    ["muse_agent_bindings", "receiver_contact_at"],
+    ["muse_agent_bindings", "revision"],
+    ["muse_agent_bindings", "revoked_at"],
+    ["muse_agent_bindings", "status"],
+    ["muse_agent_bindings", "ticket_expires_at"],
+    ["muse_agent_bindings", "ticket_hash"],
+    ["muse_agent_bindings", "verified_reply_at"],
+    ["muse_agent_bindings", "worker_activity_at"],
+    ["muse_credentials", "binding_generation"],
+    ["muse_credentials", "binding_id"],
+    ["muse_credentials", "consumed_at"],
+    ["muse_credentials", "expires_at"],
+    ["muse_credentials", "family_id"],
+    ["muse_credentials", "kind"],
+    ["muse_credentials", "revoked_at"],
+    ["muse_credentials", "token_hash"],
+    ["muse_idle_receipts", "binding_generation"],
+    ["muse_idle_receipts", "binding_id"],
+    ["muse_idle_receipts", "digest"],
+    ["muse_input_deliveries", "assignment_id"],
+    ["muse_input_deliveries", "consumed_at"],
+    ["muse_input_deliveries", "input_digest"],
+    ["muse_input_deliveries", "turn_id"],
+    ["muse_mailbox_items", "assignment_id"],
+    ["muse_mailbox_items", "binding_generation"],
+    ["muse_mailbox_items", "binding_id"],
+    ["muse_mailbox_items", "kind"],
+    ["muse_mailbox_items", "references"],
+    ["muse_runner_assignments", "accept_by"],
+    ["muse_runner_assignments", "accepted_result_at"],
+    ["muse_runner_assignments", "agent_id"],
+    ["muse_runner_assignments", "binding_generation"],
+    ["muse_runner_assignments", "binding_id"],
+    ["muse_runner_assignments", "claimed_at"],
+    ["muse_runner_assignments", "controller_generation"],
+    ["muse_runner_assignments", "expires_at"],
+    ["muse_runner_assignments", "normalized_session_id"],
+    ["muse_runner_assignments", "revision"],
+    ["muse_runner_assignments", "run_id"],
+    ["muse_runner_assignments", "status"],
+    ["muse_runner_assignments", "turn_id"],
+    ["muse_runner_operations", "assignment_id"],
+    ["muse_runner_operations", "command"],
+    ["muse_runner_operations", "continuation_receipt_id"],
+    ["muse_runner_operations", "digest"],
+    ["muse_runner_operations", "status"],
+  ];
+  const runtimeNonPredicates: readonly (readonly [string, string])[] = [
+    ["dot_runner_operations", "observed_at"],
+    ["dot_runner_operations", "pending_returned_at"],
+    ["external_agent_holds", "company_id"],
+    ["external_agent_holds", "created_at"],
+    ["external_agent_holds", "id"],
+    ["external_agent_holds", "updated_at"],
+    ["grok_bot_dispatches", "acknowledged_at"],
+    ["grok_bot_dispatches", "company_id"],
+    ["grok_bot_dispatches", "created_at"],
+    ["grok_bot_dispatches", "http_status"],
+    ["grok_bot_dispatches", "id"],
+    ["grok_bot_dispatches", "payload"],
+    ["grok_bot_dispatches", "sent_at"],
+    ["grok_bot_dispatches", "source_event_id"],
+    ["grok_bot_dispatches", "updated_at"],
+    ["grok_bot_routines", "bot_name"],
+    ["grok_bot_routines", "company_id"],
+    ["grok_bot_routines", "created_at"],
+    ["grok_bot_routines", "id"],
+    ["grok_bot_routines", "last_contact_at"],
+    ["grok_bot_routines", "updated_at"],
+    ["muse_agent_bindings", "cadence_evidence_incomplete_at"],
+    ["muse_agent_bindings", "client_version"],
+    ["muse_agent_bindings", "company_id"],
+    ["muse_agent_bindings", "created_at"],
+    ["muse_agent_bindings", "id"],
+    ["muse_agent_bindings", "qualification_started_at"],
+    ["muse_agent_bindings", "updated_at"],
+    ["muse_agent_bindings", "worker_cursor"],
+    ["muse_credentials", "company_id"],
+    ["muse_credentials", "created_at"],
+    ["muse_credentials", "id"],
+    ["muse_idle_receipts", "company_id"],
+    ["muse_idle_receipts", "created_at"],
+    ["muse_idle_receipts", "id"],
+    ["muse_idle_receipts", "outcome"],
+    ["muse_idle_receipts", "request_id"],
+    ["muse_input_deliveries", "company_id"],
+    ["muse_input_deliveries", "continuation_receipt_id"],
+    ["muse_input_deliveries", "created_at"],
+    ["muse_input_deliveries", "id"],
+    ["muse_input_deliveries", "request_id"],
+    ["muse_input_deliveries", "response"],
+    ["muse_input_deliveries", "source_event_id"],
+    ["muse_mailbox_items", "company_id"],
+    ["muse_mailbox_items", "created_at"],
+    ["muse_mailbox_items", "id"],
+    ["muse_mailbox_items", "signal_attempt"],
+    ["muse_mailbox_items", "signal_notified_at"],
+    ["muse_mailbox_items", "source_event_id"],
+    ["muse_receiver_contact_buckets", "binding_generation"],
+    ["muse_receiver_contact_buckets", "binding_id"],
+    ["muse_receiver_contact_buckets", "bucket_at"],
+    ["muse_receiver_contact_buckets", "company_id"],
+    ["muse_receiver_contact_buckets", "contacts"],
+    ["muse_receiver_contact_buckets", "created_at"],
+    ["muse_receiver_contact_buckets", "first_at"],
+    ["muse_receiver_contact_buckets", "gaps_at_most_seven_seconds"],
+    ["muse_receiver_contact_buckets", "id"],
+    ["muse_receiver_contact_buckets", "incomplete"],
+    ["muse_receiver_contact_buckets", "last_at"],
+    ["muse_receiver_contact_buckets", "max_gap_ms"],
+    ["muse_receiver_contact_buckets", "replica_id"],
+    ["muse_receiver_contact_buckets", "timestamps"],
+    ["muse_runner_assignments", "catalog_digest"],
+    ["muse_runner_assignments", "company_id"],
+    ["muse_runner_assignments", "created_at"],
+    ["muse_runner_assignments", "finalized_at"],
+    ["muse_runner_assignments", "id"],
+    ["muse_runner_assignments", "last_activity_at"],
+    ["muse_runner_assignments", "native_accepted_at"],
+    ["muse_runner_assignments", "offered_at"],
+    ["muse_runner_assignments", "projection"],
+    ["muse_runner_operations", "company_id"],
+    ["muse_runner_operations", "created_at"],
+    ["muse_runner_operations", "id"],
+    ["muse_runner_operations", "outcome"],
+    ["muse_runner_operations", "request_id"],
+    ["muse_runner_operations", "source_event_id"],
+    ["muse_runner_operations", "updated_at"],
+  ];
+  const runtimeTables = [...new Set([...runtimePredicates, ...runtimeNonPredicates].map(([table]) => table))];
+
+  it("covers 92 predicate and 80 non-predicate columns in 13 tables", () => {
+    expect(runtimePredicates).toHaveLength(92);
+    expect(runtimeNonPredicates).toHaveLength(80);
+    expect(runtimeTables).toHaveLength(13);
+  });
+
+  it.each(runtimePredicates)("%s.%s is registered and not rejected", (table, column) => {
+    expect(SECURITY_POSTURE_COLUMNS.some((entry) => entry.table === table && entry.column === column)).toBe(true);
+    expect(
+      SECURITY_POSTURE_REJECTIONS.some((entry) => entry.table === table && entry.columns.includes(column)),
+    ).toBe(false);
+  });
+
+  it.each(runtimePredicates)("a migration that clears %s.%s without a WHERE fails the lint", (table, column) => {
+    const result = analyzeMigrationSafety(
+      [{ fileName: "9999_clear_posture_column.sql", sql: `UPDATE "${table}" SET "${column}" = NULL;` }],
+      { baselineIds: [], estimates: testEstimates },
+    );
+    const finding = result.newFindings.find((entry) => entry.rule === POSTURE_RULE);
+    expect(finding?.severity).toBe("error");
+    expect(finding?.table).toBe(table);
+    expect(finding?.message).toContain(column);
+  });
+
+  it.each(runtimeNonPredicates)("%s.%s stays a rejection with a reviewed reason", (table, column) => {
+    const rejection = SECURITY_POSTURE_REJECTIONS.find((entry) => entry.table === table && entry.columns.includes(column));
+    expect(rejection, "must be classified as a rejection").toBeDefined();
+    expect(rejection?.reason).not.toMatch(/^UNREVIEWED/);
+    expect(SECURITY_POSTURE_COLUMNS.some((entry) => entry.table === table && entry.column === column)).toBe(false);
+  });
+
+  it("leaves no provisional UNREVIEWED rejection on these tables", () => {
+    for (const entry of SECURITY_POSTURE_REJECTIONS) {
+      if (!runtimeTables.includes(entry.table)) continue;
+      expect(entry.reason, `${entry.table}: ${entry.columns.join(", ")}`).not.toMatch(/^UNREVIEWED/);
+    }
+  });
+
+  it("keeps the registry a total classification of the schema", () => {
+    expect(() => assertSchemaColumnsClassified()).not.toThrow();
+  });
+});
