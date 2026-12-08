@@ -1326,3 +1326,88 @@ describe("1117-sync reviewed predicates, muse_credentials and corrected reasons 
     expect(origin).toContain("decideIssueAccess");
   });
 });
+
+describe("1106-sync part B predicates (case, chat, secrets, agents, issues, mcp) are registered posture columns (PLA-14198)", () => {
+  // PLA-14194 reviewed the 400 provisional columns of the 1106 sync. These 37 are read as gates,
+  // fences, ownership bindings or credential references. A migration that rewrites one without a
+  // WHERE downgrades every row, so the lint must see them.
+  const partBPredicates: readonly (readonly [string, string])[] = [
+    ["agents", "created_by_user_id"],
+    ["case_access_sources", "case_id"],
+    ["case_access_sources", "source_id"],
+    ["case_access_sources", "source_kind"],
+    ["case_handoffs", "actor_context"],
+    ["case_handoffs", "actor_id"],
+    ["case_handoffs", "actor_type"],
+    ["case_handoffs", "applied_issue_status_version"],
+    ["case_handoffs", "case_id"],
+    ["case_handoffs", "destination_kind"],
+    ["case_handoffs", "expected_issue_status_version"],
+    ["case_handoffs", "from_agent_id"],
+    ["case_handoffs", "input_fingerprint"],
+    ["case_handoffs", "issue_id"],
+    ["case_handoffs", "responsible_user_id"],
+    ["case_handoffs", "source_run_id"],
+    ["case_handoffs", "state"],
+    ["case_handoffs", "to_agent_id"],
+    ["case_handoffs", "version"],
+    ["cases", "handoff_version"],
+    ["cases", "work_issue_id"],
+    ["chat_slack_manager_grants", "access_secret_id"],
+    ["chat_slack_manager_grants", "manager_app_id"],
+    ["chat_slack_manager_grants", "refresh_secret_id"],
+    ["chat_slack_manager_grants", "revision"],
+    ["chat_slack_manager_grants", "slack_user_id"],
+    ["chat_slack_manager_grants", "status"],
+    ["chat_slack_manager_grants", "user_id"],
+    ["chat_slack_manager_grants", "workspace_id"],
+    ["chat_slack_registrations", "manager_grant_id"],
+    ["company_secrets", "owner_agent_id"],
+    ["company_secrets", "owner_plugin_id"],
+    ["company_secrets", "owner_project_id"],
+    ["issues", "workspace_binding_revision"],
+    ["mcp_attachment_uploads", "grant_id"],
+    ["mcp_attachment_uploads", "work_session_id"],
+    ["mcp_file_tickets", "work_session_id"],
+  ];
+  const partBTables: readonly string[] = ["agents", "budget_reservations", "case_access_sources", "case_handoffs", "cases", "chat_endpoint_resources", "chat_endpoints", "chat_slack_manager_grants", "chat_slack_registrations", "company_secrets", "issue_thread_interactions", "issues", "mcp_attachment_uploads", "mcp_file_tickets", "workflows"];
+
+  it("lists the 37 reviewed predicate columns", () => {
+    expect(partBPredicates).toHaveLength(37);
+  });
+
+  it.each(partBPredicates)("%s.%s is registered and not rejected", (table, column) => {
+    expect(SECURITY_POSTURE_COLUMNS.some((entry) => entry.table === table && entry.column === column)).toBe(true);
+    expect(
+      SECURITY_POSTURE_REJECTIONS.some((entry) => entry.table === table && entry.columns.includes(column)),
+    ).toBe(false);
+  });
+
+  it.each(partBPredicates)("a migration that clears %s.%s without a WHERE fails the lint", (table, column) => {
+    const result = analyzeMigrationSafety(
+      [{ fileName: "9999_clear_posture_column.sql", sql: `UPDATE "${table}" SET "${column}" = NULL;` }],
+      { baselineIds: [], estimates: testEstimates },
+    );
+    const finding = result.newFindings.find((entry) => entry.rule === POSTURE_RULE);
+    expect(finding?.severity).toBe("error");
+    expect(finding?.table).toBe(table);
+    expect(finding?.message).toContain(column);
+  });
+
+  it.each(partBPredicates)("a selective write to %s.%s passes the lint", (table, column) => {
+    expect(
+      postureFindings(`UPDATE "${table}" SET "${column}" = NULL WHERE "id" = '00000000-0000-0000-0000-000000000000';`),
+    ).toEqual([]);
+  });
+
+  it("no rejection entry of these tables still carries the provisional UNREVIEWED reason", () => {
+    const stale = SECURITY_POSTURE_REJECTIONS.filter(
+      (entry) => partBTables.includes(entry.table) && /^UNREVIEWED/.test(entry.reason),
+    );
+    expect(stale.map((entry) => entry.table)).toEqual([]);
+  });
+
+  it("keeps the registry a total classification", () => {
+    expect(() => assertSchemaColumnsClassified()).not.toThrow();
+  });
+});
