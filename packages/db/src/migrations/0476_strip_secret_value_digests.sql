@@ -15,8 +15,8 @@ SET "value_sha256" = CASE WHEN "value_sha256" ~ '^[0-9a-f]{64}$' THEN 'legacy-un
     "fingerprint_sha256" = CASE WHEN "fingerprint_sha256" ~ '^[0-9a-f]{64}$' THEN 'legacy-unverifiable' ELSE "fingerprint_sha256" END
 WHERE ("value_sha256" ~ '^[0-9a-f]{64}$' OR "fingerprint_sha256" ~ '^[0-9a-f]{64}$')
   AND NOT (
-    "material"->>'scheme' = 'external_reference_v1'
-    OR ("material"->>'source' = 'external_reference' AND NOT jsonb_exists("material", 'lastWrittenVersionId'))
+    COALESCE("material"->>'scheme', '') = 'external_reference_v1'
+    OR (COALESCE("material"->>'source', '') = 'external_reference' AND NOT jsonb_exists("material", 'lastWrittenVersionId'))
   );--> statement-breakpoint
 
 -- 2. Run redaction registry: heartbeat_runs.context_snapshot.paperclipSecretRedactions[]
