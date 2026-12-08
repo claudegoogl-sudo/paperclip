@@ -1274,6 +1274,11 @@ export const SECURITY_POSTURE_COLUMNS = [
     reason: "Upload authorization: owner, expiry, content hash and storage key bound to an upload ticket.",
   },
   {
+    table: "mcp_attachment_uploads",
+    column: "cleanup_verified_at",
+    reason: "Deny gate on an upload: public-mcp/file-transfers.ts (upload PUT, line 165, and receipt, line 258) refuses an upload whose cleanup is verified. Dangerous value: NULL, which is the permissive value and lets a cleaned upload be written or receipted again. Low: it is set together with the registered cleaned_at, so no single flatten opens it.",
+  },
+  {
     table: "mcp_file_tickets",
     column: "token_hash",
     reason: "Bearer file-ticket: hashed token, expiry, grant and the upload it authorizes.",
@@ -1414,6 +1419,61 @@ export const SECURITY_POSTURE_COLUMNS = [
     table: "mcp_oauth_client_mirror_state",
     column: "device_cutover_at",
     reason: "Timestamp that completes the device cutover pair with device_cutover_stack_id (check mcp_device_cutover_identity). Read by requiresMcpDeviceBroker() and idle-client-mirror.ts readiness. Dangerous value: NULL (device flow no longer brokered) or a constant timestamp (cutover claimed without a front door acknowledgement).",
+  },
+  {
+    table: "sandbox_creation_operations",
+    column: "config",
+    reason: "Sandbox creation recovery (environment-runtime.ts, around lines 4176-4207) re-resolves the secret refs stored in this config and passes the result to the plugin worker. It holds secret-ref ids only. Dangerous value: a ref to another secret, which makes recovery hand that secret to the worker; also a constant config, which re-creates every pending sandbox with one credential set.",
+  },
+  {
+    table: "sandbox_creation_operations",
+    column: "metadata",
+    reason: "Holds creationCredentialHashes, the credential identity pin that recovery compares (environment-runtime.ts, around lines 4208-4212) so a rewritten config cannot use a different credential, and sandboxProviderPlugin, a recovery gate. Dangerous value: {} or NULL, which disarms the pin and the gate. The hashes are also sensitive at rest.",
+  },
+  {
+    table: "sandbox_creation_operations",
+    column: "plugin_id",
+    reason: "Selects the plugin worker that receives the resolved credentials when a sandbox creation is recovered (environment-runtime.ts, around lines 4176-4207). Dangerous value: another plugin's id, which sends the resolved credentials to a worker the operator did not choose.",
+  },
+  {
+    table: "sandbox_creation_operations",
+    column: "driver_key",
+    reason: "Selects the driver inside the plugin worker that receives the resolved credentials when a sandbox creation is recovered (environment-runtime.ts, around lines 4176-4207). Dangerous value: another driver key, which sends the resolved credentials to a driver the operator did not choose.",
+  },
+  {
+    table: "muse_credentials",
+    column: "token_hash",
+    reason: "Credential lookup key: muse-identity.ts authenticate() and refresh() find the credential by token_hash. Dangerous value: a constant or another credential's hash, which makes one presented token authenticate as a different credential (family, binding and agent).",
+  },
+  {
+    table: "muse_credentials",
+    column: "revoked_at",
+    reason: "Revocation mark: authenticate() requires revoked_at IS NULL, and refresh replay sets it on the whole family (muse-identity.ts:217). Dangerous value: NULL, which revives every revoked credential, including those revoked after a detected replay.",
+  },
+  {
+    table: "muse_credentials",
+    column: "consumed_at",
+    reason: "One-time-use mark of a refresh credential: authenticate() requires consumed_at IS NULL, and refresh treats a set value as replay. Dangerous value: NULL, which revives every consumed refresh credential and turns a replay into a valid rotation.",
+  },
+  {
+    table: "muse_credentials",
+    column: "expires_at",
+    reason: "Credential TTL: authenticate() requires expires_at > now and refresh rejects an expired credential. Dangerous value: a far-future constant, which makes every Muse credential effectively permanent.",
+  },
+  {
+    table: "muse_credentials",
+    column: "binding_generation",
+    reason: "Generation fence: authenticate() and refresh() compare it with the binding's generation (muse-identity.ts:241) and reject a mismatch as fenced. Dangerous value: the current generation of the binding, which re-admits credentials issued before a revoke or re-pair.",
+  },
+  {
+    table: "muse_credentials",
+    column: "kind",
+    reason: "Credential class compared by equality in authenticate() and refresh() (access, refresh, cleanup, detector_cleanup). Dangerous value: a different kind, which lets a refresh or cleanup credential pass as an access credential or the reverse.",
+  },
+  {
+    table: "muse_credentials",
+    column: "binding_id",
+    reason: "Binds a credential to a Muse agent binding: authenticate() loads the binding by this id and builds the subject (company, agent, operator) from it. Dangerous value: another binding's id, which makes the credential authenticate as another agent.",
   },
 ] as const satisfies readonly (SecurityPostureColumn & RegisteredPostureColumn)[];
 

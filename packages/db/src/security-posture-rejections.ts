@@ -199,8 +199,8 @@ export const SECURITY_POSTURE_REJECTIONS = [
   },
   {
     table: "muse_credentials",
-    columns: ["binding_generation", "binding_id", "company_id", "consumed_at", "created_at", "expires_at", "family_id", "id", "kind", "revoked_at", "token_hash"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up (see PLA-12264).",
+    columns: ["company_id", "created_at", "family_id", "id"],
+    reason: "Reviewed (PLA-14190): the credential predicates (token_hash, kind, revoked_at, consumed_at, expires_at, binding_generation, binding_id) are registered posture columns. id is the row key and a constant flatten aborts on the primary key. created_at is an audit timestamp that no authentication path compares. company_id is a tenancy key that authenticate() uses only as a scoping filter on the binding lookup (eq(bindings.companyId, c.companyId)); a flatten makes that lookup miss, so it fails closed. family_id only groups the credentials of one rotation chain so that a replay revokes the whole chain (muse-identity.ts:217); a flatten merges chains and revokes more, not less.",
   },
   {
     table: "muse_idle_receipts",
@@ -6089,12 +6089,7 @@ export const SECURITY_POSTURE_REJECTIONS = [
   {
     table: "issues",
     columns: ["origin_issue_id"],
-    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: origin_issue_id is audit provenance (documented as never read for hierarchy or authorization in issues.ts). The creation-source resolver re-checks issue:read on the origin issue before showing it (routes/issues.ts resolveVisibleIssueCreationSource), and creation records only a public origin.",
-  },
-  {
-    table: "mcp_attachment_uploads",
-    columns: ["cleanup_verified_at"],
-    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: cleanup_verified_at selects uploads still awaiting storage cleanup (public-mcp/file-transfers.ts); it gates a janitor, not access to the file.",
+    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: origin_issue_id is audit provenance (documented as never read for hierarchy or authorization in issues.ts). It is read in routes/issues.ts:4076 (resolveVisibleIssueCreationSource), and only after decideIssueAccess(issue:read) on the source issue passes, so a rewrite cannot widen disclosure; creation records only a public origin.",
   },
   {
     table: "mcp_oauth_client_changes",
@@ -6134,7 +6129,7 @@ export const SECURITY_POSTURE_REJECTIONS = [
   {
     table: "native_runner_checkpoints",
     columns: ["company_id", "issue_id", "material", "part", "run_id", "updated_at"],
-    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: Native runner checkpoint store keyed (company_id, issue_id, run_id, part) (native-runner-checkpoint.ts, native-harness-backup-expiration.ts). Resume and retention state; no access decision reads it.",
+    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: Native runner checkpoint store keyed (company_id, issue_id, run_id, part) (native-runner-checkpoint.ts, native-harness-backup-expiration.ts). Resume and retention state. The material column holds AEAD ciphertext of the runner state; its header part can also hold a plaintext retirement marker that is a deny gate (native-runner-checkpoint-retirement.ts:12, native-runner-checkpoint.ts:136 and :228). A flatten removes the marker, but decrypt then fails, so the checkpoint cannot be resumed: it fails closed.",
   },
   {
     table: "project_task_execution_policies",
@@ -6148,8 +6143,8 @@ export const SECURITY_POSTURE_REJECTIONS = [
   },
   {
     table: "sandbox_creation_operations",
-    columns: ["company_id", "config", "created_at", "driver_key", "environment_id", "execution_workspace_id", "id", "issue_id", "lease_id", "metadata", "next_attempt_at", "original_environment_id", "plugin_id", "provider", "request_key", "run_id", "state", "updated_at"],
-    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: Durable intent record of a sandbox creation, read by reconcile and cleanup (sandbox-creation-operations.ts, environments.ts, sandbox-creation-intent-settlement.ts). Creation is authorized before the row is written (assertEnvironmentCompanyBinding); the stored config is not re-authorized from.",
+    columns: ["company_id", "created_at", "environment_id", "execution_workspace_id", "id", "issue_id", "lease_id", "next_attempt_at", "original_environment_id", "provider", "request_key", "run_id", "state", "updated_at"],
+    reason: "Reviewed (PLA-14190), v2026.1117.0 sync addition: intent-record bookkeeping of a sandbox creation (state, retry schedule, run and lease links, provider copy used for the cleanup lease), read by reconcile and cleanup (sandbox-creation-operations.ts, environments.ts, sandbox-creation-intent-settlement.ts); no access decision reads these columns. Creation is authorized before the row is written (assertEnvironmentCompanyBinding), but recovery does read the stored row again: it re-resolves the secret refs in config and sends them to the plugin worker named by plugin_id and driver_key (environment-runtime.ts, around lines 4176-4207), guarded by the credential hashes in metadata (around lines 4208-4212). Those four columns are registered posture columns. company_id is a tenancy key used as a scoping filter.",
   },
   {
     table: "skill_package_deletions",

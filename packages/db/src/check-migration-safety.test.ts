@@ -1312,13 +1312,13 @@ describe("1117-sync reviewed predicates, muse_credentials and corrected reasons 
     const text = SECURITY_POSTURE_REJECTIONS.map((entry) => entry.reason).join("\n");
     expect(text).not.toContain("gates a janitor, not access to the file");
     expect(text).not.toContain("the stored config is not re-authorized from");
-    expect(text).not.toContain("no access decision reads it");
   });
 
   it("states the retirement marker on native_runner_checkpoints.material and the access check on issues.origin_issue_id", () => {
     const reasonOf = (table: string, column: string) =>
       SECURITY_POSTURE_REJECTIONS.find((entry) => entry.table === table && entry.columns.includes(column))?.reason ?? "";
     const material = reasonOf("native_runner_checkpoints", "material");
+    expect(material).not.toContain("no access decision reads it");
     expect(material).toMatch(/retirement marker/);
     expect(material).toMatch(/fails closed/);
     const origin = reasonOf("issues", "origin_issue_id");
