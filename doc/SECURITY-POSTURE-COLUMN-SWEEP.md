@@ -306,3 +306,33 @@ Runtime code is unchanged. The registry is read by `check-migration-safety.ts` o
 effect is that a migration which rewrites one of these columns without a selective WHERE now
 fails the lint. The tables `muse_*`, `dot_*`, `grok_bot_*` and `external_agent_holds` are in
 other parts of PLA-14194.
+
+## Security review of the 1106-sync provisional columns, part C (PLA-14194, applied in PLA-14199)
+
+Part C covers the skills, execution workspace, observability and prompt-injection tables: 37
+predicate columns are now registered in `SECURITY_POSTURE_COLUMNS`, and the 106 non-predicate
+columns carry a reviewed, per-column reason in `SECURITY_POSTURE_REJECTIONS` (still enumerated).
+The full per-column list with consumers is the `column-classification` document on PLA-14194.
+
+| Table | Registered predicate columns | Rejected (reasoned) |
+| --- | --- | --- |
+| `company_observability` | `capture`, `credentials_secret_id`, `destination`, `enabled`, `header_names` | 5 |
+| `company_prompt_injection_prevention` | `connection_id`, `enabled`, `grant_id`, `model` | 2 |
+| `company_skill_import_budgets` | - | 3 |
+| `company_skill_repository_snapshots` | - | 5 |
+| `company_skill_sources` | `access_scope`, `automatic_updates`, `import_new_skills`, `package_mode`, `refresh_agent_id`, `refresh_grant_id`, `refresh_local_trusted`, `refresh_user_id`, `removed_at` | 6 |
+| `company_skill_versions` | - | 2 |
+| `company_skills` | `access_source_id` | 0 |
+| `execution_workspace_repositories` | `catalog_repository_id`, `execution_workspace_id`, `failure_code`, `pinned_commit`, `relative_path`, `repo_url`, `repository_identity`, `requested_by_issue_id`, `state` | 8 |
+| `execution_workspace_repository_access` | - | 11 |
+| `execution_workspace_repository_roots` | - | 7 |
+| `execution_workspace_restore_points` | - | 18 |
+| `project_skill_sources` | `active`, `connection_id`, `project_id`, `refresh_agent_id`, `refresh_grant_id`, `refresh_local_trusted`, `refresh_user_id`, `repository_url`, `source_id` | 11 |
+| `prompt_injection_invocations` | - | 28 |
+
+Runtime code is unchanged. The registry is read by `check-migration-safety.ts` only, so the
+effect is that a migration which rewrites one of these columns without a selective WHERE now
+fails the lint. `execution_workspace_repository_access` and `execution_workspace_repository_roots`
+are legacy ledgers with no runtime reader at the reviewed tree; they are classified non-predicate
+with the condition "reclassify when a reader returns". The `muse_*`, `dot_*`, `grok_bot_*` and
+`external_agent_holds` tables are in other parts of PLA-14194.

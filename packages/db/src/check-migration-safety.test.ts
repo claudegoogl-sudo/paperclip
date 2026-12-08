@@ -1411,3 +1411,88 @@ describe("1106-sync part B predicates (case, chat, secrets, agents, issues, mcp)
     expect(() => assertSchemaColumnsClassified()).not.toThrow();
   });
 });
+
+describe("1106-sync part C predicates (skills, execution workspace, observability, prompt injection) are registered posture columns (PLA-14199)", () => {
+  // PLA-14194 reviewed the 400 provisional columns of the 1106 sync. These 37 are read as gates,
+  // fences, ownership bindings or credential references. A migration that rewrites one without a
+  // WHERE downgrades every row, so the lint must see them.
+  const partCPredicates: readonly (readonly [string, string])[] = [
+    ["company_observability", "capture"],
+    ["company_observability", "credentials_secret_id"],
+    ["company_observability", "destination"],
+    ["company_observability", "enabled"],
+    ["company_observability", "header_names"],
+    ["company_prompt_injection_prevention", "connection_id"],
+    ["company_prompt_injection_prevention", "enabled"],
+    ["company_prompt_injection_prevention", "grant_id"],
+    ["company_prompt_injection_prevention", "model"],
+    ["company_skill_sources", "access_scope"],
+    ["company_skill_sources", "automatic_updates"],
+    ["company_skill_sources", "import_new_skills"],
+    ["company_skill_sources", "package_mode"],
+    ["company_skill_sources", "refresh_agent_id"],
+    ["company_skill_sources", "refresh_grant_id"],
+    ["company_skill_sources", "refresh_local_trusted"],
+    ["company_skill_sources", "refresh_user_id"],
+    ["company_skill_sources", "removed_at"],
+    ["company_skills", "access_source_id"],
+    ["execution_workspace_repositories", "catalog_repository_id"],
+    ["execution_workspace_repositories", "execution_workspace_id"],
+    ["execution_workspace_repositories", "failure_code"],
+    ["execution_workspace_repositories", "pinned_commit"],
+    ["execution_workspace_repositories", "relative_path"],
+    ["execution_workspace_repositories", "repo_url"],
+    ["execution_workspace_repositories", "repository_identity"],
+    ["execution_workspace_repositories", "requested_by_issue_id"],
+    ["execution_workspace_repositories", "state"],
+    ["project_skill_sources", "active"],
+    ["project_skill_sources", "connection_id"],
+    ["project_skill_sources", "project_id"],
+    ["project_skill_sources", "refresh_agent_id"],
+    ["project_skill_sources", "refresh_grant_id"],
+    ["project_skill_sources", "refresh_local_trusted"],
+    ["project_skill_sources", "refresh_user_id"],
+    ["project_skill_sources", "repository_url"],
+    ["project_skill_sources", "source_id"],
+  ];
+  const partCTables: readonly string[] = ["company_observability", "company_prompt_injection_prevention", "company_skill_import_budgets", "company_skill_repository_snapshots", "company_skill_sources", "company_skill_versions", "company_skills", "execution_workspace_repositories", "execution_workspace_repository_access", "execution_workspace_repository_roots", "execution_workspace_restore_points", "project_skill_sources", "prompt_injection_invocations"];
+
+  it("lists the 37 reviewed predicate columns", () => {
+    expect(partCPredicates).toHaveLength(37);
+  });
+
+  it.each(partCPredicates)("%s.%s is registered and not rejected", (table, column) => {
+    expect(SECURITY_POSTURE_COLUMNS.some((entry) => entry.table === table && entry.column === column)).toBe(true);
+    expect(
+      SECURITY_POSTURE_REJECTIONS.some((entry) => entry.table === table && entry.columns.includes(column)),
+    ).toBe(false);
+  });
+
+  it.each(partCPredicates)("a migration that clears %s.%s without a WHERE fails the lint", (table, column) => {
+    const result = analyzeMigrationSafety(
+      [{ fileName: "9999_clear_posture_column.sql", sql: `UPDATE "${table}" SET "${column}" = NULL;` }],
+      { baselineIds: [], estimates: testEstimates },
+    );
+    const finding = result.newFindings.find((entry) => entry.rule === POSTURE_RULE);
+    expect(finding?.severity).toBe("error");
+    expect(finding?.table).toBe(table);
+    expect(finding?.message).toContain(column);
+  });
+
+  it.each(partCPredicates)("a selective write to %s.%s passes the lint", (table, column) => {
+    expect(
+      postureFindings(`UPDATE "${table}" SET "${column}" = NULL WHERE "id" = '00000000-0000-0000-0000-000000000000';`),
+    ).toEqual([]);
+  });
+
+  it("no rejection entry of these tables still carries the provisional UNREVIEWED reason", () => {
+    const stale = SECURITY_POSTURE_REJECTIONS.filter(
+      (entry) => partCTables.includes(entry.table) && /^UNREVIEWED/.test(entry.reason),
+    );
+    expect(stale.map((entry) => entry.table)).toEqual([]);
+  });
+
+  it("keeps the registry a total classification", () => {
+    expect(() => assertSchemaColumnsClassified()).not.toThrow();
+  });
+});
