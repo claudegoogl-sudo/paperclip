@@ -1660,6 +1660,191 @@ export const SECURITY_POSTURE_COLUMNS = [
     column: "work_session_id",
     reason: "Session gate: tickets with no work session are refused for session transfers and tickets with one are refused for non-session paths (file-transfers.ts:141,147,164).",
   },
+  {
+    table: "company_observability",
+    column: "capture",
+    reason: "Data-egress policy: what is exported (userPrompts, assistantResponses, toolDetails; DEFAULT_AGENT_OBSERVABILITY_CAPTURE in agent-observability.ts); flatten to all-true widens exported content.",
+  },
+  {
+    table: "company_observability",
+    column: "credentials_secret_id",
+    reason: "Secret reference for the export credentials (agent-observability.ts:52,90); flatten re-points the exporter at another secret. Reference only.",
+  },
+  {
+    table: "company_observability",
+    column: "destination",
+    reason: "Where telemetry is sent (provider/URL) and which credentials it needs (agent-observability.ts:53,68); flatten redirects exported prompts and tool details to another sink.",
+  },
+  {
+    table: "company_observability",
+    column: "enabled",
+    reason: "Master switch for exporting agent observability (agent-observability.ts:125,151); flatten to true starts an export.",
+  },
+  {
+    table: "company_observability",
+    column: "header_names",
+    reason: "Names of credential headers the exporter requires (agent-observability.ts:53,85); flatten changes which headers are applied or trips the credential guard.",
+  },
+  {
+    table: "company_prompt_injection_prevention",
+    column: "connection_id",
+    reason: "Selects the classifier AI connection; resolve() throws not_configured when NULL and re-validates the connection/grant (prompt-injection-prevention.ts:82,108); flatten disarms or redirects the guard.",
+  },
+  {
+    table: "company_prompt_injection_prevention",
+    column: "enabled",
+    reason: "On/off switch of the prompt-injection guard: resolve() throws 'disabled' when false (prompt-injection-prevention.ts:83); default false; flatten to false disarms the control.",
+  },
+  {
+    table: "company_prompt_injection_prevention",
+    column: "grant_id",
+    reason: "Grant authorising use of the classifier connection, re-validated per call (prompt-injection-prevention.ts:72,108); flatten breaks or redirects authorisation.",
+  },
+  {
+    table: "company_prompt_injection_prevention",
+    column: "model",
+    reason: "Selects the classifier model and its input-size check (prompt-injection-prevention.ts:167,189); flatten to a weaker model degrades detection.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "access_scope",
+    reason: "Visibility policy: 'company' vs 'projects' decides who may see/use skills of this source (skill-access.ts:83; skill-source-sync.ts:270); flatten to 'company' widens access.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "automatic_updates",
+    reason: "Switch for unattended pulls of remote repository content into the skill library (skill-source-sync.ts:268; skill-source-idle-schedule.ts:57); flatten to true enables supply-chain ingestion.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "import_new_skills",
+    reason: "Auto-import of newly appearing skills from a remote repo (skill-sources.ts:324); flatten to true admits unreviewed skills.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "package_mode",
+    reason: "Selects whether the whole repository or only skills are delivered to agents (skill-sources.ts:53; skill-source-sync.ts:243); flatten widens the delivered file set. Low.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "refresh_agent_id",
+    reason: "Stored refresh authority: agent on whose behalf automatic updates run, re-validated against agents (skill-source-sync.ts:116-120); flatten substitutes another agent's authority.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "refresh_grant_id",
+    reason: "Stored refresh authority: GitHub connection grant used for automatic reads (skill-source-sync.ts:120,135); flatten swaps the grant.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "refresh_local_trusted",
+    reason: "Stored refresh authority: lets automatic updates run as the local trusted board without a user (skill-source-sync.ts:108-109); flatten to true skips the connection requirement.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "refresh_user_id",
+    reason: "Stored refresh authority: user on whose behalf the sync acts (skill-source-sync.ts:104,191); flatten impersonates another user's connection.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "removed_at",
+    reason: "Soft delete: removedAt not null excludes the source from sync and visibility (skill-source-sync.ts:35,212; skill-access.ts:83); NULL flatten resurrects a removed source.",
+  },
+  {
+    table: "company_skills",
+    column: "access_source_id",
+    reason: "Visibility gate: skills with accessSourceId are shown only to projects granted that source; NULL means unrestricted (company-skills.ts:3433; skill-access.ts:47). Flatten to NULL exposes a project-scoped skill company-wide.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "catalog_repository_id",
+    reason: "Low-trust gate: assertAcquisitionReceipt forbids a catalog-backed receipt in anonymous-only mode (execution-workspace-repositories.ts:94,423) and decides catalog re-resolution (:424); flatten to NULL bypasses the check.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "execution_workspace_id",
+    reason: "Scope: receipts are looked up and owner-verified per execution workspace and company (execution-workspace-repositories.ts:182,227,386); flatten attaches a receipt to another workspace.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "failure_code",
+    reason: "Gate for ref correction: a ref may be corrected only when failure_code = REPOSITORY_REF_NOT_FOUND and no pin exists (execution-workspace-repositories.ts:83).",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "pinned_commit",
+    reason: "Integrity pin of the published checkout: mismatch with the ownership marker raises a conflict (execution-workspace-repositories.ts:394); NULL allows ref correction (:83,191).",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "relative_path",
+    reason: "Filesystem path joined under workspace cwd (execution-workspace-repositories.ts:87) and compared to the derived path (:390,426); flatten to a crafted path is a path-traversal input.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "repo_url",
+    reason: "Clone source re-resolved at use (execution-workspace-repositories.ts:424-426,336); a flatten (with identity) points the receipt at another repository.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "repository_identity",
+    reason: "Identity compared with the resolved source and the owner receipt before reuse (execution-workspace-repositories.ts:182,390,426).",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "requested_by_issue_id",
+    reason: "Ownership of a receipt by the requesting task: task-workspace-tools lists repositories with eq(requestedByIssueId) (task-workspace-tools.ts:14); flatten shows another task's repositories.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "state",
+    reason: "Receipt state machine: needs_repair/pending/ready gate repair, retry and tool listing (execution-workspace-repositories.ts:83,190; task-workspace-tools.ts:15).",
+  },
+  {
+    table: "project_skill_sources",
+    column: "active",
+    reason: "Binding on/off: only active bindings count for access and sync (skill-source-idle-schedule.ts:50; skill-source-import-budget.ts:12); flatten re-enables a retired binding.",
+  },
+  {
+    table: "project_skill_sources",
+    column: "connection_id",
+    reason: "GitHub connection used to read the repository for this binding (project-skill-source-bindings.ts:20-27); flatten swaps the credential source.",
+  },
+  {
+    table: "project_skill_sources",
+    column: "project_id",
+    reason: "Project that receives the skill source: access computation and joins key on it (skill-access.ts:26-27; skill-sources.ts:72); flatten grants another project the source.",
+  },
+  {
+    table: "project_skill_sources",
+    column: "refresh_agent_id",
+    reason: "Stored refresh authority (agent) for automatic updates (project-skill-source-bindings.ts:26; skill-source-sync.ts:116); same class as company_skill_sources.refresh_*.",
+  },
+  {
+    table: "project_skill_sources",
+    column: "refresh_grant_id",
+    reason: "Stored refresh authority (GitHub grant) for automatic updates (project-skill-source-bindings.ts:21,27; skill-source-sync.ts:135).",
+  },
+  {
+    table: "project_skill_sources",
+    column: "refresh_local_trusted",
+    reason: "Stored refresh authority: lets updates run as local trusted board (project-skill-source-bindings.ts:27; skill-source-sync.ts:108).",
+  },
+  {
+    table: "project_skill_sources",
+    column: "refresh_user_id",
+    reason: "Stored refresh authority (user) for automatic updates (project-skill-source-bindings.ts:26; skill-source-sync.ts:104).",
+  },
+  {
+    table: "project_skill_sources",
+    column: "repository_url",
+    reason: "Repository the binding pulls from; bindings are matched and conflict-checked on it (project-skill-source-bindings.ts:50,52); flatten re-points a project at another repository.",
+  },
+  {
+    table: "project_skill_sources",
+    column: "source_id",
+    reason: "Links the project to the company skill source it may use: skill-access.ts:26-27 builds the project's allowed source set from it; flatten grants or removes access.",
+  },
 ] as const satisfies readonly (SecurityPostureColumn & RegisteredPostureColumn)[];
 
 const POSTURE_COLUMNS_BY_TABLE = new Map<string, Set<string>>();
