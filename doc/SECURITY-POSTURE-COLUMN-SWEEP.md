@@ -275,3 +275,28 @@ fails closed because decrypt then fails) and `issues.origin_issue_id` (read in
 `routes/issues.ts` only after `decideIssueAccess(issue:read)` on the source issue).
 `muse_credentials` keeps `id`, `created_at`, `family_id` and `company_id` as reasoned
 rejections.
+
+## External-agent runtime tables (PLA-14194 review, applied in PLA-14197)
+
+The 1106 sync left 400 columns in 41 tables classified as "not a predicate" without a
+review. The security review (PLA-14194) classified them. This part covers the 13
+external-agent runtime tables (`muse_*`, `dot_*`, `grok_bot_*`, `external_agent_holds`):
+92 predicates and 80 non-predicates.
+
+- Registered: 84 predicate columns. The 8 `muse_credentials` predicates were already
+  registered (above). Each reason names the consumer and the dangerous value.
+  - Fences and generations: `binding_generation`, `controller_generation`, `revision`,
+    `routine_revision`, `generation`.
+  - Expiry and revocation marks: `expires_at`, `accept_by`, `revoked_at`, `ticket_expires_at`,
+    `qualification_expires_at`, `cleanup_expires_at`, `challenge_expires_at`.
+  - State gates: `status`, `recovery_required_at`, `released_at`, `worker_unknown`,
+    `native_effects_unknown`, `verified_at`, `paired_at`.
+  - Ownership and credential identity: `agent_id`, `binding_id`, `operator_id`, `grant_id`,
+    `secret_id`, `secret_version`, `ticket_hash`, `challenge_hash`.
+- Sensitive as well as predicate: `muse_agent_bindings.ticket_hash`,
+  `grok_bot_dispatches.challenge_hash`, `muse_mailbox_items.references`. They hold
+  sha256 of random values or nonce material, not low-entropy credentials.
+- Rejected with a reviewed reason: 77 columns (row ids, `company_id` tenancy keys,
+  timestamps, display and telemetry fields, dedupe and idempotency keys, evidence rows of
+  `muse_receiver_contact_buckets`). The `UNREVIEWED` text is gone from these tables.
+- Lint only. No runtime code changed. The other tables of the 400 columns are separate parts of PLA-14194.
