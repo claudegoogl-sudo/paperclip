@@ -19,14 +19,16 @@ reduces credential exposure; operators should select a provider suitable for
 their tool data. Scanned content, prompts, and model reasoning are not stored in
 classifier accounting records.
 
-At existing tool-result guards, a valid model verdict replaces the built-in
-regex verdict. This allows benign source code or security-test examples that
-resemble attacks. Unsafe verdicts retain `prompt_injection_blocked`. Turning off
-model checks leaves built-in detection active. Missing authorization, budgets,
-provider failures, invalid verdicts, or timeouts also use the original regex over
-the complete original result. Local tool events/audit details record the selected
-detector and bounded fallback reason. Successful model classification does not
-provide a guarantee that all attacks will be detected.
+At existing tool-result guards, the built-in regex scan always runs, and a valid
+model verdict adds to it: a result is blocked when either detector finds
+something (`prompt_injection_blocked`). A safe model verdict does not clear text
+the regex matches, so benign security-test examples that resemble attacks can be
+blocked. Turning off model checks leaves built-in detection active. Missing
+authorization, budgets, provider failures, invalid verdicts, or timeouts also
+use the original regex over the complete original result. Local tool events/audit
+details record the selected detector and bounded fallback reason. Successful
+model classification does not provide a guarantee that all attacks will be
+detected.
 
 If outbound redaction hides content that the existing tool return contract
 would still deliver, model classification is unavailable for that result.
@@ -35,13 +37,17 @@ result with regex without dispatching or charging a model request. This prevents
 instructions in secret-named fields of root strings or arrays from being
 hidden behind a safe verdict, while preserving existing return values.
 
-Each classification makes at most one provider request, with a 10-second deadline
-that cancels the request. Client disconnects and existing active-run cancellation
+Each provider request has a 10-second deadline that cancels it. Client disconnects and existing active-run cancellation
 signals also cancel classification; a stopped caller does not receive a regex
 fallback result. Approved actions retain their own lifetime after the originating
 run ends. The complete serialized request body, including policy, input, model,
-and API options, must fit in 256 KiB; larger inputs use built-in detection without
-truncating a prefix for the model. Output is capped at 4,096 tokens, including model reasoning. Caller
+and API options, must fit in 256 KiB; a result that does not fit is screened by the model in overlapping windows
+(up to 96 KiB of text each, 4 KiB overlap, at most 24 windows; windows shrink if
+escaping inflates a request), one provider request per window, and is blocked
+when any window is unsafe. If no window size fits, the result is blocked with
+`prompt_injection_unscreened`: size alone never switches the model check off
+while it is enabled. This does not apply when model checks are not configured or
+disabled, or on a provider outage (regex fallback as above). Output is capped at 4,096 tokens, including model reasoning. Caller
 cancellation propagates after accounting settlement. Existing argument checks,
 result return values, summary hashes, signatures, and ignored paths are unchanged.
 A blocked tool result cannot undo a write already performed by the tool.
