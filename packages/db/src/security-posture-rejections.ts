@@ -6098,13 +6098,13 @@ export const SECURITY_POSTURE_REJECTIONS = [
   },
   {
     table: "mcp_oauth_client_changes",
-    columns: ["client_id", "operation", "revision"],
-    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: Outbox of OAuth client registration changes for the remote client mirror (public-mcp/client-mirror-mutations.ts). Delivery bookkeeping; it does not decide whether a client or token is accepted.",
+    columns: ["client_id"],
+    reason: "Reviewed (PLA-13979): client_id is the primary key of the outbox (one row per client). A constant flatten aborts on the primary key for any instance with two pending changes, so it cannot silently rewrite rows. The decision-carrying columns (operation, revision) are registered posture columns.",
   },
   {
     table: "mcp_oauth_client_mirror_state",
-    columns: ["device_cutover_at", "device_cutover_stack_id", "enabled", "id", "receipt", "remote_responsibility", "revision"],
-    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: Singleton state of the client-registration mirror and its idle-drain readiness (public-mcp/idle-client-mirror.ts, device-cutover.ts, client-mirror-sync.ts). It decides whether the stack may go idle, not whether a client, grant or token is accepted; a flatten fails toward 'blocked'.",
+    columns: ["id"],
+    reason: "Reviewed (PLA-13979): id is the singleton key, pinned to 'public' by the mcp_client_mirror_singleton check constraint, so a flatten cannot change it. The state columns (enabled, remote_responsibility, receipt, revision, device_cutover_*) are registered posture columns.",
   },
   {
     table: "mcp_oauth_device_requests",

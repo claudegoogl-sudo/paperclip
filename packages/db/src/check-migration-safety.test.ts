@@ -1187,3 +1187,58 @@ describe("v2026.1117.0 sync columns read as security predicates are registered",
     }
   });
 });
+
+describe("mcp client-registration mirror state and outbox are registered posture columns (PLA-13979)", () => {
+  // The mirror outbox carries local client deletions to the remote front door, and the
+  // state row decides whether that front door is told to disable the mirrored registry.
+  // A flatten of these is a registry-downgrade, not delivery bookkeeping.
+  const mirrorPredicates: readonly (readonly [string, string])[] = [
+    ["mcp_oauth_client_changes", "operation"],
+    ["mcp_oauth_client_changes", "revision"],
+    ["mcp_oauth_client_mirror_state", "enabled"],
+    ["mcp_oauth_client_mirror_state", "remote_responsibility"],
+    ["mcp_oauth_client_mirror_state", "receipt"],
+    ["mcp_oauth_client_mirror_state", "revision"],
+    ["mcp_oauth_client_mirror_state", "device_cutover_stack_id"],
+    ["mcp_oauth_client_mirror_state", "device_cutover_at"],
+  ];
+
+  it.each(mirrorPredicates)("%s.%s is registered and not rejected", (table, column) => {
+    expect(SECURITY_POSTURE_COLUMNS.some((entry) => entry.table === table && entry.column === column)).toBe(true);
+    expect(
+      SECURITY_POSTURE_REJECTIONS.some((entry) => entry.table === table && entry.columns.includes(column)),
+    ).toBe(false);
+  });
+
+  it.each(mirrorPredicates)("a migration that clears %s.%s without a WHERE fails the lint", (table, column) => {
+    const result = analyzeMigrationSafety(
+      [{ fileName: "9999_clear_posture_column.sql", sql: `UPDATE "${table}" SET "${column}" = NULL;` }],
+      { baselineIds: [], estimates: testEstimates },
+    );
+    const finding = result.newFindings.find((entry) => entry.rule === POSTURE_RULE);
+    expect(finding?.severity).toBe("error");
+    expect(finding?.table).toBe(table);
+    expect(finding?.message).toContain(column);
+  });
+
+  it("flattening a pending delete to an upsert fails the lint", () => {
+    const result = analyzeMigrationSafety(
+      [{ fileName: "9999_flatten_client_change.sql", sql: `UPDATE "mcp_oauth_client_changes" SET "operation" = 'upsert';` }],
+      { baselineIds: [], estimates: testEstimates },
+    );
+    expect(result.newFindings.find((entry) => entry.rule === POSTURE_RULE)?.severity).toBe("error");
+  });
+
+  it("still lets a selective write to the mirror outbox through", () => {
+    expect(
+      postureFindings(`UPDATE "mcp_oauth_client_changes" SET "operation" = 'delete' WHERE "client_id" = 'one-client';`),
+    ).toEqual([]);
+  });
+
+  it("keeps the two key columns as reasoned rejections", () => {
+    for (const [table, column] of [["mcp_oauth_client_changes", "client_id"], ["mcp_oauth_client_mirror_state", "id"]] as const) {
+      expect(SECURITY_POSTURE_REJECTIONS.some((entry) => entry.table === table && entry.columns.includes(column))).toBe(true);
+    }
+    expect(() => assertSchemaColumnsClassified()).not.toThrow();
+  });
+});
