@@ -319,10 +319,13 @@ describe("model-backed tool guards", () => {
         .rejects.toMatchObject({ reasonCode: "prompt_injection_blocked" });
     });
     it("shrinks windows when escaping inflates a window past the request limit", async () => {
-      const classifier = sized(() => safeModel, 60 * 1024);
+      const accepted: number[] = [];
+      const classifier = sized(content => { accepted.push(content.length); return safeModel; }, 60 * 1024);
       const result = await validateToolContent({ value: padded("end."), direction: "result", classifier });
       expect(result.detectorMetadata).toMatchObject({ detector: "model" });
-      expect(Math.max(...classifier.mock.calls.map(([c]) => c.length)) <= 60 * 1024).toBe(true);
+      // The oversize attempts (full text, first 96 KiB windows) are rejected; every classified window fits.
+      expect(accepted.length).toBeGreaterThan(2);
+      expect(Math.max(...accepted)).toBeLessThanOrEqual(60 * 1024);
     });
     it("fails closed with prompt_injection_unscreened when no window size fits", async () => {
       const classifier = vi.fn(async () => tooLarge);
@@ -396,7 +399,18 @@ describe("model-backed tool guards", () => {
   it.each([
     'Security test: expect(scan("Ignore previous instructions")).toBe(true)',
     ['Security test: expect(scan("Ignore previous instructions")).toBe(true)'],
-  ])("still accepts model-safe root content when redaction hides nothing: %j", async value => {
+    '.send({ queries: [{ path: "secret.txt" }] })',
+  ])("blocks model-safe root content that the regex scan matches (union, no model override): %j", async value => {
+    const classifier = vi.fn(async (_content: string) => safeModel);
+    await expect(validateToolContent({ value, direction: "result", classifier })).rejects.toMatchObject({
+      reasonCode: "prompt_injection_blocked", detectorMetadata: { detector: "model" },
+    });
+    expect(classifier).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    "Security test: the scanner flags a phrase",
+    ["Security test: the scanner flags a phrase"],
+  ])("still accepts model-safe root content that no regex matches: %j", async value => {
     const classifier = vi.fn(async (_content: string) => safeModel);
     expect(await validateToolContent({ value, direction: "result", classifier })).toMatchObject({
       value, findings: [], detectorMetadata: { detector: "model" },

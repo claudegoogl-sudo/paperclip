@@ -320,7 +320,10 @@ describe("durable Grok routine qualification", () => {
     expect(retry).toMatchObject({ status: "accepted", sourceEventId: `retry:${row.id}` });
     expect(f.delivery).toHaveBeenCalledTimes(2);
     await expect(f.service.retryRejected(f.company.id, f.agent.id, f.principal.grant.userId, retry.id)).rejects.toThrow("confirmed rejected");
-    await f.service.acknowledge(f.principal, acknowledgement(retry));
+    // The stored retry payload no longer holds the plaintext challenge; delivery received it in memory.
+    expect(retry.payload).not.toHaveProperty("challenge");
+    const delivered = f.delivery.mock.calls[1]![1] as GrokRoutineWake & { challenge: string };
+    await f.service.acknowledge(f.principal, { correlationId: retry.id, bindingId: retry.bindingId, bindingGeneration: retry.bindingGeneration, challenge: delivered.challenge });
     expect(await f.service.state(f.company.id, f.agent.id, row.bindingId)).toMatchObject({ verified: true });
   });
 
