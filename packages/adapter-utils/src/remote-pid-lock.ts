@@ -10,6 +10,8 @@ function shellQuote(value: string) {
  * races). So `mkdir` only makes sure the directory exists. The holder is the one process that
  * creates `<lock>/pid` with an exclusive create (`set -C`, O_EXCL), which the kernel makes atomic.
  * A process that loses that create waits, and reclaims the lock only when the recorded pid is dead.
+ * Release removes the pid file and then the directory with `rmdir`, which fails quietly when a
+ * waiter has already taken the lock again (`rm -rf` would print "Directory not empty" in that race).
  */
 export function buildRemotePidLockAcquireScript(lockDirExpr: string, timeoutMessage: string): string[] {
   return [
@@ -24,7 +26,7 @@ export function buildRemotePidLockAcquireScript(lockDirExpr: string, timeoutMess
     `    holder_pid="$(cat ${lockDirExpr}/pid 2>/dev/null || true)"`,
     "  fi",
     "  if [ -n \"$holder_pid\" ] && ! kill -0 \"$holder_pid\" 2>/dev/null; then",
-    `    rm -rf ${lockDirExpr}`,
+    `    if [ "$(cat ${lockDirExpr}/pid 2>/dev/null || true)" = "$holder_pid" ]; then rm -f ${lockDirExpr}/pid; fi`,
     "    continue",
     "  fi",
     "  attempts=$((attempts + 1))",
@@ -41,7 +43,8 @@ export function buildRemotePidLockCleanupScript(lockDirExpr: string, cleanupLine
   return [
     "cleanup() {",
     ...cleanupLines.map((line) => `  ${line}`),
-    `  rm -rf ${lockDirExpr}`,
+    `  rm -f ${lockDirExpr}/pid`,
+    `  rmdir ${lockDirExpr} 2>/dev/null || true`,
     "}",
     "trap cleanup EXIT INT TERM",
   ];
