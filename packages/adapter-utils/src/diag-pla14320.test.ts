@@ -32,14 +32,14 @@ it("diag", async () => {
       const stdin = typeof input.stdin === "string" ? input.stdin.replaceAll("'sh' -c", "'sh' -x -c") : input.stdin;
       const t0 = Date.now();
       try {
-        const ex = exec(input.command, input.args ?? [], { cwd: input.cwd ?? root, env: { HOME: root, PATH: remotePath, ...input.env }, timeout: 15000 });
+        const ex = exec(input.command, input.args ?? [], { cwd: input.cwd ?? root, env: { HOME: root, PATH: remotePath, PS4: "+T$(date +%s%N | cut -c8-16) $$ ", ...input.env }, timeout: 15000 });
         ex.child.stdin?.on("error", () => {});
         ex.child.stdin?.end(stdin ?? "");
         const r = await ex;
-        iter.push(`#${i}/${me} ok ${Date.now() - t0}ms\n` + String(r.stderr).split("\n").filter((l: string) => /package.json|mv |kill|pid|rm -|mkdir/.test(l)).slice(0, 40).join("\n"));
+        iter.push(`#${i}/${me} ok ${Date.now() - t0}ms\n` + String(r.stderr));
         return { ...r, exitCode: 0, signal: null, timedOut: false, pid: null, startedAt: "" };
       } catch (error: any) {
-        iter.push(`#${i}/${me} FAIL ${Date.now() - t0}ms\n` + String(error.stderr ?? "").split("\n").filter((l: string) => /package.json|mv |kill|pid|rm -|mkdir/.test(l)).slice(-40).join("\n"));
+        iter.push(`#${i}/${me} FAIL ${Date.now() - t0}ms\n` + String(error.stderr ?? ""));
         return { exitCode: error.code ?? 1, signal: null, timedOut: false, pid: null, startedAt: "", stdout: error.stdout ?? "", stderr: String(error.stderr ?? "").slice(-3000) };
       }
     };
@@ -50,6 +50,7 @@ it("diag", async () => {
     if (res.some((r) => r.status === "rejected")) { failures += 1; traces.push(iter.join("\n~~\n")); }
     await rm(root, { recursive: true, force: true });
   }
-  const failTraces = traces.slice(0, 1).join("\n---\n");
+  const merged = (traces[0] ?? "").split("\n").filter((l: string) => /^\+T\d+ /.test(l) && !/hash_file\(\)|remote_(dir|upload)=|expected_sha|command -v|sha256sum|awk|return 0/.test(l)).sort().filter((l: string) => !/\.(git|gh|zsh\w*|bash\w*|profile)\b/.test(l.replace(/.*same-directory\//, "")) || /package\.json/.test(l)).slice(0, 70).map((l: string) => l.replaceAll(/\/tmp\/paperclip-diag-\w+\/\.paperclip-runtime\/paperclip-runner\/github\/same-directory/g, "$D")).join("\n");
+  const failTraces = (traces[0] ?? "").split("\n").filter((l: string) => /^#\d+\/\d+ /.test(l)).join("\n") + "\n" + merged;
   expect(`failures=${failures}/${N}\n${info}\n${failTraces}`).toBe("DIAG");
 }, 120000);
