@@ -29,7 +29,7 @@ it("diag", async () => {
     const iter: string[] = [];
     const execute = async (input: any) => {
       const me = ++tag;
-      const stdin = typeof input.stdin === "string" ? input.stdin.replaceAll("'sh' -c", "'sh' -x -c") : input.stdin;
+      const stdin = typeof input.stdin === "string" ? input.stdin.replaceAll("'sh' -c", "'sh' -x -c").replaceAll("trap cleanup EXIT INT TERM", "trap cleanup EXIT INT TERM\necho \"+T$(date +%s%N | cut -c8-16) $$ INODES $(ls -di \"$remote_dir\" \"$lock_dir\" | tr '\\n' ' ')\" >&2") : input.stdin;
       const t0 = Date.now();
       try {
         const ex = exec(input.command, input.args ?? [], { cwd: input.cwd ?? root, env: { HOME: root, PATH: remotePath, PS4: "+T$(date +%s%N | cut -c8-16) $$ ", ...input.env }, timeout: 15000 });
@@ -54,3 +54,37 @@ it("diag", async () => {
   const failTraces = (traces[0] ?? "").split("\n").filter((l: string) => /^#\d+\/\d+ /.test(l)).join("\n") + "\n" + merged;
   expect(`failures=${failures}/${N}\n${info}\n${failTraces}`).toBe("DIAG");
 }, 120000);
+
+import { spawn } from "node:child_process";
+import { writeFileSync, existsSync } from "node:fs";
+
+async function race(variant: "A" | "B" | "C" | "D", trials: number) {
+  let both = 0;
+  for (let i = 0; i < trials; i++) {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paperclip-race-"));
+    const D = `${root}/a/b/dir`;
+    if (variant !== "A") await mkdir(D, { recursive: true });
+    const body = variant === "A" ? `mkdir -p ${D}; mkdir ${D}/L && echo WON`
+      : variant === "B" ? `mkdir ${D}/L && echo WON`
+      : variant === "C" ? `set -C; ( : > ${D}/F ) 2>/dev/null && echo WON`
+      : `ln ${root}/src ${D}/H 2>/dev/null && echo WON`;
+    writeFileSync(`${root}/src`, "x");
+    const script = `while [ ! -e ${root}/go ]; do :; done; ${body}`;
+    const outs: Promise<string>[] = [0, 1].map(() => new Promise((resolve) => {
+      const c = spawn("sh", ["-c", script]);
+      let o = ""; c.stdout.on("data", (d) => { o += d; }); c.on("close", () => resolve(o));
+    }));
+    await new Promise((r) => setTimeout(r, 60));
+    writeFileSync(`${root}/go`, "");
+    const res = await Promise.all(outs);
+    if (res.filter((o) => o.includes("WON")).length === 2) both += 1;
+    await rm(root, { recursive: true, force: true });
+  }
+  return both;
+}
+
+it("diag-race", async () => {
+  const out: string[] = [];
+  for (const v of ["A", "B", "C", "D"] as const) out.push(`${v}: double-win ${await race(v, 150)}/150`);
+  expect(out.join("\n")).toBe("DIAG");
+}, 280000);
