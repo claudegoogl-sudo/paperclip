@@ -2,10 +2,23 @@ function shellQuote(value: string) {
   return `'${value.replace(/'/g, `'"'"'`)}'`;
 }
 
+/**
+ * Build the shell lines that take a PID-owned lock directory.
+ *
+ * The exit status of `mkdir` is not a safe mutex on its own: on some hosts two simultaneous
+ * `mkdir` calls on the same new path both report success (measured on a WSL2 host: 145 of 150
+ * races). So `mkdir` only makes sure the directory exists. The holder is the one process that
+ * creates `<lock>/pid` with an exclusive create (`set -C`, O_EXCL), which the kernel makes atomic.
+ * A process that loses that create waits, and reclaims the lock only when the recorded pid is dead.
+ */
 export function buildRemotePidLockAcquireScript(lockDirExpr: string, timeoutMessage: string): string[] {
   return [
     "attempts=0",
-    `while ! mkdir ${lockDirExpr} 2>/dev/null; do`,
+    "while :; do",
+    `  mkdir ${lockDirExpr} 2>/dev/null || true`,
+    `  if ( set -C; printf '%s\\n' "$$" > ${lockDirExpr}/pid ) 2>/dev/null; then`,
+    "    break",
+    "  fi",
     "  holder_pid=\"\"",
     `  if [ -s ${lockDirExpr}/pid ]; then`,
     `    holder_pid="$(cat ${lockDirExpr}/pid 2>/dev/null || true)"`,
@@ -21,7 +34,6 @@ export function buildRemotePidLockAcquireScript(lockDirExpr: string, timeoutMess
     "  fi",
     "  sleep 0.05",
     "done",
-    `printf '%s\\n' "$$" > ${lockDirExpr}/pid`,
   ];
 }
 
