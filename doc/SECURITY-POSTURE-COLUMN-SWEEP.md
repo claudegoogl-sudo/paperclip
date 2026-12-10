@@ -251,3 +251,27 @@ by the security reviewer:
   requests are brokered by the front door.
 - Still rejected, with a reason: `mcp_oauth_client_changes.client_id` (primary key) and
   `mcp_oauth_client_mirror_state.id` (singleton key with a check constraint).
+
+## Security review of the 186 provisional columns (PLA-14190, applied in PLA-14191)
+
+The security review of the 186 columns found five more predicates, two wrong reasons,
+and one table outside the 186 that still carried the provisional text.
+
+Registered (12 pairs):
+
+| Column | Consumer | Dangerous direction |
+| --- | --- | --- |
+| `mcp_attachment_uploads.cleanup_verified_at` | `public-mcp/file-transfers.ts` refuses an upload PUT and receipt for a cleaned upload | NULL (the permissive value). Low: set together with `cleaned_at` |
+| `sandbox_creation_operations.config` | recovery re-resolves its secret refs and gives them to the plugin worker | a ref to another secret |
+| `sandbox_creation_operations.metadata` | `creationCredentialHashes` is the credential identity pin; `sandboxProviderPlugin` is a recovery gate | `{}` or NULL disarms both |
+| `sandbox_creation_operations.plugin_id`, `.driver_key` | pick the worker and driver that receive the resolved credentials | another plugin or driver |
+| `muse_credentials.token_hash`, `.kind`, `.binding_id` | `muse-identity.ts` `authenticate()` finds the credential and builds the subject from them | another credential's hash, another kind, another binding |
+| `muse_credentials.revoked_at`, `.consumed_at`, `.expires_at` | `authenticate()` requires NULL, NULL and a future value; a refresh replay sets `revoked_at` | NULL or far future revives a revoked, consumed or expired credential |
+| `muse_credentials.binding_generation` | compared with the binding generation (`muse-identity.ts:241`) | the current generation re-admits fenced credentials |
+
+Reason text corrected, classification unchanged: `native_runner_checkpoints.material`
+(the header part can hold a plaintext retirement marker that is a deny gate; a flatten
+fails closed because decrypt then fails) and `issues.origin_issue_id` (read in
+`routes/issues.ts` only after `decideIssueAccess(issue:read)` on the source issue).
+`muse_credentials` keeps `id`, `created_at`, `family_id` and `company_id` as reasoned
+rejections.
