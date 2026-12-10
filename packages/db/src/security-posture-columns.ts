@@ -1472,8 +1472,434 @@ export const SECURITY_POSTURE_COLUMNS = [
   },
   {
     table: "muse_credentials",
+    column: "family_id",
+    reason: "Rotation-chain key: a refresh replay revokes every credential with the same family_id (muse-identity.ts:217). Dangerous value: a constant or another chain's id, which makes a detected replay revoke the wrong chain or miss the replayed chain, so the stolen credential stays valid.",
+  },
+  {
+    table: "muse_credentials",
     column: "binding_id",
     reason: "Binds a credential to a Muse agent binding: authenticate() loads the binding by this id and builds the subject (company, agent, operator) from it. Dangerous value: another binding's id, which makes the credential authenticate as another agent.",
+  },
+  // --- External-agent runtime (muse, dot, grok bot, holds): PLA-14194 review, tracked in PLA-14197 ---
+  {
+    table: "dot_agent_bindings",
+    column: "provider_kind",
+    reason: "Provider discriminator gating behaviour: grok_bot vs openai_dot decides file access, MCP-event eligibility and operator authorization (dot.ts:132,218,256,270,492); flatten swaps the authorization path.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "agent_id",
+    reason: "Hold scope: admission refuses new work while an unreleased hold for the agent has worker_unknown or native_effects_unknown (admission.ts:20); flatten releases the agent from its hold.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "assignment_id",
+    reason: "Hold-to-assignment link used to decide that an assignment still has an unreleased hold (muse.ts:109; muse-terminal-settlement.ts:23). Dangerous value: another assignment's id or NULL, which makes an assignment with an unreleased hold look free of one.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "binding_generation",
+    reason: "Hold scope fence matched on stop confirmation and fenced-assignment checks (muse.ts:457; muse-identity.ts:18). Dangerous value: the binding's current generation, which makes a hold of an old generation match the stop confirmation and fence checks.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "binding_id",
+    reason: "Hold scope matched on stop confirmation and fenced-assignment checks (muse.ts:457; muse-identity.ts:18). Dangerous value: another binding's id, which moves a hold out of the stop-confirmation and fenced-assignment checks of its own binding.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "native_effects_unknown",
+    reason: "Admission block: unreleased hold with native_effects_unknown=true refuses new work (admission.ts:20) and release depends on it (muse.ts:260); flatten to false unblocks an agent with unresolved effects.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "operator_attested_at",
+    reason: "Records the operator attestation that releases a hold (muse.ts:210,260); stop status reads 'operator_attested' from it; flatten fakes or erases the attestation.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "provider",
+    reason: "Hold namespace: settlement and admission filter on provider='muse' (muse-terminal-settlement.ts:23; muse.ts:109,201); flatten moves a hold out of the muse checks.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "released_at",
+    reason: "Release gate: isNull(releasedAt) defines the active holds that block admission and settlement (admission.ts:20; muse.ts:109,201); NULL flatten re-arms, a value releases.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "run_id",
+    reason: "Run binding for the fence: assignments must match holds.runId for a fenced-boundary proof (muse-identity.ts:18). Dangerous value: another run's id, which breaks the fenced-boundary proof or lets another run satisfy it.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "stop_boundary",
+    reason: "Exact stop fence (assignment revision, turn, nonce) compared with mailbox notices and worker reports (muse-identity.ts:20-27; muse.ts:424,453). Dangerous value: a boundary that matches a stale mailbox notice or worker report, or an empty one, which makes a stop look confirmed for the wrong assignment revision, turn or nonce.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "worker_reported_at",
+    reason: "Worker quiescence report that moves a stop to 'worker_reported' (muse.ts:209,453); flatten fakes a report.",
+  },
+  {
+    table: "external_agent_holds",
+    column: "worker_unknown",
+    reason: "Admission block: worker_unknown=true holds refuse new work (admission.ts:20); cleared on attestation (muse.ts:260). Dangerous value: false, which unblocks admission for an agent whose worker state is still unknown.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    column: "assignment_id",
+    reason: "Dispatch ownership: acknowledgement and cancel match eq(assignmentId) (routine.ts:266; dot.ts:516). Dangerous value: another assignment's id, which makes an ack or cancel act on the wrong dispatch.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    column: "binding_generation",
+    reason: "Authority fence: dispatch is honored only for the current binding generation (routine.ts:138,176,241,286); flatten replays an old dispatch.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    column: "binding_id",
+    reason: "Dispatch ownership: ack/cancel/lookups are scoped by eq(bindingId) (routine.ts:142,286; dot.ts:516). Dangerous value: another binding's id, which makes ack, cancel and lookups of one binding act on another binding's dispatches.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    column: "challenge_hash",
+    reason: "Verification challenge digest compared with timingSafeEqual on ack (routine.ts:294); flatten swaps the expected challenge. Hash of a random challenge; credential-derived.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    column: "expires_at",
+    reason: "Dispatch expiry: accepted dispatches past expiresAt are failed/recovered (routine.ts:49,271); flatten extends it.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    column: "grant_id",
+    reason: "Authority link: dispatch honored only while grantId equals the binding's current grant (routine.ts:138,176,241,287). Dangerous value: the binding's current grant id, which makes a dispatch issued under a revoked grant honored again.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    column: "kind",
+    reason: "Dispatch type selector (verify / mailbox_updated / authority_revoked) used to pick pending/ack paths (routine.ts:147,266); flatten changes which path acts.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    column: "routine_id",
+    reason: "Ownership join to the routine and company in the dispatcher (dispatcher.ts:14; routine.ts:47). Dangerous value: another routine's id, which joins the dispatch to another routine's ownership and company checks.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    column: "routine_revision",
+    reason: "Fence: dispatch honored only for the current routine revision (routine.ts:85,106,138); flatten replays a stale dispatch.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    column: "status",
+    reason: "State machine gate: prepared/sending/accepted/acknowledged/cancelled decide delivery, cancel and recovery (dispatcher.ts:15; dot.ts:516; routine.ts:49,271). Dangerous value: a terminal state, which hides a live dispatch from delivery and recovery, or 'prepared', which re-sends one.",
+  },
+  {
+    table: "grok_bot_routines",
+    column: "agent_id",
+    reason: "Ownership: routine lookups and recovery checks filter on agentId (routine.ts:46,48; dot.ts). Dangerous value: another agent's id, which moves a routine and its recovery block to another agent.",
+  },
+  {
+    table: "grok_bot_routines",
+    column: "binding_generation",
+    reason: "Authority fence: routine usable only when routine.bindingGeneration equals the live binding generation (routine.ts:87,137,289). Dangerous value: the live binding generation, which makes a routine of a revoked generation usable again.",
+  },
+  {
+    table: "grok_bot_routines",
+    column: "binding_id",
+    reason: "Routine is unique per binding and all updates/recovery are keyed on it (dot.ts:180,513; routine.ts). Dangerous value: another binding's id, which makes updates and recovery of one binding act on another binding's routine.",
+  },
+  {
+    table: "grok_bot_routines",
+    column: "recovery_reason",
+    reason: "Recovery gate selector: dispatch vs work_session decides which recovery path may clear the hold (routine.ts:229,275). Dangerous value: the other reason, which lets the wrong recovery path clear the hold.",
+  },
+  {
+    table: "grok_bot_routines",
+    column: "recovery_required_at",
+    reason: "Hard gate: non-NULL blocks configure/dispatch and new assignments until recovery (routine.ts:46,137; dot.ts:209); NULL flatten removes the recovery block.",
+  },
+  {
+    table: "grok_bot_routines",
+    column: "revision",
+    reason: "CAS fence: dispatches and acks must match routine.revision (routine.ts:106,228,289); flatten revives stale dispatches.",
+  },
+  {
+    table: "grok_bot_routines",
+    column: "secret_id",
+    reason: "Secret reference: dispatcher resolves the webhook key from it (routine.ts:197); flatten points the dispatcher at another company secret. Reference only, not the value.",
+  },
+  {
+    table: "grok_bot_routines",
+    column: "secret_version",
+    reason: "Pinned secret version resolved at dispatch (routine.ts:116,197); flatten selects a different key version.",
+  },
+  {
+    table: "grok_bot_routines",
+    column: "verified_at",
+    reason: "Verification gate: 'verified' requires verifiedAt (routine.ts:90) and wakeVerified gates new assignments (dot.ts:203). Dangerous value: a timestamp on an unverified routine, which fakes verification and lets new assignments through.",
+  },
+  {
+    table: "grok_bot_routines",
+    column: "verified_grant_id",
+    reason: "Verification binds to a grant: verified only if binding.grantId equals it (routine.ts:90). Dangerous value: the binding's current grant id, which makes a routine verified for another grant count as verified.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "agent_id",
+    reason: "Ownership binding: bindings joined/filtered by eq(agentId) in authority checks (muse-terminal-settlement.ts:38, muse.ts:249); a flatten re-points a binding to another agent.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "challenge_expires_at",
+    reason: "Expiry of the readiness challenge (muse.ts:229,395): flatten extends the window to prove a background reply.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "challenge_hash",
+    reason: "Readiness challenge nonce hash compared on verification and gating verification work (muse.ts:229,395; muse-verification-work.ts:35); flatten re-arms or disarms the challenge. Hash of random nonce, not reusable.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "cleanup_expires_at",
+    reason: "Window for cleanup-lane credentials after revoke: gt(cleanupExpiresAt, now) in scoped-boundary check (muse-identity.ts:19); flatten extends authority after revoke.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "deadline_enforced_at",
+    reason: "Proof that the qualification deadline was enforced; revoked-binding settlement check requires it (muse.ts:158). Flatten fakes or removes the enforcement proof.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "detector_removal_requested_at",
+    reason: "Detector-removal state gate: cleanup attestation refuses unless set (muse.ts:496,209); flatten skips or forces the removal step.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "detector_removed_at",
+    reason: "Cleanup attestation gate: muse.ts:141,148,496 return/accept detector evidence only if set; flatten fakes completed cleanup.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "generation",
+    reason: "Authority fence: credentials/assignments/holds are all matched on binding generation (muse-terminal-settlement.ts:37, muse-verification-work.ts:38, muse-identity.ts:75); flatten resurrects old-generation authority.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "grant_id",
+    reason: "Link to the OAuth grant that authenticates the worker: eq(grantId) in auth (muse.ts:249, oauth.ts) and isNull(grantId) legacy gate (muse-identity.ts:146); flatten detaches or swaps the grant.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "operator_id",
+    reason: "Operator ownership: eq(operatorId, authorizingUserId) in bind/authorize (muse.ts:249; muse-verification-work.ts:39); flatten changes who owns the binding.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "paired_at",
+    reason: "isNotNull(pairedAt) gates verification work and receiver signal (muse-verification-work.ts:33; muse-receiver.ts:64): unpaired bindings are unavailable. Dangerous value: a timestamp on an unpaired binding, which makes it available for verification work and receiver signals.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "qualification_expires_at",
+    reason: "Qualification deadline: gt/lte(qualificationExpiresAt, now) in maintenance and receiver signal ends authority (muse-maintenance.ts:37,46; muse-receiver.ts:65); flatten extends authority.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "qualification_id",
+    reason: "Identity of the active qualification, eq(qualificationId) checked before end/enforce (muse.ts:318,334); flatten changes which qualification is honored.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "receiver_contact_at",
+    reason: "Readiness gate: muse.ts:215 throws unless receiverContactAt and verifiedReplyAt are set; muse-verification-work.ts:34 filters on it. Flatten skips the receiver-detected step.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "revision",
+    reason: "Compare-and-swap fence on approvals: eq(revision, expectedRevision) in muse.ts:226,316 stops a stale decision; flatten disarms stale-write protection.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "revoked_at",
+    reason: "Revocation: isNull(revokedAt) in 37 authority queries (muse.ts:173, muse-verification-work.ts:33); NULL flatten resurrects a revoked binding.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "status",
+    reason: "State gate: eq(status,'ready') before dispatch (muse.ts:316; muse-assignment-follow-up.ts:17) and status IN connected/ready for signal authority (muse-identity.ts:19). Dangerous value: 'ready' or 'connected', which makes an unqualified binding eligible for dispatch and signal authority.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "ticket_expires_at",
+    reason: "Pairing ticket expiry: gt(ticketExpiresAt, now) in pair (muse-identity.ts:202; oauth.ts:527); flatten extends a pairing ticket.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "ticket_hash",
+    reason: "Pairing ticket lookup: eq(ticketHash, sha256(ticket)) (muse-identity.ts:199,202). Hash of 32-byte random ticket; credential-derived, do not export. Dangerous value: the hash of a ticket the attacker holds, which makes that ticket pair this binding. Also sensitive at rest (unsalted sha256 of a random ticket).",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "verified_reply_at",
+    reason: "Readiness gate: required with status ready before assignment accept (muse.ts:215) and cleared-check in verification work (muse-verification-work.ts:35). Dangerous value: a timestamp, which fakes the verified reply and lets an assignment be accepted before readiness.",
+  },
+  {
+    table: "muse_agent_bindings",
+    column: "worker_activity_at",
+    reason: "Refresh inactivity expiry: refresh denied when workerActivityAt + MUSE_REFRESH_INACTIVITY_MS <= now (muse-identity.ts:110); flatten keeps refresh alive.",
+  },
+  {
+    table: "muse_idle_receipts",
+    column: "binding_generation",
+    reason: "Replay scope fence: idempotent receipt lookup keyed on eq(bindingGeneration) (muse.ts:523); flatten lets another generation replay a receipt.",
+  },
+  {
+    table: "muse_idle_receipts",
+    column: "binding_id",
+    reason: "Replay scope: receipt lookup keyed on eq(bindingId) (muse.ts:523); flatten lets another binding replay a receipt and read its outcome.",
+  },
+  {
+    table: "muse_idle_receipts",
+    column: "digest",
+    reason: "Replay integrity: reused requestId with a different digest is refused (muse.ts:524). Dangerous value: the digest of different arguments, which lets a reused requestId replay a receipt for a request it did not answer.",
+  },
+  {
+    table: "muse_input_deliveries",
+    column: "assignment_id",
+    reason: "Ownership: pending-input checks join on assignment and agent (muse.ts:200,349,433; native-broker.ts:157). Dangerous value: another assignment's id, which hides a pending input from the pending-input check of its own assignment.",
+  },
+  {
+    table: "muse_input_deliveries",
+    column: "consumed_at",
+    reason: "Consume-once gate: unconsumed input blocks finish (muse.ts:200; native-broker.ts:157 'consumed_at is null'); NULL flatten re-arms a consumed input, non-NULL hides a pending one.",
+  },
+  {
+    table: "muse_input_deliveries",
+    column: "input_digest",
+    reason: "Integrity check: consume_input requires a delivery with the same input_digest in this turn (native-broker.ts:159). Dangerous value: the digest of another input, which lets consume_input match a delivery it should not.",
+  },
+  {
+    table: "muse_input_deliveries",
+    column: "turn_id",
+    reason: "Turn scoping: delivery matched on eq(turnId, assignment.turnId) (muse.ts:433; native-broker.ts:159); flatten lets input cross turns.",
+  },
+  {
+    table: "muse_mailbox_items",
+    column: "assignment_id",
+    reason: "Joined to holds to prove a stop notice was delivered for the exact assignment (muse-identity.ts:20; muse-receiver.ts:96). Dangerous value: another assignment's id, which makes a stop notice count as delivered for the wrong assignment.",
+  },
+  {
+    table: "muse_mailbox_items",
+    column: "binding_generation",
+    reason: "Delivery scope fence: a worker reads only mailbox rows of its binding generation (muse.ts:425; muse-assignment-follow-up.ts:40). Dangerous value: the current generation, which makes a worker read mailbox rows of an old generation.",
+  },
+  {
+    table: "muse_mailbox_items",
+    column: "binding_id",
+    reason: "Delivery scope: a worker reads only rows of its binding (muse.ts:425; muse-assignment-follow-up.ts:40); flatten leaks another binding's items.",
+  },
+  {
+    table: "muse_mailbox_items",
+    column: "kind",
+    reason: "authority_revoked kind is what the stop-notice check and stop-only signal filter on (muse.ts:426; muse-identity.ts:20; muse-receiver.ts:98). Dangerous value: another kind, which hides a stop notice from the stop-notice check or fakes one.",
+  },
+  {
+    table: "muse_mailbox_items",
+    column: "references",
+    reason: "Carries the stop boundary compared to the hold (muse-identity.ts:20; muse.ts:426) and readiness-challenge nonce material (muse-receiver.ts:99). Not exported by routes found. Dangerous value: a stop boundary or nonce that matches another hold, or {}, which breaks the hold comparison and the readiness challenge. Also sensitive: readiness-challenge nonce material.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "accept_by",
+    reason: "Claim window: claim refused unless acceptBy is in the future (native-broker.ts:153); flatten extends the offer.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "accepted_result_at",
+    reason: "Settlement proof: settled-with-result filter in terminal settlement (muse-terminal-settlement.ts:29) and muse.ts:302; set together with status settled (native-broker.ts:322). Flatten forges or hides a settled result.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "agent_id",
+    reason: "Ownership: assignment authority is matched on agentId in admission and auth (admission.ts:21; muse.ts:91; native-broker.ts:196). Dangerous value: another agent's id, which moves assignment authority to another agent in admission and auth.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "binding_generation",
+    reason: "Fence: assignments are valid only for the current binding generation (muse.ts:91,109; muse-terminal-settlement.ts:37). Dangerous value: the current generation, which makes an assignment of a revoked generation valid again.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "binding_id",
+    reason: "Ownership: assignment authority is matched on bindingId (muse.ts:91,109; native-broker.ts:196). Dangerous value: another binding's id, which moves assignment authority to another binding.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "claimed_at",
+    reason: "Claim-once gate: a.claimedAt blocks a second claim (native-broker.ts:153); also decides offer visibility (muse-receiver.ts:99) and hold creation on revoke (muse.ts:115). NULL flatten allows a re-claim.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "controller_generation",
+    reason: "Controller ownership fence: must equal the owning native controller generation (native-broker.ts:103,137; muse.ts:103; dot.ts:83). Dangerous value: the current controller generation, which makes an assignment of a replaced controller valid again.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "expires_at",
+    reason: "Assignment authority expiry: isFutureAssignmentTime(expiresAt) / a.expiresAt<=now throws (native-broker.ts:103,137; muse.ts:92; muse-assignment-follow-up.ts:32). Dangerous value: a far-future constant, which makes every assignment authority permanent.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "normalized_session_id",
+    reason: "Session binding: run.nativeSessionId must equal it or authority is refused (native-broker.ts:85; muse.ts:103); flatten rebinds the assignment to another session.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "revision",
+    reason: "Assignment revision pinned into the stop boundary and operation commands; stop boundary must match (muse-identity.ts:27; native-broker.ts:40). Flatten desynchronises stop fences.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "run_id",
+    reason: "Binds the assignment to its run; authority requires eq(runId) and run ownership (muse-terminal-settlement.ts:39,44; native-broker.ts:196). Dangerous value: another run's id, which binds the assignment authority to a run it does not own.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "status",
+    reason: "State gate: offered/claimed/accepted vs fenced/settled decides if operations are admitted (native-broker.ts:103,137; admission.ts:21). Dangerous value: 'accepted' or 'claimed', which admits operations on a fenced or settled assignment, or a terminal value, which hides a live one.",
+  },
+  {
+    table: "muse_runner_assignments",
+    column: "turn_id",
+    reason: "Turn identity pinned in stop boundary and input delivery match (muse-identity.ts:26; muse.ts:112,433); flatten breaks turn-scoped fencing.",
+  },
+  {
+    table: "muse_runner_operations",
+    column: "assignment_id",
+    reason: "Ownership join of an operation to its assignment: replay lookup and settlement 'unknown operation' check key on it (native-broker.ts:147; muse-terminal-settlement.ts:21). Dangerous value: another assignment's id, which breaks the replay lookup and hides an unknown operation from the settlement check.",
+  },
+  {
+    table: "muse_runner_operations",
+    column: "command",
+    reason: "JSON command whose action is read as a gate: finish is refused while a request_user_input op is pending (native-broker.ts:157, command->>'action'); flatten hides the pending input.",
+  },
+  {
+    table: "muse_runner_operations",
+    column: "continuation_receipt_id",
+    reason: "Proof binding: replay compares old.continuationReceiptId to the supplied proof (native-broker.ts:148) and input consumption needs it (native-broker.ts:160). Dangerous value: the receipt id the caller supplies, which makes a replay or input consumption pass the proof check.",
+  },
+  {
+    table: "muse_runner_operations",
+    column: "digest",
+    reason: "Replay integrity: a reused requestId with a different digest is refused (native-broker.ts:148); flatten lets a reused id carry different arguments.",
+  },
+  {
+    table: "muse_runner_operations",
+    column: "status",
+    reason: "Operation state: inArray(status, unknown/dispatched/pending) blocks settlement and decides hold creation (muse-terminal-settlement.ts:22; muse.ts:114,197); flatten to 'completed' releases holds early.",
   },
 ] as const satisfies readonly (SecurityPostureColumn & RegisteredPostureColumn)[];
 
