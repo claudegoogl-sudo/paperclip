@@ -169,6 +169,18 @@ describe("managed GitHub launcher environment", () => {
     expect(await readFile(path.join(first.PAPERCLIP_GITHUB_LAUNCHER_DIR, "package.json"), "utf8")).toBe('{"type":"commonjs"}\n');
   });
 
+  it("keeps 20 repeated concurrent stagings of fresh launcher directories coherent", async () => {
+    const fixture = await sandbox("usr/bin", true);
+    for (let repeat = 0; repeat < 20; repeat += 1) {
+      const input = { runId: `same-directory-repeat-${repeat}`, target: fixture.target, cwd: fixture.root,
+        env: githubBrokerEnvironment({ PATH: fixture.remotePath }, { url: "", token: "" }) };
+      const [first, second] = await Promise.all([prepareGitHubOperationLaunchers(input), prepareGitHubOperationLaunchers(input)]);
+      expect(second, `repeat ${repeat}`).toEqual(first);
+      expect(await readFile(path.join(first.PAPERCLIP_GITHUB_LAUNCHER_DIR, "package.json"), "utf8")).toBe('{"type":"commonjs"}\n');
+      expect(await readdir(first.PAPERCLIP_GITHUB_LAUNCHER_DIR)).not.toContain("package.json.partial");
+    }
+  }, 60_000);
+
   it.each([undefined, false])("keeps providers without a concurrent capability serial (%s)", async (concurrent) => {
     const fixture = await sandbox("usr/bin", concurrent);
     const execute = fixture.runner.execute.getMockImplementation()!;
