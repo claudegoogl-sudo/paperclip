@@ -183,9 +183,13 @@ export function grokRoutineService(db: Db, deliver: Delivery = deliverGrokRoutin
       }
       // Accepted, acknowledged and uncertain work is never sent again after restart.
       if (row.expiresAt <= new Date()) throw fail("Unsent dispatch expired. Inspect before creating a new verification.");
-      const [claimed] = await tx.update(dispatches).set({ status: "sending", sentAt: new Date(), updatedAt: new Date() })
+      // The plaintext verify challenge is needed only to deliver this wake. Drop it from the stored
+      // payload when delivery starts (challenge_hash still verifies the acknowledgement); the
+      // plaintext travels to the delivery call in memory only.
+      const [claimed] = await tx.update(dispatches).set({ status: "sending", sentAt: new Date(), updatedAt: new Date(),
+        payload: sql`${dispatches.payload} - 'challenge'` })
         .where(and(eq(dispatches.id, row.id), eq(dispatches.status, "prepared"))).returning();
-      return claimed ? { row: claimed, routine } : null;
+      return claimed ? { row: { ...claimed, payload: row.payload }, routine } : null;
     });
     if (!intent) {
       const [row] = await db.select().from(dispatches).where(and(eq(dispatches.id, correlationId), eq(dispatches.companyId, companyId)));
