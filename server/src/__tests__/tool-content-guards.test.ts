@@ -435,8 +435,10 @@ describe("model-backed tool guards", () => {
   // delivered raw to the caller but was never seen by the model.
   it.each([
     ["root array of objects", [{ apiKey: hijack }]],
-    ["root array of strings", [`password=${"x".repeat(12)} ${hijack}`]],
-    ["root string", `password=hunter2hunter2 ${hijack}`],
+    // The redacted span is the only place the delivered text differs from what the
+    // model saw; nothing outside it matches, so the verdict must come from the new check.
+    ["root array of strings", ["password=hunter2hunter2 and some benign text"]],
+    ["root string", "password=hunter2hunter2 and some benign text"],
   ] as Array<[string, unknown]>)("blocks hidden-field text the model did not see, in block mode (%s)", async (_shape, value) => {
     const classifier = flagging();
     await expect(validateToolContent({ value, direction: "result", classifier })).rejects.toMatchObject({
