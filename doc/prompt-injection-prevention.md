@@ -30,12 +30,12 @@ details record the selected detector and bounded fallback reason. Successful
 model classification does not provide a guarantee that all attacks will be
 detected.
 
-If outbound redaction hides content that the existing tool return contract
-would still deliver, model classification is unavailable for that result.
-The guard records `input_redaction_mismatch` and scans the complete original
-result with regex without dispatching or charging a model request. This prevents
-instructions in secret-named fields of root strings or arrays from being
-hidden behind a safe verdict, while preserving existing return values.
+Outbound redaction never switches the model check off. The model classifies the
+redacted text (secret-shaped values replaced by a marker). The built-in regexes
+always run over the complete original result, so instructions inside a
+secret-named field are still blocked when a regex matches. Residual: a
+paraphrased instruction that sits only inside a redacted field is not seen by the
+model. Return values are unchanged.
 
 Each provider request has a 10-second deadline that cancels it. Client disconnects and existing active-run cancellation
 signals also cancel classification; a stopped caller does not receive a regex
