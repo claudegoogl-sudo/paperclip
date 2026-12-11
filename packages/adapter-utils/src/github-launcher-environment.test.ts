@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { watch } from "node:fs";
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -168,6 +168,18 @@ describe("managed GitHub launcher environment", () => {
     expect(command.stdout).toBe("git started\ngh started\n");
     expect(await readFile(path.join(first.PAPERCLIP_GITHUB_LAUNCHER_DIR, "package.json"), "utf8")).toBe('{"type":"commonjs"}\n');
   });
+
+  it("keeps 20 repeated concurrent stagings of fresh launcher directories coherent", async () => {
+    const fixture = await sandbox("usr/bin", true);
+    for (let repeat = 0; repeat < 20; repeat += 1) {
+      const input = { runId: `same-directory-repeat-${repeat}`, target: fixture.target, cwd: fixture.root,
+        env: githubBrokerEnvironment({ PATH: fixture.remotePath }, { url: "", token: "" }) };
+      const [first, second] = await Promise.all([prepareGitHubOperationLaunchers(input), prepareGitHubOperationLaunchers(input)]);
+      expect(second, `repeat ${repeat}`).toEqual(first);
+      expect(await readFile(path.join(first.PAPERCLIP_GITHUB_LAUNCHER_DIR, "package.json"), "utf8")).toBe('{"type":"commonjs"}\n');
+      expect(await readdir(first.PAPERCLIP_GITHUB_LAUNCHER_DIR)).not.toContain("package.json.partial");
+    }
+  }, 60_000);
 
   it.each([undefined, false])("keeps providers without a concurrent capability serial (%s)", async (concurrent) => {
     const fixture = await sandbox("usr/bin", concurrent);
@@ -492,7 +504,11 @@ describe("managed GitHub launcher environment", () => {
 
   it("checks command availability with the launch environment, not the provider default", async () => {
     const fixture = await sandbox("nvm/bin");
-    const env = { PATH: "/usr/bin:/bin" };
+    // A PATH that holds only `sh`: a host that has its own `claude` in /usr/bin must not change the result.
+    const minimalBin = path.join(fixture.root, "minimal-bin");
+    await mkdir(minimalBin);
+    await symlink(await realpath("/bin/sh"), path.join(minimalBin, "sh"));
+    const env = { PATH: minimalBin };
     // The binary exists on the provider PATH, but the requested launch excludes it.
     await expect(ensureAdapterExecutionTargetCommandResolvable(
       "claude", fixture.target, fixture.root, env,
