@@ -150,5 +150,5 @@ Manual: Open Connections with Fast Responses off, save a shared OpenRouter
 connection/default model, reload, run both fixed samples, and inspect charges.
 Verify benign code reaches a gateway caller, malicious instructions are blocked,
 provider failure records regex fallback, and disabling makes no model call.
-Root results with concealed instruction text use `input_redaction_mismatch`
-fallback without model dispatch.
+Redaction never skips the model check: the model sees the redacted text and the
+regexes scan the complete original result.

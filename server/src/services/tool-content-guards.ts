@@ -393,13 +393,16 @@ export async function validateToolContent(input: {
     // Wrapping allows the existing recursive redactor to handle root arrays and
     // strings, without changing the tool return value or its historical hash.
     const outbound = redactSensitiveText(stableSerialize(redactEventPayload({ value: input.value })?.value));
-    // A verdict cannot cover text hidden from the model but still delivered to
-    // the caller by the legacy return contract. Fall back before dispatch, so a
-    // secret-named field cannot conceal instructions behind a safe verdict.
+    // The model always sees the redacted text. Redaction can make `outbound`
+    // differ from what the caller receives (root strings/arrays are returned raw;
+    // integer-like object keys reorder under JSON.parse), and that difference is
+    // reachable by whoever controls part of the tool output, so it must never
+    // switch the model check off (PLA-14364). The regex scan below always runs
+    // over the complete original value, so instructions inside a redacted field
+    // are still caught when a regex matches. Residual: a paraphrase that sits
+    // only inside a redacted field is not seen by the model.
     let outcome: PromptInjectionModelOutcome | undefined = input.classifier
-      ? outbound !== stableSerialize(redactedValue)
-        ? { status: "unavailable", reason: "input_redaction_mismatch" }
-        : await input.classifier(outbound)
+      ? await input.classifier(outbound)
       : undefined;
     let modelFindings: string[] | undefined;
     if (outcome && outcome.status !== "classified" && outcome.reason === "input_too_large" && input.classifier) {
