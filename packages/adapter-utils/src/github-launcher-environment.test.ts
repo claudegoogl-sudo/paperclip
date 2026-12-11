@@ -169,6 +169,18 @@ describe("managed GitHub launcher environment", () => {
     expect(await readFile(path.join(first.PAPERCLIP_GITHUB_LAUNCHER_DIR, "package.json"), "utf8")).toBe('{"type":"commonjs"}\n');
   });
 
+  it("keeps 20 repeated concurrent stagings of fresh launcher directories coherent", async () => {
+    const fixture = await sandbox("usr/bin", true);
+    for (let repeat = 0; repeat < 20; repeat += 1) {
+      const input = { runId: `same-directory-repeat-${repeat}`, target: fixture.target, cwd: fixture.root,
+        env: githubBrokerEnvironment({ PATH: fixture.remotePath }, { url: "", token: "" }) };
+      const [first, second] = await Promise.all([prepareGitHubOperationLaunchers(input), prepareGitHubOperationLaunchers(input)]);
+      expect(second, `repeat ${repeat}`).toEqual(first);
+      expect(await readFile(path.join(first.PAPERCLIP_GITHUB_LAUNCHER_DIR, "package.json"), "utf8")).toBe('{"type":"commonjs"}\n');
+      expect(await readdir(first.PAPERCLIP_GITHUB_LAUNCHER_DIR)).not.toContain("package.json.partial");
+    }
+  }, 60_000);
+
   it.each([undefined, false])("keeps providers without a concurrent capability serial (%s)", async (concurrent) => {
     const fixture = await sandbox("usr/bin", concurrent);
     const execute = fixture.runner.execute.getMockImplementation()!;
@@ -515,12 +527,11 @@ describe("managed GitHub launcher environment", () => {
 
   it("checks command availability with the launch environment, not the provider default", async () => {
     const fixture = await sandbox("nvm/bin");
-    // Hermetic launch PATH: only `sh`, so a host-installed `claude` (for example
-    // /usr/bin/claude) cannot satisfy the lookup.
-    const shOnly = path.join(fixture.root, "sh-only");
-    await mkdir(shOnly, { recursive: true });
-    await symlink("/bin/sh", path.join(shOnly, "sh"));
-    const env = { PATH: shOnly };
+    // A PATH that holds only `sh`: a host that has its own `claude` in /usr/bin must not change the result.
+    const minimalBin = path.join(fixture.root, "minimal-bin");
+    await mkdir(minimalBin);
+    await symlink(await realpath("/bin/sh"), path.join(minimalBin, "sh"));
+    const env = { PATH: minimalBin };
     // The binary exists on the provider PATH, but the requested launch excludes it.
     await expect(ensureAdapterExecutionTargetCommandResolvable(
       "claude", fixture.target, fixture.root, env,
