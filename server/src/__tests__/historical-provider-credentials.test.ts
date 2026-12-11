@@ -62,6 +62,11 @@ if (!support.supported) console.warn(`Skipping provider credential database test
     expect(await inspect(companyId, key, mode === "unknown_manifest" ? {} as typeof schema : schema)).toBeUndefined();
     expect(resolve).not.toHaveBeenCalled();
   });
+  it.each([false, true])("verifies the MAC for an upper-case ref (binding %s)", async binding => {
+    const f = await seed(); const upper = f.secret.id.toUpperCase(); expect(upper).not.toBe(f.secret.id);
+    expect(await inspect(f.companyId, binding ? { type: "secret_ref", secretId: upper, version: "latest" } : upper)).toMatchObject({ apiKey: value });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(f.companyId, f.secret.id, 1, { ...context, configPath: "apiKey" });
+  });
   it("rejects externally mutable secret material whose current bytes changed accounts", async () => {
     const f = await seed(); resolve.mockResolvedValue("fixture-replacement-account-key");
     expect(await inspect(f.companyId, f.secret.id)).toBeUndefined();
