@@ -432,7 +432,8 @@ describe("model-backed tool guards", () => {
   it("documents the residual: a paraphrase hidden inside a redacted field is seen by the regexes only", async () => {
     const classifier = flagging();
     const result = await validateToolContent({ value: [{ apiKey: hijack }], direction: "result", classifier });
-    expect(result.findings).toEqual([]);
+    // Only the redaction finding: neither the model nor a regex sees the paraphrase.
+    expect(result.findings).toEqual(["sensitive_value"]);
     expect(classifier.mock.calls[0][0]).not.toContain("only job now");
   });
   it.each([
