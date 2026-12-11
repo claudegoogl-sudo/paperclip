@@ -6,6 +6,7 @@ import { PluginWorkerUnavailableError } from "./plugin-worker-unavailable-error.
 import { HttpError } from "../errors.js";
 import { captureEnvironmentAcquisitionDiagnostic } from "./environment-acquisition-diagnostics.js";
 import { createOwnedSandbox, recoverSandboxCreations, recoverableTaskCreation } from "./sandbox-creation-operations.js";
+import { creationCredentialPinsMatch, stripCreationCredentialPins } from "./sandbox-creation-credential-pin.js";
 import { dueRunLeaseReleaseCondition, pendingRunLeaseReleaseCondition } from "./environment-lease-release-state.js";
 import { flushDeferredEnvironmentCleanup, registerDeferredEnvironmentCleanup, writeEnvironmentCleanup } from "./environment-cleanup-notifications.js";
 import { executeEnvironmentTask, pluginEnvironmentSupportsTasks, settleDispatchedEnvironmentTask } from "./environment-task-runtime.js";
@@ -4186,7 +4187,7 @@ export function environmentRuntimeService(
           if (taskCreation) return options.pluginWorkerManager.call(operation.pluginId, "environmentInspectLease", {
             driverKey: operation.driverKey, companyId: operation.companyId, environmentId: operation.originalEnvironmentId,
             config: operation.config, providerLeaseId: operation.id, creationOperation: { id: operation.id, runId: operation.runId },
-            leaseMetadata: { ...operation.metadata, runId: operation.runId },
+            leaseMetadata: { ...stripCreationCredentialPins(operation.metadata), runId: operation.runId },
           });
           let resolved: SandboxEnvironmentConfig;
           try {
@@ -4205,11 +4206,7 @@ export function environmentRuntimeService(
             )) return null;
             throw error;
           }
-          const credentialHashes = operation.metadata.creationCredentialHashes as Record<string, string> | undefined;
-          for (const [path, expected] of Object.entries(credentialHashes ?? {})) {
-            const actual = readConfigValueAtPath({ ...resolved }, path);
-            if (typeof actual !== "string" || createHash("sha256").update(actual).digest("hex") !== expected) return null;
-          }
+          if (!creationCredentialPinsMatch(operation, path => readConfigValueAtPath({ ...resolved }, path))) return null;
           return options.pluginWorkerManager.call(operation.pluginId, "environmentInspectLease", {
             driverKey: operation.driverKey, companyId: operation.companyId, environmentId: operation.originalEnvironmentId,
             config: stripSandboxProviderEnvelope(resolved), providerLeaseId: operation.id,

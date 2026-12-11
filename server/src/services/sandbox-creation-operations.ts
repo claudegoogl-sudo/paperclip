@@ -1,5 +1,6 @@
 import { collectSecretRefPaths, isUuidSecretRef, parseSecretRefBindingObject, readConfigValueAtPath } from "./json-schema-secret-refs.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { CREATION_CREDENTIAL_PINS_KEY, creationCredentialMac } from "./sandbox-creation-credential-pin.js";
 import { and, eq, lte, or, sql } from "drizzle-orm";
 import { currentControllerProcess } from "./controller-process-identity.js";
 import { companies, environments, sandboxCreationOperations, type Db } from "@paperclipai/db";
@@ -49,7 +50,8 @@ export async function createOwnedSandbox(
   db: Db, owner: CreationOwner,
   create: (identity: { id: string; runId: string }) => Promise<PluginEnvironmentLease>,
 ): Promise<PluginEnvironmentLease> {
-  const credentialHashes: Record<string, string> = {};
+  const id = randomUUID();
+  const credentialPins: Record<string, string> = {};
   for (const path of collectSecretRefPaths(owner.configSchema)) {
     const value = readConfigValueAtPath(owner.config, path);
     if (value != null && value !== "" && !(typeof value === "string" && isUuidSecretRef(value)) && !parseSecretRefBindingObject(value)) {
@@ -58,10 +60,9 @@ export async function createOwnedSandbox(
     if (value != null && value !== "") {
       const resolved = readConfigValueAtPath(owner.resolvedConfig ?? {}, path);
       if (typeof resolved !== "string") throw new Error("Sandbox creation credential identity is unavailable");
-      credentialHashes[path] = createHash("sha256").update(resolved).digest("hex");
+      credentialPins[path] = creationCredentialMac(id, path, resolved);
     }
   }
-  const id = randomUUID();
   const runId = owner.heartbeatRunId ?? randomUUID();
   const settleAt = new Date(Date.now() + Math.max(CREATION_SETTLE_FLOOR_MS, (owner.timeoutMs ?? 0) + 60_000));
   const creationController = await currentControllerProcess();
@@ -72,7 +73,7 @@ export async function createOwnedSandbox(
       id, companyId: owner.companyId, environmentId: owner.environmentId, originalEnvironmentId: owner.environmentId,
       runId, requestKey: owner.requestKey ?? "run", issueId: owner.issueId, executionWorkspaceId: owner.executionWorkspaceId,
       provider: owner.provider, pluginId: owner.pluginId, driverKey: owner.driverKey,
-      config: owner.config, metadata: { ...owner.metadata, creationCredentialHashes: credentialHashes,
+      config: owner.config, metadata: { ...owner.metadata, [CREATION_CREDENTIAL_PINS_KEY]: credentialPins,
         creationController, creationSettleAt: settleAt.toISOString() },
       nextAttemptAt: settleAt,
     }).onConflictDoNothing().returning();

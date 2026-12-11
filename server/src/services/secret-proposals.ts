@@ -168,7 +168,6 @@ export function createSecretProposalsService(db: Db) {
         issueId: proposal.originIssueId,
         targetAgentId: proposal.targetId,
         configPath: proposal.configPath,
-        valueFingerprintSha256: proposal.valueFingerprintSha256,
       },
     });
   }
@@ -348,7 +347,8 @@ export function createSecretProposalsService(db: Db) {
           proposedDescription: input.description?.trim() || null,
           justification,
           valueCiphertext: prepared.material,
-          valueFingerprintSha256: prepared.fingerprintSha256 ?? prepared.valueSha256,
+          // No digest of the value: the proposal stores only the encrypted material.
+          valueFingerprintSha256: null,
           valueLength: Buffer.byteLength(input.value, "utf8"),
           proposedByAgentId: run.agentId,
           originIssueId,

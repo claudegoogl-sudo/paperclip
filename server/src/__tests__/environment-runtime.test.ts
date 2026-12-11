@@ -3419,8 +3419,10 @@ describeEmbeddedPostgres("environmentRuntimeService", () => {
     });
     const operations = await db.select().from(sandboxCreationOperations).where(eq(sandboxCreationOperations.companyId, companyId));
     expect(JSON.stringify(operations)).not.toContain("resolved-provider-key");
-    expect(operations[0]?.metadata.creationCredentialHashes).toEqual({
-      apiKey: createHash("sha256").update("resolved-provider-key").digest("hex"),
+    expect(operations[0]?.metadata.creationCredentialHashes).toBeUndefined();
+    expect(JSON.stringify(operations)).not.toContain(createHash("sha256").update("resolved-provider-key").digest("hex"));
+    expect(operations[0]?.metadata.creationCredentialMacs).toEqual({
+      apiKey: expect.stringMatching(/^hmac-sha256-v1:[0-9a-f]{64}$/),
     });
     expect(acquired.lease.metadata).toMatchObject({
       provider: "secure-plugin",

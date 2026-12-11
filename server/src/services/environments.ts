@@ -7,6 +7,7 @@ import { notifyChatInboundWakeNotices } from "./chat-inbound-wake-notice-notific
 import { notifyEnvironmentCleanup } from "./environment-cleanup-notifications.js";
 import { notifyDeferredExecutionWork } from "./deferred-execution-notifications.js";
 import { withoutCleanupVerification } from "./cleanup-verification-proof.js";
+import { stripCreationCredentialPins } from "./sandbox-creation-credential-pin.js";
 import { withEnvironmentLeaseController } from "./environment-lease-controller.js";
 import { randomUUID } from "node:crypto";
 
@@ -1877,7 +1878,12 @@ export function environmentService(db: Db) {
             releasedAt: now,
             failureReason: input.failureReason,
             cleanupStatus: "failed",
-            metadata: withoutReusableLeaseHandoff(withoutCleanupVerification(input.metadata)),
+            // Lease metadata is returned by the environment lease routes: never carry
+            // the creation credential pins from the operation row into it.
+            metadata: (() => {
+              const base = withoutReusableLeaseHandoff(withoutCleanupVerification(input.metadata));
+              return base ? stripCreationCredentialPins(base) : base;
+            })(),
             createdAt: now,
             updatedAt: now,
           })

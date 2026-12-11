@@ -10,6 +10,7 @@ import {
 import type { McpConnectionCredentialRef, SecretProvider, ToolCredentialSecretRef } from "@paperclipai/shared";
 import { getSecretProvider } from "../secrets/provider-registry.js";
 import type { SecretProviderVaultRuntimeConfig } from "../secrets/types.js";
+import { secretVersionHashes } from "./secret-value-mac.js";
 
 type DbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -218,8 +219,7 @@ async function upsertTokenSecret(
     secretId: secret.id,
     version: nextVersion,
     material: prepared.material,
-    valueSha256: prepared.valueSha256,
-    fingerprintSha256: prepared.fingerprintSha256 ?? prepared.valueSha256,
+    ...secretVersionHashes(prepared, secret.id, token.value),
     providerVersionRef: prepared.providerVersionRef ?? null,
     status: existing ? "disabled" : "current",
     createdByUserId: "migration",

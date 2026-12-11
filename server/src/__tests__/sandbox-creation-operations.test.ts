@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -326,6 +326,86 @@ describe("durable sandbox creation through the runtime entry point", () => {
     expect(await db.select().from(sandboxCreationOperations)).toEqual([expect.objectContaining({ state: "cleanup_pending" })]);
     expect(await db.select().from(environmentLeases)).toHaveLength(1);
     expect(creates).toBe(1); expect(destroys).toBe(0); expect(await readdir(spool)).toEqual([]);
+  });
+  describe("credential pin at rest", () => {
+    const resolvedValue = "fixture-private-key";
+    const unsaltedHex = createHash("sha256").update(resolvedValue).digest("hex");
+    const needsReconciliation = async () => expect(await db.select().from(sandboxCreationOperations)).toEqual([
+      expect.objectContaining({ state: "needs_reconciliation",
+        metadata: expect.objectContaining({ creationReconciliationReason: "creation_identity_unavailable" }) }),
+    ]);
+    const inspectCalls = () => vi.mocked(workers.call).mock.calls.filter(value => value[1] === "environmentInspectLease").length;
+    it("stores no unsalted sha256 of the credential in the operation or the cleanup lease", async () => {
+      await savedCreationCredential();
+      const [operation] = await db.select().from(sandboxCreationOperations);
+      expect(JSON.stringify(operation)).not.toContain(unsaltedHex);
+      expect(operation!.metadata.creationCredentialHashes).toBeUndefined();
+      expect(operation!.metadata.creationCredentialMacs).toEqual({ apiKey: expect.stringMatching(/^hmac-sha256-v1:[0-9a-f]{64}$/) });
+      await due(); await runtime().flushDeferredOrphanCleanups();
+      expect(await db.select().from(sandboxCreationOperations)).toEqual([expect.objectContaining({ state: "cleanup_pending" })]);
+      const leases = await db.select().from(environmentLeases);
+      expect(leases).toHaveLength(1);
+      expect(JSON.stringify(leases)).not.toContain(unsaltedHex);
+      expect(leases[0]!.metadata).not.toHaveProperty("creationCredentialHashes");
+      expect(leases[0]!.metadata).not.toHaveProperty("creationCredentialMacs");
+      expect(JSON.stringify(leases)).not.toContain("hmac-sha256-v1");
+    });
+    it("binds each pin to its operation so equal credentials do not produce equal pins", async () => {
+      await savedCreationCredential();
+      const [first] = await db.select().from(sandboxCreationOperations);
+      await db.update(sandboxCreationOperations).set({ requestKey: "first" }).where(eq(sandboxCreationOperations.id, first!.id));
+      await acquire().catch(() => undefined);
+      const rows = await db.select().from(sandboxCreationOperations);
+      expect(rows.length).toBe(2);
+      const pins = rows.map(row => (row.metadata.creationCredentialMacs as Record<string, string>).apiKey);
+      expect(new Set(pins).size).toBe(2);
+    });
+    it("still recovers when the credential is unchanged", async () => {
+      await savedCreationCredential();
+      await due(); await runtime().flushDeferredOrphanCleanups();
+      expect(inspectCalls()).toBe(1);
+    });
+    it("fails closed when the credential was rotated after creation", async () => {
+      const secret = await savedCreationCredential();
+      await secretOwner.secretService(db).rotate(secret.id, { value: "rotated-private-key" });
+      await due(); await runtime().flushDeferredOrphanCleanups();
+      expect(inspectCalls()).toBe(0);
+      await needsReconciliation();
+      expect(await db.select().from(environmentLeases)).toEqual([]);
+    });
+    it("fails closed on a row that still holds a pre-MAC sha256 pin", async () => {
+      await savedCreationCredential();
+      const [operation] = await db.select().from(sandboxCreationOperations);
+      const { creationCredentialMacs: _drop, ...rest } = operation!.metadata;
+      await db.update(sandboxCreationOperations).set({ metadata: { ...rest, creationCredentialHashes: { apiKey: unsaltedHex } } });
+      await due(); await runtime().flushDeferredOrphanCleanups();
+      expect(inspectCalls()).toBe(0);
+      await needsReconciliation();
+    });
+    it("migration 0475 strips old pins from both tables and marks a pinned operation so recovery fails closed", async () => {
+      await savedCreationCredential();
+      const [operation] = await db.select().from(sandboxCreationOperations);
+      const { creationCredentialMacs: _drop, ...rest } = operation!.metadata;
+      await db.update(sandboxCreationOperations).set({ metadata: { ...rest, creationCredentialHashes: { apiKey: unsaltedHex } } });
+      const leaseId = randomUUID();
+      await db.insert(environmentLeases).values({ id: leaseId, companyId, environmentId, status: "pending_cleanup", leasePolicy: "ephemeral",
+        metadata: { creationCredentialHashes: { apiKey: unsaltedHex }, keep: "yes" } });
+      const migration = await readFile(new URL("../../../packages/db/src/migrations/0475_strip_creation_credential_hashes.sql", import.meta.url), "utf8");
+      for (let attempt = 0; attempt < 2; attempt++) {
+        for (const statement of migration.split("--> statement-breakpoint").map(value => value.trim()).filter(Boolean)) {
+          await db.execute(sql.raw(statement));
+        }
+      }
+      const [migrated] = await db.select().from(sandboxCreationOperations);
+      expect(JSON.stringify(migrated)).not.toContain(unsaltedHex);
+      expect(migrated!.metadata).toMatchObject({ creationCredentialPinLegacy: true });
+      expect(migrated!.metadata).not.toHaveProperty("creationCredentialHashes");
+      const [lease] = await db.select().from(environmentLeases).where(eq(environmentLeases.id, leaseId));
+      expect(lease!.metadata).toEqual({ keep: "yes" });
+      await due(); await runtime().flushDeferredOrphanCleanups();
+      expect(inspectCalls()).toBe(0);
+      await needsReconciliation();
+    });
   });
   it("makes unsupported uncertain outcomes explicit without another creation", async () => {
     loseReply = true; await expect(acquire()).rejects.toThrow();
