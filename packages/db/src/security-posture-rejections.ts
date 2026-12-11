@@ -128,14 +128,14 @@ export const SECURITY_POSTURE_REJECTIONS = [
     reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
   },
   {
-    table: "dot_agent_bindings",
-    columns: ["provider_kind"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    table: "dot_runner_operations",
+    columns: ["observed_at"],
+    reason: "Reviewed (PLA-14197): Telemetry: set when a terminal receipt is first observed for grok_bot (native-broker.ts:181,356); never read as a gate.",
   },
   {
     table: "dot_runner_operations",
-    columns: ["observed_at", "pending_returned_at"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["pending_returned_at"],
+    reason: "Reviewed (PLA-14197): Telemetry: set when a 'pending' answer is returned (native-broker.ts:185); never read as a gate.",
   },
   {
     table: "execution_workspace_repositories",
@@ -159,18 +159,98 @@ export const SECURITY_POSTURE_REJECTIONS = [
   },
   {
     table: "external_agent_holds",
-    columns: ["agent_id", "assignment_id", "binding_generation", "binding_id", "company_id", "created_at", "id", "native_effects_unknown", "operator_attested_at", "provider", "released_at", "run_id", "stop_boundary", "updated_at", "worker_reported_at", "worker_unknown"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["company_id"],
+    reason: "Reviewed (PLA-14197): Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter.",
+  },
+  {
+    table: "external_agent_holds",
+    columns: ["created_at"],
+    reason: "Reviewed (PLA-14197): Creation timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "external_agent_holds",
+    columns: ["id"],
+    reason: "Reviewed (PLA-14197): Row identifier; used as lookup key, not as a decision input.",
+  },
+  {
+    table: "external_agent_holds",
+    columns: ["updated_at"],
+    reason: "Reviewed (PLA-14197): Update timestamp (audit/ordering); not compared in an access gate.",
   },
   {
     table: "grok_bot_dispatches",
-    columns: ["acknowledged_at", "assignment_id", "binding_generation", "binding_id", "challenge_hash", "company_id", "created_at", "expires_at", "grant_id", "http_status", "id", "kind", "payload", "routine_id", "routine_revision", "sent_at", "source_event_id", "status", "updated_at"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["acknowledged_at"],
+    reason: "Reviewed (PLA-14197): Set when an ack is recorded (routine.ts:310) alongside status; read only for display (routine.ts:83).",
+  },
+  {
+    table: "grok_bot_dispatches",
+    columns: ["company_id"],
+    reason: "Reviewed (PLA-14197): Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    columns: ["created_at"],
+    reason: "Reviewed (PLA-14197): Creation timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    columns: ["http_status"],
+    reason: "Reviewed (PLA-14197): Delivery diagnostic from the remote call (routine.ts:205,221); no gate.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    columns: ["id"],
+    reason: "Reviewed (PLA-14197): Row identifier; used as lookup key, not as a decision input.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    columns: ["payload"],
+    reason: "Reviewed (PLA-14197): Closed references only (schema comment); issue id check on reuse (dot.ts:384); not an authority input.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    columns: ["sent_at"],
+    reason: "Reviewed (PLA-14197): Delivery marker set when sending starts (routine.ts:186); read for settle logic only together with status (routine.ts:300).",
+  },
+  {
+    table: "grok_bot_dispatches",
+    columns: ["source_event_id"],
+    reason: "Reviewed (PLA-14197): Dedupe key (unique index with binding, generation, revision; routine.ts:143); duplicates fail closed.",
+  },
+  {
+    table: "grok_bot_dispatches",
+    columns: ["updated_at"],
+    reason: "Reviewed (PLA-14197): Update timestamp (audit/ordering); not compared in an access gate.",
   },
   {
     table: "grok_bot_routines",
-    columns: ["agent_id", "binding_generation", "binding_id", "bot_name", "company_id", "created_at", "id", "last_contact_at", "recovery_reason", "recovery_required_at", "revision", "secret_id", "secret_version", "updated_at", "verified_at", "verified_grant_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["bot_name"],
+    reason: "Reviewed (PLA-14197): Display name returned to the UI (routine.ts:89); not an authority input.",
+  },
+  {
+    table: "grok_bot_routines",
+    columns: ["company_id"],
+    reason: "Reviewed (PLA-14197): Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter.",
+  },
+  {
+    table: "grok_bot_routines",
+    columns: ["created_at"],
+    reason: "Reviewed (PLA-14197): Creation timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "grok_bot_routines",
+    columns: ["id"],
+    reason: "Reviewed (PLA-14197): Row identifier; used as lookup key, not as a decision input.",
+  },
+  {
+    table: "grok_bot_routines",
+    columns: ["last_contact_at"],
+    reason: "Reviewed (PLA-14197): Contact telemetry (dot.ts:612; routine.ts:311); display only.",
+  },
+  {
+    table: "grok_bot_routines",
+    columns: ["updated_at"],
+    reason: "Reviewed (PLA-14197): Update timestamp (audit/ordering); not compared in an access gate.",
   },
   {
     table: "issue_thread_interactions",
@@ -194,43 +274,248 @@ export const SECURITY_POSTURE_REJECTIONS = [
   },
   {
     table: "muse_agent_bindings",
-    columns: ["agent_id", "cadence_evidence_incomplete_at", "challenge_expires_at", "challenge_hash", "cleanup_expires_at", "client_version", "company_id", "created_at", "deadline_enforced_at", "detector_removal_requested_at", "detector_removed_at", "generation", "grant_id", "id", "operator_id", "paired_at", "qualification_expires_at", "qualification_id", "qualification_started_at", "receiver_contact_at", "revision", "revoked_at", "status", "ticket_expires_at", "ticket_hash", "updated_at", "verified_reply_at", "worker_activity_at", "worker_cursor"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["cadence_evidence_incomplete_at"],
+    reason: "Reviewed (PLA-14197): Evidence-report flag only (muse.ts:366,381): decides whether a qualification evidence summary is marked complete, no access decision.",
+  },
+  {
+    table: "muse_agent_bindings",
+    columns: ["client_version"],
+    reason: "Reviewed (PLA-14197): Telemetry set from client report (muse.ts:410-414); not read as a gate.",
+  },
+  {
+    table: "muse_agent_bindings",
+    columns: ["company_id"],
+    reason: "Reviewed (PLA-14197): Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter.",
+  },
+  {
+    table: "muse_agent_bindings",
+    columns: ["created_at"],
+    reason: "Reviewed (PLA-14197): Creation timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "muse_agent_bindings",
+    columns: ["id"],
+    reason: "Reviewed (PLA-14197): Row identifier; used as lookup key, not as a decision input.",
+  },
+  {
+    table: "muse_agent_bindings",
+    columns: ["qualification_started_at"],
+    reason: "Reviewed (PLA-14197): Window start for evidence and idempotent re-start (muse.ts:319,322,343); expiry (the gate) is a separate column.",
+  },
+  {
+    table: "muse_agent_bindings",
+    columns: ["updated_at"],
+    reason: "Reviewed (PLA-14197): Update timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "muse_agent_bindings",
+    columns: ["worker_cursor"],
+    reason: "Reviewed (PLA-14197): Mailbox delivery cursor (muse.ts:428; muse-receiver.ts:98); a flatten to 0 replays old mailbox notices, which are still filtered by challenge/status checks.",
   },
   {
     table: "muse_credentials",
-    columns: ["binding_generation", "binding_id", "company_id", "consumed_at", "created_at", "expires_at", "family_id", "id", "kind", "revoked_at", "token_hash"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["company_id", "created_at", "id"],
+    reason: "Reviewed (PLA-14190, PLA-14197): the credential predicates (token_hash, kind, revoked_at, consumed_at, expires_at, binding_generation, binding_id, family_id) are registered posture columns. id is the row key and a constant flatten aborts on the primary key. created_at is an audit timestamp that no authentication path compares. company_id is a tenancy key that authenticate() uses only as a scoping filter on the binding lookup (eq(bindings.companyId, c.companyId)); a flatten makes that lookup miss, so it fails closed.",
   },
   {
     table: "muse_idle_receipts",
-    columns: ["binding_generation", "binding_id", "company_id", "created_at", "digest", "id", "outcome", "request_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["company_id"],
+    reason: "Reviewed (PLA-14197): Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter.",
+  },
+  {
+    table: "muse_idle_receipts",
+    columns: ["created_at"],
+    reason: "Reviewed (PLA-14197): Creation timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "muse_idle_receipts",
+    columns: ["id"],
+    reason: "Reviewed (PLA-14197): Row identifier; used as lookup key, not as a decision input.",
+  },
+  {
+    table: "muse_idle_receipts",
+    columns: ["outcome"],
+    reason: "Reviewed (PLA-14197): Cached result returned on replay (muse.ts:524); issue access is re-asserted via assertIssue before it is returned.",
+  },
+  {
+    table: "muse_idle_receipts",
+    columns: ["request_id"],
+    reason: "Reviewed (PLA-14197): Idempotency key looked up with binding scope (muse.ts:523); a flatten collides and fails closed.",
   },
   {
     table: "muse_input_deliveries",
-    columns: ["assignment_id", "company_id", "consumed_at", "continuation_receipt_id", "created_at", "id", "input_digest", "request_id", "response", "source_event_id", "turn_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["company_id"],
+    reason: "Reviewed (PLA-14197): Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter.",
+  },
+  {
+    table: "muse_input_deliveries",
+    columns: ["continuation_receipt_id"],
+    reason: "Reviewed (PLA-14197): Provenance of the persisted continuation (muse.ts:405); proof is supplied by the caller and checked in native-broker.ts:160, not read from this column.",
+  },
+  {
+    table: "muse_input_deliveries",
+    columns: ["created_at"],
+    reason: "Reviewed (PLA-14197): Creation timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "muse_input_deliveries",
+    columns: ["id"],
+    reason: "Reviewed (PLA-14197): Row identifier; used as lookup key, not as a decision input.",
+  },
+  {
+    table: "muse_input_deliveries",
+    columns: ["request_id"],
+    reason: "Reviewed (PLA-14197): Lookup key for the delivery (muse.ts:433; native-broker.ts:159).",
+  },
+  {
+    table: "muse_input_deliveries",
+    columns: ["response"],
+    reason: "Reviewed (PLA-14197): User-input answer payload returned to the worker (muse.ts:433); user content, not a decision input.",
+  },
+  {
+    table: "muse_input_deliveries",
+    columns: ["source_event_id"],
+    reason: "Reviewed (PLA-14197): Dedupe key for the ingest event; not read as a gate.",
   },
   {
     table: "muse_mailbox_items",
-    columns: ["assignment_id", "binding_generation", "binding_id", "company_id", "created_at", "id", "kind", "references", "signal_attempt", "signal_notified_at", "source_event_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["company_id"],
+    reason: "Reviewed (PLA-14197): Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter.",
+  },
+  {
+    table: "muse_mailbox_items",
+    columns: ["created_at"],
+    reason: "Reviewed (PLA-14197): Creation timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "muse_mailbox_items",
+    columns: ["id"],
+    reason: "Reviewed (PLA-14197): Row identifier; used as lookup key, not as a decision input.",
+  },
+  {
+    table: "muse_mailbox_items",
+    columns: ["signal_attempt"],
+    reason: "Reviewed (PLA-14197): Receiver signal retry counter (muse-receiver.ts:104); pacing only.",
+  },
+  {
+    table: "muse_mailbox_items",
+    columns: ["signal_notified_at"],
+    reason: "Reviewed (PLA-14197): Re-arm pacing for receiver signals (30 s, muse-receiver.ts:102-104); not an access gate.",
+  },
+  {
+    table: "muse_mailbox_items",
+    columns: ["source_event_id"],
+    reason: "Reviewed (PLA-14197): Dedupe key (muse-assignment-follow-up.ts:41; native-broker.ts:200-202); duplicates fail closed.",
   },
   {
     table: "muse_receiver_contact_buckets",
-    columns: ["binding_generation", "binding_id", "bucket_at", "company_id", "contacts", "created_at", "first_at", "gaps_at_most_seven_seconds", "id", "incomplete", "last_at", "max_gap_ms", "replica_id", "timestamps"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["binding_generation"],
+    reason: "Reviewed (PLA-14197): Evidence-row scope key (muse.ts:346; muse-receiver.ts:25); evidence only.",
+  },
+  {
+    table: "muse_receiver_contact_buckets",
+    columns: ["binding_id"],
+    reason: "Reviewed (PLA-14197): Evidence-row scope key (muse.ts:346; muse-receiver.ts:25); evidence only, the readiness gate reads bindings.receiver_contact_at.",
+  },
+  {
+    table: "muse_receiver_contact_buckets",
+    columns: ["bucket_at", "contacts", "first_at", "gaps_at_most_seven_seconds", "incomplete", "last_at", "max_gap_ms", "replica_id", "timestamps"],
+    reason: "Reviewed (PLA-14197): Cadence evidence from the public untrusted receiver (muse-receiver.ts:25-54; muse.ts:346-366). It feeds a qualification report only; the readiness gate reads bindings.receiver_contact_at, not this table.",
+  },
+  {
+    table: "muse_receiver_contact_buckets",
+    columns: ["company_id"],
+    reason: "Reviewed (PLA-14197): Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter.",
+  },
+  {
+    table: "muse_receiver_contact_buckets",
+    columns: ["created_at"],
+    reason: "Reviewed (PLA-14197): Creation timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "muse_receiver_contact_buckets",
+    columns: ["id"],
+    reason: "Reviewed (PLA-14197): Row identifier; used as lookup key, not as a decision input.",
   },
   {
     table: "muse_runner_assignments",
-    columns: ["accept_by", "accepted_result_at", "agent_id", "binding_generation", "binding_id", "catalog_digest", "claimed_at", "company_id", "controller_generation", "created_at", "expires_at", "finalized_at", "id", "last_activity_at", "native_accepted_at", "normalized_session_id", "offered_at", "projection", "revision", "run_id", "status", "turn_id"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["catalog_digest"],
+    reason: "Reviewed (PLA-14197): Written at insert (native-broker.ts:283) and never compared in code at this head; tool-catalog fingerprint for audit.",
+  },
+  {
+    table: "muse_runner_assignments",
+    columns: ["company_id"],
+    reason: "Reviewed (PLA-14197): Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter.",
+  },
+  {
+    table: "muse_runner_assignments",
+    columns: ["created_at"],
+    reason: "Reviewed (PLA-14197): Creation timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "muse_runner_assignments",
+    columns: ["finalized_at"],
+    reason: "Reviewed (PLA-14197): Mirror of run.finishedAt used as evidence period end (muse.ts:303-304,348); not an access gate.",
+  },
+  {
+    table: "muse_runner_assignments",
+    columns: ["id"],
+    reason: "Reviewed (PLA-14197): Row identifier; used as lookup key, not as a decision input.",
+  },
+  {
+    table: "muse_runner_assignments",
+    columns: ["last_activity_at"],
+    reason: "Reviewed (PLA-14197): Touched on each operation (native-broker.ts:319); only read for a 15-minute attention flag (dot.ts:153-160).",
+  },
+  {
+    table: "muse_runner_assignments",
+    columns: ["native_accepted_at"],
+    reason: "Reviewed (PLA-14197): Progress marker for the waiting-state projection (execution-projection.ts:160) and evidence (muse.ts:348); no access decision.",
+  },
+  {
+    table: "muse_runner_assignments",
+    columns: ["offered_at"],
+    reason: "Reviewed (PLA-14197): Offer timestamp used for evidence windows (muse.ts:348,368); not a gate (accept_by is).",
+  },
+  {
+    table: "muse_runner_assignments",
+    columns: ["projection"],
+    reason: "Reviewed (PLA-14197): Display/progress JSON returned by assignment.read (muse.ts:431) and retry hints (execution-projection.ts:385); not an authority input.",
   },
   {
     table: "muse_runner_operations",
-    columns: ["assignment_id", "command", "company_id", "continuation_receipt_id", "created_at", "digest", "id", "outcome", "request_id", "source_event_id", "status", "updated_at"],
-    reason: "UNREVIEWED upstream v2026.1106.0 sync addition: classified provisionally as not a security predicate so the totality check passes; the fork security review of these upstream columns is a tracked follow-up.",
+    columns: ["company_id"],
+    reason: "Reviewed (PLA-14197): Tenancy key; the tenancy-key rule shape is deferred in doc/SECURITY-POSTURE-COLUMN-SWEEP.md. Used as scoping filter.",
+  },
+  {
+    table: "muse_runner_operations",
+    columns: ["created_at"],
+    reason: "Reviewed (PLA-14197): Creation timestamp (audit/ordering); not compared in an access gate.",
+  },
+  {
+    table: "muse_runner_operations",
+    columns: ["id"],
+    reason: "Reviewed (PLA-14197): Row identifier; used as lookup key, not as a decision input.",
+  },
+  {
+    table: "muse_runner_operations",
+    columns: ["outcome"],
+    reason: "Reviewed (PLA-14197): Result payload returned to the caller (native-broker.ts:53 receipt columns); the gate is status.",
+  },
+  {
+    table: "muse_runner_operations",
+    columns: ["request_id"],
+    reason: "Reviewed (PLA-14197): Idempotency key looked up with assignment_id (native-broker.ts:147); a flatten collides and fails closed on the unique lookup.",
+  },
+  {
+    table: "muse_runner_operations",
+    columns: ["source_event_id"],
+    reason: "Reviewed (PLA-14197): Dedupe key for mailbox/event ingestion (native-broker.ts:200-202); duplicates fail closed.",
+  },
+  {
+    table: "muse_runner_operations",
+    columns: ["updated_at"],
+    reason: "Reviewed (PLA-14197): Update timestamp (audit/ordering); not compared in an access gate.",
   },
   {
     table: "project_skill_sources",
@@ -6089,12 +6374,7 @@ export const SECURITY_POSTURE_REJECTIONS = [
   {
     table: "issues",
     columns: ["origin_issue_id"],
-    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: origin_issue_id is audit provenance (documented as never read for hierarchy or authorization in issues.ts). The creation-source resolver re-checks issue:read on the origin issue before showing it (routes/issues.ts resolveVisibleIssueCreationSource), and creation records only a public origin.",
-  },
-  {
-    table: "mcp_attachment_uploads",
-    columns: ["cleanup_verified_at"],
-    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: cleanup_verified_at selects uploads still awaiting storage cleanup (public-mcp/file-transfers.ts); it gates a janitor, not access to the file.",
+    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: origin_issue_id is audit provenance (documented as never read for hierarchy or authorization in issues.ts). It is read in routes/issues.ts:4076 (resolveVisibleIssueCreationSource), and only after decideIssueAccess(issue:read) on the source issue passes, so a rewrite cannot widen disclosure; creation records only a public origin.",
   },
   {
     table: "mcp_oauth_client_changes",
@@ -6134,7 +6414,7 @@ export const SECURITY_POSTURE_REJECTIONS = [
   {
     table: "native_runner_checkpoints",
     columns: ["company_id", "issue_id", "material", "part", "run_id", "updated_at"],
-    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: Native runner checkpoint store keyed (company_id, issue_id, run_id, part) (native-runner-checkpoint.ts, native-harness-backup-expiration.ts). Resume and retention state; no access decision reads it.",
+    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: Native runner checkpoint store keyed (company_id, issue_id, run_id, part) (native-runner-checkpoint.ts, native-harness-backup-expiration.ts). Resume and retention state. The material column holds AEAD ciphertext of the runner state; its header part can also hold a plaintext retirement marker that is a deny gate (native-runner-checkpoint-retirement.ts:12, native-runner-checkpoint.ts:136 and :228). A flatten removes the marker, but decrypt then fails, so the checkpoint cannot be resumed: it fails closed.",
   },
   {
     table: "project_task_execution_policies",
@@ -6148,8 +6428,8 @@ export const SECURITY_POSTURE_REJECTIONS = [
   },
   {
     table: "sandbox_creation_operations",
-    columns: ["company_id", "config", "created_at", "driver_key", "environment_id", "execution_workspace_id", "id", "issue_id", "lease_id", "metadata", "next_attempt_at", "original_environment_id", "plugin_id", "provider", "request_key", "run_id", "state", "updated_at"],
-    reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: Durable intent record of a sandbox creation, read by reconcile and cleanup (sandbox-creation-operations.ts, environments.ts, sandbox-creation-intent-settlement.ts). Creation is authorized before the row is written (assertEnvironmentCompanyBinding); the stored config is not re-authorized from.",
+    columns: ["company_id", "created_at", "environment_id", "execution_workspace_id", "id", "issue_id", "lease_id", "next_attempt_at", "original_environment_id", "provider", "request_key", "run_id", "state", "updated_at"],
+    reason: "Reviewed (PLA-14190), v2026.1117.0 sync addition: intent-record bookkeeping of a sandbox creation (state, retry schedule, run and lease links, provider copy used for the cleanup lease), read by reconcile and cleanup (sandbox-creation-operations.ts, environments.ts, sandbox-creation-intent-settlement.ts); no access decision reads these columns. Creation is authorized before the row is written (assertEnvironmentCompanyBinding), but recovery does read the stored row again: it re-resolves the secret refs in config and sends them to the plugin worker named by plugin_id and driver_key (environment-runtime.ts, around lines 4176-4207), guarded by the credential hashes in metadata (around lines 4208-4212). Those four columns are registered posture columns. company_id is a tenancy key used as a scoping filter.",
   },
   {
     table: "skill_package_deletions",

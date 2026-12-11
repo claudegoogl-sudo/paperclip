@@ -251,3 +251,53 @@ by the security reviewer:
   requests are brokered by the front door.
 - Still rejected, with a reason: `mcp_oauth_client_changes.client_id` (primary key) and
   `mcp_oauth_client_mirror_state.id` (singleton key with a check constraint).
+
+## Security review of the 186 provisional columns (PLA-14190, applied in PLA-14191)
+
+The security review of the 186 columns found five more predicates, two wrong reasons,
+and one table outside the 186 that still carried the provisional text.
+
+Registered (12 pairs):
+
+| Column | Consumer | Dangerous direction |
+| --- | --- | --- |
+| `mcp_attachment_uploads.cleanup_verified_at` | `public-mcp/file-transfers.ts` refuses an upload PUT and receipt for a cleaned upload | NULL (the permissive value). Low: set together with `cleaned_at` |
+| `sandbox_creation_operations.config` | recovery re-resolves its secret refs and gives them to the plugin worker | a ref to another secret |
+| `sandbox_creation_operations.metadata` | `creationCredentialHashes` is the credential identity pin; `sandboxProviderPlugin` is a recovery gate | `{}` or NULL disarms both |
+| `sandbox_creation_operations.plugin_id`, `.driver_key` | pick the worker and driver that receive the resolved credentials | another plugin or driver |
+| `muse_credentials.token_hash`, `.kind`, `.binding_id` | `muse-identity.ts` `authenticate()` finds the credential and builds the subject from them | another credential's hash, another kind, another binding |
+| `muse_credentials.revoked_at`, `.consumed_at`, `.expires_at` | `authenticate()` requires NULL, NULL and a future value; a refresh replay sets `revoked_at` | NULL or far future revives a revoked, consumed or expired credential |
+| `muse_credentials.binding_generation` | compared with the binding generation (`muse-identity.ts:241`) | the current generation re-admits fenced credentials |
+
+Reason text corrected, classification unchanged: `native_runner_checkpoints.material`
+(the header part can hold a plaintext retirement marker that is a deny gate; a flatten
+fails closed because decrypt then fails) and `issues.origin_issue_id` (read in
+`routes/issues.ts` only after `decideIssueAccess(issue:read)` on the source issue).
+`muse_credentials` keeps `id`, `created_at` and `company_id` as reasoned rejections.
+`family_id` was moved to a registered predicate in PLA-14197: the PLA-14194 review found
+that a replay revokes by `family_id`, so a wrong value revokes the wrong chain.
+
+## External-agent runtime tables (PLA-14194 review, applied in PLA-14197)
+
+The 1106 sync left 400 columns in 41 tables classified as "not a predicate" without a
+review. The security review (PLA-14194) classified them. This part covers the 13
+external-agent runtime tables (`muse_*`, `dot_*`, `grok_bot_*`, `external_agent_holds`):
+92 predicates and 80 non-predicates.
+
+- Registered: 84 predicate columns. The 8 `muse_credentials` predicates were already
+  registered (above). Each reason names the consumer and the dangerous value.
+  - Fences and generations: `binding_generation`, `controller_generation`, `revision`,
+    `routine_revision`, `generation`.
+  - Expiry and revocation marks: `expires_at`, `accept_by`, `revoked_at`, `ticket_expires_at`,
+    `qualification_expires_at`, `cleanup_expires_at`, `challenge_expires_at`.
+  - State gates: `status`, `recovery_required_at`, `released_at`, `worker_unknown`,
+    `native_effects_unknown`, `verified_at`, `paired_at`.
+  - Ownership and credential identity: `agent_id`, `binding_id`, `operator_id`, `grant_id`,
+    `secret_id`, `secret_version`, `ticket_hash`, `challenge_hash`.
+- Sensitive as well as predicate: `muse_agent_bindings.ticket_hash`,
+  `grok_bot_dispatches.challenge_hash`, `muse_mailbox_items.references`. They hold
+  sha256 of random values or nonce material, not low-entropy credentials.
+- Rejected with a reviewed reason: 77 columns (row ids, `company_id` tenancy keys,
+  timestamps, display and telemetry fields, dedupe and idempotency keys, evidence rows of
+  `muse_receiver_contact_buckets`). The `UNREVIEWED` text is gone from these tables.
+- Lint only. No runtime code changed. The other tables of the 400 columns are separate parts of PLA-14194.
