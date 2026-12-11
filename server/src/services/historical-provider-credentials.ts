@@ -19,8 +19,11 @@ export async function historicalProviderCredentials(db: Db, companyId: string,
     const raw = readConfigValueAtPath(resolved, path);
     const binding = parseSecretRefBindingObject(raw);
     if (binding && binding.version !== "latest" && binding.version !== 1) return undefined;
-    const ref = binding?.secretId ?? (typeof raw === "string" ? raw.trim() : null);
-    if (!ref || !isUuidSecretRef(ref)) continue;
+    const rawRef = binding?.secretId ?? (typeof raw === "string" ? raw.trim() : null);
+    if (!rawRef || !isUuidSecretRef(rawRef)) continue;
+    // The DB matches the uuid id case-insensitively but the MAC input is a string:
+    // bind to the canonical lower-case form so an upper-case ref does not fail closed.
+    const ref = rawRef.toLowerCase();
     const [version] = await db.select({ hash: companySecretVersions.valueSha256 })
       .from(companySecrets).innerJoin(companySecretVersions, and(
         eq(companySecretVersions.secretId, companySecrets.id), eq(companySecretVersions.version, 1)))
