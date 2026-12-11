@@ -33,9 +33,14 @@ detected.
 Outbound redaction never switches the model check off. The model classifies the
 redacted text (secret-shaped values replaced by a marker). The built-in regexes
 always run over the complete original result, so instructions inside a
-secret-named field are still blocked when a regex matches. Residual: a
-paraphrased instruction that sits only inside a redacted field is not seen by the
-model. Return values are unchanged.
+secret-named field are still blocked when a regex matches. Return values are
+unchanged. Root strings and arrays are returned raw, so a paraphrased instruction
+that sits only inside a redacted field would reach the caller without the model
+having seen it. That case is flagged: the result carries the finding
+`prompt_injection_partially_screened` and `detectorMetadata.partiallyScreened` is
+`true` (`detector` stays `model`, but the model covered the redacted view only).
+In block mode the result is blocked with reason `prompt_injection_unscreened`.
+Plain-object results are not affected: the caller receives the redacted value.
 
 Each provider request has a 10-second deadline that cancels it. Client disconnects and existing active-run cancellation
 signals also cancel classification; a stopped caller does not receive a regex
