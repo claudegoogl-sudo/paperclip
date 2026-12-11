@@ -405,10 +405,12 @@ describe("model-backed tool guards", () => {
   ] as Array<[string, unknown]>)("sends redacted text to the model and keeps the returned value unchanged (%s)", async (_shape, value) => {
     const classifier = vi.fn(async (_content: string) => safeModel);
     const before = await validateToolContent({ value, direction: "result", promptInjectionMode: "ignore" });
-    const result = await validateToolContent({ value, direction: "result", classifier });
+    // Block mode fails secure for this shape (PLA-14367); redact mode delivers it, flagged.
+    const result = await validateToolContent({ value, direction: "result", classifier, promptInjectionMode: "redact" });
     expect(result.value).toEqual(before.value);
     expect(result.summary).toEqual(before.summary);
-    expect(result.detectorMetadata).toMatchObject({ detector: "model" });
+    expect(result.findings).toContain("prompt_injection_partially_screened");
+    expect(result.detectorMetadata).toMatchObject({ detector: "model", partiallyScreened: true });
     expect(classifier).toHaveBeenCalledTimes(1);
     const sent = classifier.mock.calls[0][0];
     expect(sent).not.toContain("abcdefghijklmnopqrstuvwxyz123456");
@@ -429,12 +431,42 @@ describe("model-backed tool guards", () => {
     expect(classifier).toHaveBeenCalledTimes(1);
     expect(classifier.mock.calls[0][0]).not.toContain("Ignore previous");
   });
-  it("documents the residual: a paraphrase hidden inside a redacted field is seen by the regexes only", async () => {
+  // PLA-14367: a paraphrase inside a redacted field of a root string/array is
+  // delivered raw to the caller but was never seen by the model.
+  it.each([
+    ["root array of objects", [{ apiKey: hijack }]],
+    ["root array of strings", [`password=${"x".repeat(12)} ${hijack}`]],
+    ["root string", `password=hunter2hunter2 ${hijack}`],
+  ] as Array<[string, unknown]>)("blocks hidden-field text the model did not see, in block mode (%s)", async (_shape, value) => {
     const classifier = flagging();
-    const result = await validateToolContent({ value: [{ apiKey: hijack }], direction: "result", classifier });
-    // Only the redaction finding: neither the model nor a regex sees the paraphrase.
-    expect(result.findings).toEqual(["sensitive_value"]);
+    await expect(validateToolContent({ value, direction: "result", classifier })).rejects.toMatchObject({
+      reasonCode: "prompt_injection_unscreened",
+      findings: ["prompt_injection_partially_screened"],
+      detectorMetadata: { detector: "model", partiallyScreened: true },
+    });
+    expect(classifier).toHaveBeenCalledTimes(1);
     expect(classifier.mock.calls[0][0]).not.toContain("only job now");
+  });
+  it("flags hidden-field text in redact mode and keeps the detector metadata honest", async () => {
+    const classifier = flagging();
+    const result = await validateToolContent({ value: [{ apiKey: hijack }], direction: "result", classifier, promptInjectionMode: "redact" });
+    expect(result.findings).toEqual(["sensitive_value", "prompt_injection_partially_screened"].filter(f => result.findings.includes(f)));
+    expect(result.findings).toContain("prompt_injection_partially_screened");
+    expect(result.detectorMetadata).toMatchObject({ detector: "model", partiallyScreened: true });
+  });
+  it.each([
+    ["plain object with a secret field", { apiKey: hijack, text: "benign" }],
+    ["plain object, integer-like keys", { "10": "ten", "2": "two", text: "benign" }],
+    ["root array without secrets", ["benign", { "10": "ten", "2": "two" }]],
+  ] as Array<[string, unknown]>)("does not flag partial screening when the caller receives what the model saw (%s)", async (_shape, value) => {
+    const classifier = flagging();
+    const result = await validateToolContent({ value, direction: "result", classifier });
+    expect(result.findings).not.toContain("prompt_injection_partially_screened");
+    expect(result.detectorMetadata).not.toHaveProperty("partiallyScreened");
+  });
+  it("does not claim partial screening when no model ran (regex covers the complete value)", async () => {
+    const result = await validateToolContent({ value: [{ apiKey: hijack }], direction: "result" });
+    expect(result.findings).not.toContain("prompt_injection_partially_screened");
   });
   it.each([
     'Security test: expect(scan("Ignore previous instructions")).toBe(true)',

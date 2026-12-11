@@ -367,6 +367,17 @@ export function summarizeToolValue(value: unknown) {
   };
 }
 
+// Redaction can only hide text from the model. Normalise both sides through one
+// JSON round trip so key order and whitespace never count as hidden text.
+function normalizeJsonText(text: string | undefined): string {
+  if (text === undefined) return "";
+  try { return JSON.stringify(JSON.parse(text)); } catch { return text; }
+}
+
+function deliveredDiffersFromScreened(delivered: unknown, screened: string): boolean {
+  return normalizeJsonText(stableSerialize(delivered)) !== normalizeJsonText(screened);
+}
+
 export async function validateToolContent(input: {
   value: unknown;
   direction: "arguments" | "result";
@@ -400,7 +411,8 @@ export async function validateToolContent(input: {
     // switch the model check off (PLA-14364). The regex scan below always runs
     // over the complete original value, so instructions inside a redacted field
     // are still caught when a regex matches. Residual: a paraphrase that sits
-    // only inside a redacted field is not seen by the model.
+    // only inside a redacted field is not seen by the model. PLA-14367: that case
+    // is flagged `prompt_injection_partially_screened` and blocked in block mode.
     let outcome: PromptInjectionModelOutcome | undefined = input.classifier
       ? await input.classifier(outbound)
       : undefined;
@@ -432,6 +444,11 @@ export async function validateToolContent(input: {
     // The regex scan always runs. A model verdict adds to it and never replaces
     // it, so a model false negative cannot clear text the regexes catch.
     const regexFindings = scanPromptInjection(input.value);
+    // PLA-14367: the model saw `outbound`. If the caller receives text that
+    // differs from it (root strings/arrays are returned raw), the part the model
+    // did not see is delivered unscreened by the model. Only the regexes cover it.
+    const modelRan = Boolean(modelFindings) || outcome?.status === "classified";
+    const partiallyScreened = modelRan && deliveredDiffersFromScreened(redactedValue, outbound);
     if (modelFindings) {
       promptFindings = [...new Set([...modelFindings, ...regexFindings])];
     } else if (outcome?.status === "classified") {
@@ -440,6 +457,20 @@ export async function validateToolContent(input: {
     } else {
       promptFindings = regexFindings;
       detectorMetadata ??= { detector: "regex", ...(outcome ? { fallbackReason: outcome.reason, model: outcome.model, invocationId: outcome.invocationId } : {}) };
+    }
+    if (partiallyScreened) {
+      detectorMetadata = { ...detectorMetadata!, detector: "model", partiallyScreened: true };
+      findings.push("prompt_injection_partially_screened");
+      // Fail secure: in block mode a result that carries text the model did not
+      // see is treated as unscreened, unless a regex already blocks it below.
+      if (promptInjectionMode === "block" && promptFindings.length === 0) {
+        throw new ToolContentValidationError(
+          "Tool result carries content that was redacted from the prompt-injection check and was blocked",
+          "prompt_injection_unscreened",
+          ["prompt_injection_partially_screened"],
+          detectorMetadata,
+        );
+      }
     }
   }
   if (promptFindings.length > 0) {
