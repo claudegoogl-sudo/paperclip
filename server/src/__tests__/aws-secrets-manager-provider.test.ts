@@ -87,6 +87,9 @@ describe("awsSecretsManagerProvider", () => {
       }),
     ]);
     expect(JSON.stringify(prepared)).not.toContain("super-secret-value");
+    // The provider never digests a managed value: the caller binds a keyed MAC to the secret id.
+    expect(prepared.valueSha256).toBe("pending-value-mac");
+    expect(prepared.fingerprintSha256).toBe("pending-value-mac");
     expect(prepared.externalRef).toContain("paperclip/prod-use1/company-1/openai-api-key");
     expect(prepared.providerVersionRef).toBe("aws-version-1");
   });
@@ -456,7 +459,8 @@ describe("awsSecretsManagerProvider", () => {
       "arn:aws:secretsmanager:us-east-1:123456789012:secret:shared/external",
     );
     expect(prepared.providerVersionRef).toBe("linked-version-7");
-    expect(prepared.valueSha256).toBeTruthy();
+    // External-reference rows hash the reference string, never a secret value.
+    expect(prepared.valueSha256).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("rejects linked external references under the Paperclip-managed namespace", async () => {

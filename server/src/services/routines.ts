@@ -90,6 +90,7 @@ import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "./is
 import { logActivity } from "./activity-log.js";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { runtimePublicOrigin } from "./cloud-runtime-identity.js";
+import { secretVersionHashes } from "./secret-value-mac.js";
 
 const OPEN_ISSUE_STATUSES = ["backlog", "todo", "in_progress", "in_review", "blocked"];
 const LIVE_HEARTBEAT_RUN_STATUSES = ["queued", "running", "scheduled_retry"];
@@ -2013,8 +2014,7 @@ export function routineService(
         secretId: secret.id,
         version: 1,
         material: prepared.material,
-        valueSha256: prepared.valueSha256,
-        fingerprintSha256: prepared.fingerprintSha256 ?? prepared.valueSha256,
+        ...secretVersionHashes(prepared, secret.id, input.value),
         providerVersionRef: prepared.providerVersionRef ?? null,
         status: "current",
         createdByAgentId: actor.agentId ?? null,

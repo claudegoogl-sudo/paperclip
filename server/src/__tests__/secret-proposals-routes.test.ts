@@ -667,10 +667,13 @@ describeEmbeddedPostgres("secret proposal routes", () => {
     expect(secretResponse.status).toBe(201);
     expect(JSON.stringify(secretResponse.body)).not.toContain("top-secret");
     expect(secretResponse.body).not.toHaveProperty("valueFingerprintSha256");
+    // No digest of the proposed value is stored (a keyed MAC would need a secret id it does not have).
+    const [storedProposal] = await db.select().from(companySecretProposals).where(eq(companySecretProposals.id, secretResponse.body.id));
+    expect(storedProposal.valueFingerprintSha256).toBeNull();
     const [registeredRun] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, fixture.heartbeatRunId));
     expect(JSON.stringify(registeredRun.contextSnapshot)).not.toContain("top-secret");
     expect(registeredRun.contextSnapshot).toMatchObject({
-      paperclipSecretRedactions: [expect.objectContaining({ fingerprintSha256: expect.any(String), material: expect.any(Object) })],
+      paperclipSecretRedactions: [expect.objectContaining({ valueMac: expect.stringMatching(/^hmac-sha256-v1:/), material: expect.any(Object) })],
     });
 
     const bindingResponse = await request(createAgentApp(fixture))

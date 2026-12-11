@@ -178,7 +178,7 @@ Guidance:
   segment. Avoid emails, personal names, customer names, OAuth scopes, or
   ticket identifiers in provider paths.
 - Keep provider metadata value-free. Safe metadata examples are provider id,
-  vault id, Region, KMS key id or alias, tag counts, and fingerprint hashes.
+  vault id, Region, KMS key id or alias, tag counts, and fingerprint hashes of external references (never of a secret value).
   Do not store raw AWS descriptions, full tag maps, token scopes, provider
   error bodies, or anything copied from the secret value.
 - Keep Paperclip-managed AWS values under the Paperclip managed namespace.
@@ -269,7 +269,7 @@ configuration or `PAPERCLIP_SECRETS_STRICT_MODE=false`.
 
 Provider-owned secrets can be linked without copying values into Paperclip by
 using `managedMode: "external_reference"` plus a provider `externalRef`.
-Paperclip stores metadata and a non-sensitive fingerprint, never the value.
+Paperclip stores metadata, never the value. The only value-derived digest it keeps is a keyed MAC (HMAC-SHA256 under a key derived from the instance master key, bound to the secret id), so a copy of the database cannot be used to test guesses of a secret.
 Runtime resolution remains server-side and binding-enforced.
 
 The built-in AWS, GCP, and Vault provider IDs currently accept external
@@ -405,7 +405,7 @@ rejected.
 
 AWS provider vaults can import existing AWS Secrets Manager entries as
 Paperclip `external_reference` secrets. This is a metadata-only link: Paperclip
-stores the AWS ARN/path, a fingerprint/version reference, and binding metadata.
+stores the AWS ARN/path, a version reference (a hash of the reference string, not of any secret value), and binding metadata.
 It does not read, copy, store, log, or display the remote plaintext secret
 value during preview or import.
 
