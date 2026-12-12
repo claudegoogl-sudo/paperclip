@@ -20,8 +20,14 @@ function migrationSlug(file) {
 
 // Sync branches: `sync/upstream-<tag>` (the upstream-sync routine) and
 // `sync/v20<yy>.<tag>` (hand-cut, e.g. `sync/v2026.1117.0`). Keep in step with the
-// head_ref conditions in .github/workflows/pr.yml.
-export function isSyncHeadRef(ref) {
+// SYNC_BRANCH_EXEMPT condition in .github/workflows/pr.yml.
+//
+// The branch name alone is attacker-controlled (a fork PR can name its head
+// anything), so the exemption also requires the head repository to be this
+// repository. A missing or different head repo fails closed.
+export function isSyncHeadRef(ref, headRepo, baseRepo) {
+  if (!headRepo || !baseRepo) return false;
+  if (headRepo.toLowerCase() !== baseRepo.toLowerCase()) return false;
   return /^sync\/(upstream-|v20\d\d\.)/.test(ref ?? '');
 }
 
@@ -148,7 +154,11 @@ function main() {
   ]).filter((file) => file.endsWith('.sql'));
   const result = checkMigrationOrder(baseMigrationFiles, prMigrationFiles, {
     deletedBaseFiles,
-    syncHead: isSyncHeadRef(process.env.GITHUB_HEAD_REF),
+    syncHead: isSyncHeadRef(
+      process.env.GITHUB_HEAD_REF,
+      process.env.GITHUB_HEAD_REPOSITORY,
+      process.env.GITHUB_REPOSITORY,
+    ),
   });
 
   if (result.passed) {
