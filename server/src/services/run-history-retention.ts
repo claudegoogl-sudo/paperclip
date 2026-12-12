@@ -164,7 +164,7 @@ export async function pruneRunHistory(
   if (heartbeatRuns.reachedBatchCeiling || agentWakeupRequests.reachedBatchCeiling) {
     logger.warn(
       { ...summary, batchCeiling: RUN_HISTORY_PRUNE_MAX_BATCHES },
-      "run history retention hit its per-tick batch ceiling; backlog continues next tick",
+      "run history retention hit its per-tick batch ceiling; backlog continues in a follow-up pass",
     );
   } else if (heartbeatRuns.deleted > 0 || agentWakeupRequests.deleted > 0) {
     logger.info({ ...summary }, "run history retention pruned terminal rows");
@@ -189,7 +189,11 @@ export function registerRunHistoryRetentionWork(
 ) {
   return registerActivityGatedWork(coordinator, DELIVERY_QUEUES.runHistoryRetention, {
     intervalMs,
-    run: async () => { await pruneRunHistory(db, { retentionDays }); },
+    run: async () => {
+      const result = await pruneRunHistory(db, { retentionDays });
+      // A backlog beyond the per-pass batch ceiling drains in follow-up passes.
+      return { again: result.heartbeatRuns.reachedBatchCeiling || result.agentWakeupRequests.reachedBatchCeiling };
+    },
     onError: (err) => logger.warn({ err }, "run history retention sweep failed"),
   });
 }

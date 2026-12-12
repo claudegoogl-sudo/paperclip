@@ -194,7 +194,7 @@ export async function pruneBoardApiKeyAuthEvents(
   if (summary.reachedBatchCeiling) {
     logger.warn(
       summary,
-      "board API key auth event retention hit its per-tick batch ceiling; backlog continues next tick",
+      "board API key auth event retention hit its per-tick batch ceiling; backlog continues in a follow-up pass",
     );
   } else if (totalDeleted > 0) {
     logger.info(summary, "board API key auth event retention pruned rows");
@@ -219,7 +219,11 @@ export function registerBoardApiKeyAuthEventRetentionWork(
 ) {
   return registerActivityGatedWork(coordinator, DELIVERY_QUEUES.boardApiKeyAuthEventRetention, {
     intervalMs,
-    run: async () => { await pruneBoardApiKeyAuthEvents(db, { retentionDays, maxRows }); },
+    run: async () => {
+      const result = await pruneBoardApiKeyAuthEvents(db, { retentionDays, maxRows });
+      // A backlog beyond the per-pass batch ceiling drains in follow-up passes.
+      return { again: result.agePrune.reachedBatchCeiling || result.sizePrune.reachedBatchCeiling };
+    },
     onError: (err) => logger.warn({ err }, "board API key auth event retention sweep failed"),
   });
 }

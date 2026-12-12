@@ -342,7 +342,7 @@ export async function prunePluginWebhookDeliveries(
         ...summary,
         batchCeiling: PLUGIN_WEBHOOK_DELIVERY_PRUNE_MAX_BATCHES,
       },
-      "plugin webhook delivery retention hit its per-tick batch ceiling; backlog continues next tick",
+      "plugin webhook delivery retention hit its per-tick batch ceiling; backlog continues in a follow-up pass",
     );
   } else if (totalDeleted > 0) {
     logger.info({ ...summary }, "plugin webhook delivery retention pruned rows");
@@ -369,7 +369,9 @@ export function registerPluginWebhookDeliveryRetentionWork(
   return registerActivityGatedWork(coordinator, DELIVERY_QUEUES.pluginWebhookDeliveryRetention, {
     intervalMs,
     run: async () => {
-      await prunePluginWebhookDeliveries(db, { successRetentionDays, failedRetentionDays, maxRows });
+      const result = await prunePluginWebhookDeliveries(db, { successRetentionDays, failedRetentionDays, maxRows });
+      // A backlog beyond the per-pass batch ceiling drains in follow-up passes.
+      return { again: result.agePrune.reachedBatchCeiling || result.sizePrune.reachedBatchCeiling };
     },
     onError: (err) => logger.warn({ err }, "plugin webhook delivery retention sweep failed"),
   });

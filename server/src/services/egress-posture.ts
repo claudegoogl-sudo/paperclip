@@ -235,9 +235,10 @@ export async function sweepDenyAllEgressBindings(
  * still pauses it during idle drain and warm standby.
  *
  * Bindings are written by server code (all of it is activity) and by
- * migrations (run before the startup sweep). A binding changed from outside the
- * server while it is completely idle is announced by the next sweep after it
- * becomes active again.
+ * migrations (run before the startup sweep). Activity inside the interval, or
+ * while a sweep runs, is kept: the next sweep runs when the interval ends. A
+ * binding changed from outside the server while it is completely idle is
+ * announced by the next sweep after it becomes active again.
  */
 export function registerEgressPostureSweepWork(
   db: Db,

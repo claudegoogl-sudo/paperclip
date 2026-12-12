@@ -56,10 +56,12 @@ to close the overlap window.
 
 ## Auto-renew (recommended: opt a binding in once, never hand-mint again)
 
-The server runs an internal renewal sweep: once at startup, then at most once
-an hour while the server is active. A server with no activity runs no sweep (it
-has no timer), and idle drain and warm standby pause it. Agent runs are server
-activity, and the 8h renewal lead below covers the gap after a sleep. It is
+The server runs an internal renewal sweep on its maintenance clock: once at
+startup, again when an enrolled key enters its renewal window (the 8h lead
+below), every 15 minutes while a rotation keeps failing, and at most once an
+hour after other server activity (this picks up new enrollments). With no
+enrolled key the sweep is silent: it has no timer and issues no query. Idle
+drain and warm standby pause it, and it resumes after them. It is
 **default-deny**: a
 binding is only ever renewed if an operator set an explicit auto-renew policy
 on it, and the policy pins the *exact* minimum scope the renewer may mint —

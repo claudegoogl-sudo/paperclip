@@ -384,7 +384,19 @@ export interface SweepResult {
   suspended: number;
   failed: number;
   reconciled: number;
+  /**
+   * Epoch ms of the earliest moment a bound key enters its renewal window, or
+   * of the retry of a failed rotation. Null when no enrolled key needs a later
+   * pass: opted-out and suspended bindings are not obligations.
+   */
+  nextDueAt: number | null;
 }
+
+/** Collects the moments at which an enrolled key needs another pass. */
+type DeadlineTracker = (atMs: number) => void;
+
+/** Wait before a failed rotation is tried again. The renewal lead leaves hours of retries. */
+export const TASK_BRIDGE_RENEWAL_RETRY_MS = 15 * 60 * 1000;
 
 interface PolicyBindingRow {
   binding: typeof companySecretBindings.$inferSelect;
@@ -424,7 +436,7 @@ async function rotateBindingKey(
   db: Db,
   deps: TaskBridgeRenewalDeps,
   row: PolicyBindingRow,
-  input: { trigger: RenewalTrigger; oldKeyId: string | null; now?: Date },
+  input: { trigger: RenewalTrigger; oldKeyId: string | null; now?: Date; track?: DeadlineTracker },
 ): Promise<"success" | "failed"> {
   const { binding, policy } = row;
   const agentId = binding.targetId;
@@ -545,6 +557,7 @@ async function rotateBindingKey(
     oldKeyId: input.oldKeyId, newKeyId: newKey.id,
     newExpiresAt: newKey.expiresAt, scopeSnapshot: policy.scope,
   });
+  if (newKey.expiresAt) input.track?.(newKey.expiresAt.getTime() - TASK_BRIDGE_RENEWAL_LEAD_MS);
   return "success";
 }
 
@@ -618,8 +631,17 @@ async function renewOneBinding(
   deps: TaskBridgeRenewalDeps,
   binding: typeof companySecretBindings.$inferSelect,
   now: Date,
+  track: DeadlineTracker,
 ): Promise<Pick<SweepResult, "renewed" | "recovered" | "suspended" | "failed" | "reconciled">> {
   const counters = { renewed: 0, recovered: 0, suspended: 0, failed: 0, reconciled: 0 };
+  const rotate = async (
+    row: PolicyBindingRow,
+    input: { trigger: RenewalTrigger; oldKeyId: string | null },
+  ) => {
+    const result = await rotateBindingKey(db, deps, row, { ...input, now, track });
+    if (result === "failed") track(now.getTime() + TASK_BRIDGE_RENEWAL_RETRY_MS);
+    return result;
+  };
 
   // Policy shape re-validated on EVERY sweep: a drifted/corrupt row suspends
   // (fail-closed, audited) rather than being trusted.
@@ -696,7 +718,7 @@ async function renewOneBinding(
     const liveRow = await findLiveKeyRowForValue(db, binding.companyId, value);
     if (!liveRow) {
       // Classified ok but row vanished between calls — treat as missing.
-      const result = await rotateBindingKey(db, deps, row, { trigger: "recovery", oldKeyId: null, now });
+      const result = await rotate(row, { trigger: "recovery", oldKeyId: null });
       counters[result === "success" ? "recovered" : "failed"] += 1;
       return counters;
     }
@@ -720,6 +742,7 @@ async function renewOneBinding(
       // Healthy and not yet inside the renewal lead window. Reconcile any
       // strays from an interrupted earlier rotation, then done.
       counters.reconciled += await reconcileStrayKeys(db, deps, row, value);
+      track(liveRow.expiresAt.getTime() - TASK_BRIDGE_RENEWAL_LEAD_MS);
       return counters;
     }
     oldKeyId = liveRow.id;
@@ -727,12 +750,12 @@ async function renewOneBinding(
     // Natural expiry or a missing row: emergency re-mint from the snapshot.
     // This is the steady-state recovery path — the first sweep after an
     // operator opts in typically finds the key already expired.
-    const result = await rotateBindingKey(db, deps, row, { trigger: "recovery", oldKeyId: null, now });
+    const result = await rotate(row, { trigger: "recovery", oldKeyId: null });
     counters[result === "success" ? "recovered" : "failed"] += 1;
     return counters;
   }
 
-  const result = await rotateBindingKey(db, deps, row, { trigger, oldKeyId, now });
+  const result = await rotate(row, { trigger, oldKeyId });
   if (result === "success") {
     counters[trigger === "recovery" ? "recovered" : "renewed"] += 1;
   } else {
@@ -753,7 +776,10 @@ export async function runTaskBridgeRenewalSweep(
   const deps = { ...defaultDeps(db), ...(options?.deps ?? {}) };
   const now = options?.now ?? new Date();
   const result: SweepResult = {
-    policies: 0, renewed: 0, recovered: 0, suspended: 0, failed: 0, reconciled: 0,
+    policies: 0, renewed: 0, recovered: 0, suspended: 0, failed: 0, reconciled: 0, nextDueAt: null,
+  };
+  const track: DeadlineTracker = atMs => {
+    result.nextDueAt = result.nextDueAt === null ? atMs : Math.min(result.nextDueAt, atMs);
   };
   const rows = await db
     .select()
@@ -762,7 +788,7 @@ export async function runTaskBridgeRenewalSweep(
   for (const binding of rows) {
     result.policies += 1;
     try {
-      const counters = await renewOneBinding(db, deps, binding, now);
+      const counters = await renewOneBinding(db, deps, binding, now, track);
       result.renewed += counters.renewed;
       result.recovered += counters.recovered;
       result.suspended += counters.suspended;
@@ -771,6 +797,7 @@ export async function runTaskBridgeRenewalSweep(
     } catch (err) {
       // One bad binding never kills the sweep.
       result.failed += 1;
+      track(now.getTime() + TASK_BRIDGE_RENEWAL_RETRY_MS);
       logger.error({ err, bindingId: binding.id }, "task_bridge renewal pass crashed for a binding");
     }
   }
@@ -792,9 +819,12 @@ export async function runTaskBridgeRenewalSweep(
  * services directly, and registers NO route — nothing agent-callable can
  * trigger, schedule, or parameterize a renewal.
  *
- * A key is only used by agent runs, and a run is server activity, so a key
- * cannot expire unnoticed while the server is awake. The 8h renewal lead
- * covers the gap between the last sweep and the first activity after a sleep.
+ * Each pass reports the moment the earliest bound key enters its renewal
+ * window (`nextDueAt`), and a failed rotation is retried every
+ * `TASK_BRIDGE_RENEWAL_RETRY_MS`. So a key is renewed from its own deadline
+ * even if the server does nothing else. With no enrolled key there is no
+ * deadline and the work is silent. Activity re-runs it at most every `intervalMs`
+ * to pick up new enrollments.
  *
  * CONCURRENCY NOTE (single-process assumption): serialization relies on this
  * being the only sweep in the process (the coordinator runs one pass of a
@@ -815,6 +845,9 @@ export function registerTaskBridgeRenewalWork(
       if (result.renewed + result.recovered + result.suspended + result.failed + result.reconciled > 0) {
         logger.info({ ...result }, "task_bridge renewal sweep completed");
       }
+      // The next pass is due when a bound key enters its renewal window, or
+      // when a failed rotation is retried. No enrolled key: no deadline.
+      return { nextDueAt: result.nextDueAt };
     },
     onError: (err) => logger.error({ err }, "task_bridge renewal sweep failed"),
   });
