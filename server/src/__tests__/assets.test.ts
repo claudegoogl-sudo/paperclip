@@ -1,5 +1,4 @@
 import { Readable } from "node:stream";
-import type { IncomingMessage } from "node:http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
@@ -402,7 +401,7 @@ describe("POST /api/companies/:companyId/logo", () => {
   });
 });
 
-function parseBinaryResponse(res: IncomingMessage, callback: (error: Error | null, body?: Buffer) => void) {
+function parseBinaryResponse(res: NodeJS.EventEmitter, callback: (error: Error | null, body?: Buffer) => void) {
   const chunks: Buffer[] = [];
   res.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
   res.on("end", () => callback(null, Buffer.concat(chunks)));
@@ -523,7 +522,7 @@ describe("GET /api/assets/:assetId/content — spreadsheet-bait disposition guar
 
   it("forces plugin-created csv assets to download", async () => {
     const storage = createStorageService();
-    storage.getObject.mockResolvedValue({
+    vi.mocked(storage.getObject).mockResolvedValue({
       stream: Readable.from(Buffer.from("a,b\n1,2\n")),
       contentType: "text/csv",
       contentLength: 8,
@@ -551,7 +550,7 @@ describe("GET /api/assets/:assetId/content — spreadsheet-bait disposition guar
 
   it("forces plugin-created spreadsheet-named assets to download even under a generic content type", async () => {
     const storage = createStorageService();
-    storage.getObject.mockResolvedValue({
+    vi.mocked(storage.getObject).mockResolvedValue({
       stream: Readable.from(Buffer.from("binary")),
       contentType: "application/octet-stream",
       contentLength: 6,
@@ -578,7 +577,7 @@ describe("GET /api/assets/:assetId/content — spreadsheet-bait disposition guar
 
   it("keeps human-uploaded csv assets inline (guard is scoped to the plugin-artifacts namespace)", async () => {
     const storage = createStorageService();
-    storage.getObject.mockResolvedValue({
+    vi.mocked(storage.getObject).mockResolvedValue({
       stream: Readable.from(Buffer.from("a,b\n1,2\n")),
       contentType: "text/csv",
       contentLength: 8,
