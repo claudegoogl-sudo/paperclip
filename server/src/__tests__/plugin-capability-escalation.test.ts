@@ -34,6 +34,7 @@ const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 
 const PLUGIN_KEY = "paperclip.capability-escalation-test";
+const PARK_DIGEST = `sha256:${"0".repeat(64)}`;
 
 if (!embeddedPostgresSupport.supported) {
   console.warn(
@@ -166,6 +167,7 @@ describeEmbeddedPostgres("plugin capability-escalation wiring", () => {
       fromCapabilities: ["issues.read"],
       toCapabilities: ["issues.read", "issues.create"],
       addedCapabilities: ["issues.create"],
+      digest: PARK_DIGEST,
     });
 
     const approvals = await approvalService(db).list(companyId, "pending");
@@ -192,6 +194,7 @@ describeEmbeddedPostgres("plugin capability-escalation wiring", () => {
       fromCapabilities: [],
       toCapabilities: ["issues.create"],
       addedCapabilities: ["issues.create"],
+      digest: PARK_DIGEST,
     });
 
     expect(await gateway.findPending({ pluginId: "plugin-2", toVersion: "0.2.0" })).toBe(id);

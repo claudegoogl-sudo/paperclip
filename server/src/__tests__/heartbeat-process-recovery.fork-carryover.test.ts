@@ -57,9 +57,9 @@ const mockTerminateLocalService = vi.hoisted(() => vi.fn());
 const mockAdapterExecute = vi.hoisted(() =>
   vi.fn(async (_input?: unknown) => ({
     exitCode: 0,
-    signal: null,
+    signal: null as string | null,
     timedOut: false,
-    errorMessage: null,
+    errorMessage: null as string | null,
     summary: "Recovered stranded heartbeat work.",
     provider: "test",
     model: "test-model",
@@ -610,7 +610,6 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
 
     await db.insert(environments).values({
       id: environmentId,
-      companyId: input.companyId,
       name: "Local test environment",
       driver: "local",
       status: "active",

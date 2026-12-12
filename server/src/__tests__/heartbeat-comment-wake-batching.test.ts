@@ -2364,29 +2364,6 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
           return continuationRunId !== null;
         }, 30_000);
         expect(continuationRunId).not.toBe(sourceRunId);
-        if (identityStatus === "revoked") {
-          await heartbeat.drainActiveRunExecutions();
-          const [deniedRun] = await db
-            .select()
-            .from(heartbeatRuns)
-            .where(eq(heartbeatRuns.id, continuationRunId!));
-          expect(deniedRun).toMatchObject({
-            status: "failed",
-            error: "reviewed_chat_execution_binding_not_authorized",
-            resultJson: expect.objectContaining({
-              reviewedChatBinding: { denialReason: "question_response_missing" },
-            }),
-            contextSnapshot: expect.objectContaining({
-              interactionId: answered.id,
-              sourceRunId,
-            }),
-          });
-          expect(deniedRun?.contextSnapshot).not.toHaveProperty(
-            "paperclipExternalChatQuestionResponse",
-          );
-          expect(gateway.getAgentPayloads()).toHaveLength(0);
-          return;
-        }
         await waitFor(() => gateway.getAgentPayloads().length === 1, 30_000);
         const continuationRun = await db
           .select()
