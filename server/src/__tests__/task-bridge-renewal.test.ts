@@ -54,6 +54,21 @@ function pinnedScope(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/**
+ * Policy snapshot with an arbitrary (possibly malformed) scope. Typed `unknown`
+ * on purpose: schema-gate tests feed deliberately invalid shapes straight into
+ * `safeParse`, which takes `unknown`.
+ */
+function rawPolicyFixture(scope: Record<string, unknown>, enabled = true): unknown {
+  return {
+    version: 1,
+    enabled,
+    scope,
+    authorizedByUserId: randomUUID(),
+    createdAt: new Date().toISOString(),
+  };
+}
+
 function policyFixture(scope: ReturnType<typeof pinnedScope>, enabled = true): BindingAutoRenewPolicy {
   return {
     version: 1,
@@ -62,6 +77,12 @@ function policyFixture(scope: ReturnType<typeof pinnedScope>, enabled = true): B
     authorizedByUserId: randomUUID(),
     createdAt: new Date().toISOString(),
   };
+}
+
+/** The seeded policy of a fixture; fails loudly when the fixture seeded none. */
+function seededPolicy(fixture: { policy: BindingAutoRenewPolicy | null | undefined }): BindingAutoRenewPolicy {
+  if (!fixture.policy) throw new Error("fixture was seeded without a policy");
+  return fixture.policy;
 }
 
 /** Renewal-lead / clamp constants echoed from the service for readability. */
@@ -666,7 +687,7 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
       const operatorKey = await agentService(db).createApiKey(
         fixture.agentId,
         "operator hand-rotation",
-        fixture.policy.scope as never,
+        seededPolicy(fixture).scope as never,
         { ttlSeconds: 20 * ONE_HOUR_MS / 1000 },
       );
 
@@ -794,7 +815,7 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
       const stray = await agentService(db).createApiKey(
         fixture.agentId,
         "stray from crashed rotation",
-        fixture.policy.scope as never,
+        seededPolicy(fixture).scope as never,
         { ttlSeconds: 2 * ONE_HOUR_MS / 1000 },
       );
 
@@ -817,8 +838,8 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
       .update(companySecretBindings)
       .set({
         autoRenewPolicy: {
-          ...fixture.policy,
-          scope: { ...fixture.policy.scope, ttlSeconds: 999_999_999 },
+          ...seededPolicy(fixture),
+          scope: { ...seededPolicy(fixture).scope, ttlSeconds: 999_999_999 },
         } as never,
       })
       .where(eq(companySecretBindings.id, fixture.bindingId));
@@ -939,25 +960,25 @@ describe("bindingAutoRenewPolicySchema (pinning gate)", () => {
   const validScope = pinnedScope();
 
   it("accepts a fully pinned task_bridge snapshot", () => {
-    expect(bindingAutoRenewPolicySchema.safeParse(policyFixture(validScope)).success).toBe(true);
+    expect(bindingAutoRenewPolicySchema.safeParse(rawPolicyFixture(validScope)).success).toBe(true);
   });
 
   it("refuses an unpinned snapshot (no parentIssueIds / allowedAssigneeAgentIds)", () => {
     const unpinned = { ...validScope, parentIssueIds: undefined, allowedAssigneeAgentIds: undefined };
-    const result = bindingAutoRenewPolicySchema.safeParse(policyFixture(unpinned));
+    const result = bindingAutoRenewPolicySchema.safeParse(rawPolicyFixture(unpinned));
     expect(result.success).toBe(false);
   });
 
   it("refuses a non-task_bridge scope", () => {
     const result = bindingAutoRenewPolicySchema.safeParse(
-      policyFixture({ ...validScope, kind: "standard" } as never),
+      rawPolicyFixture({ ...validScope, kind: "standard" }),
     );
     expect(result.success).toBe(false);
   });
 
   it("refuses a hostile fat-TTL field injected into the snapshot (strict schema)", () => {
     const result = bindingAutoRenewPolicySchema.safeParse(
-      policyFixture({ ...validScope, ttlSeconds: 999_999_999 } as never),
+      rawPolicyFixture({ ...validScope, ttlSeconds: 999_999_999 }),
     );
     expect(result.success).toBe(false);
   });
@@ -968,17 +989,17 @@ describe("bindingAutoRenewPolicySchema (pinning gate)", () => {
       projectId: undefined,
       projectIds: [validScope.projectId as string],
     };
-    expect(bindingAutoRenewPolicySchema.safeParse(policyFixture(plural)).success).toBe(true);
+    expect(bindingAutoRenewPolicySchema.safeParse(rawPolicyFixture(plural)).success).toBe(true);
   });
 
   it("refuses a snapshot with neither a singular nor a plural project boundary", () => {
     const noProject = { ...validScope, projectId: undefined };
-    expect(bindingAutoRenewPolicySchema.safeParse(policyFixture(noProject)).success).toBe(false);
+    expect(bindingAutoRenewPolicySchema.safeParse(rawPolicyFixture(noProject)).success).toBe(false);
   });
 
   it("refuses an empty projectIds array as the only project boundary", () => {
     const empty = { ...validScope, projectId: undefined, projectIds: [] };
-    expect(bindingAutoRenewPolicySchema.safeParse(policyFixture(empty)).success).toBe(false);
+    expect(bindingAutoRenewPolicySchema.safeParse(rawPolicyFixture(empty)).success).toBe(false);
   });
 });
 

@@ -20896,7 +20896,7 @@ describeEmbeddedPostgres("tool access service", () => {
           version: "0.0.1",
           apiVersion: 1,
           categories: [],
-          manifestJson: { id: pluginKey, name: pluginKey, version: "0.0.1" } as PaperclipPluginManifestV1,
+          manifestJson: { id: pluginKey, name: pluginKey, version: "0.0.1" } as unknown as PaperclipPluginManifestV1,
           status,
         })
         .returning();
@@ -21099,13 +21099,13 @@ describeEmbeddedPostgres("tool access service", () => {
       );
       const company = await createCompany(db);
       const service = createTestToolAccessService(db, { pluginToolRuntimeProbe: () => 2 });
-      await service.createConnection(company.id, {
+      await service.createConnection(company.id, connectionInput({
         name: "Plain remote",
         transport: "mcp_remote",
         config: { url: "https://fixture.example/mcp" },
         enabled: true,
         status: "active",
-      });
+      }));
 
       const sweep = await service.sweepConnectionHealth({ staleAfterMs: 0 });
       expect(sweep).toMatchObject({ checked: 1, healthy: 1, failed: 0 });

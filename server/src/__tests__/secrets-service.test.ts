@@ -4595,7 +4595,7 @@ describeEmbeddedPostgres("secretService", () => {
         actorType: "user",
         actorId: "user-1",
         actorSource: "definitely-not-a-source",
-      } as Parameters<typeof svc.resolveSecretValueForEphemeralAccess>[3]),
+      } as unknown as Parameters<typeof svc.resolveSecretValueForEphemeralAccess>[3]),
     ).rejects.toMatchObject({
       status: 403,
       message: expect.stringContaining("Board actor source is required"),

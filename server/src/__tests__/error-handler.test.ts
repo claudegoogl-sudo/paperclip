@@ -1,7 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "../errors.js";
-import { errorHandler } from "../middleware/error-handler.js";
 import { mcpDiscoveryHttpFailure, retainMcpConnectionFailure } from "../services/mcp-connection-failure.js";
 import { ObjectJournalBusyError } from "../services/object-byte-journal.js";
 
@@ -10,7 +9,7 @@ const loggerMock = vi.hoisted(() => ({
   info: vi.fn(),
   error: vi.fn(),
   debug: vi.fn(),
-  child: vi.fn(function child() {
+  child: vi.fn(function child(this: unknown) {
     return this;
   }),
 }));

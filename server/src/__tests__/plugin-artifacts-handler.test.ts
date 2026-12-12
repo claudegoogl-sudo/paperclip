@@ -833,7 +833,7 @@ describe("plugin-run-context-registry", () => {
       toolName: "t",
       registeredAt: Date.now(),
     });
-    expect(reg.get("p1", "r1")?.agentId).toBe("a1");
+    expect(reg.get("p1", "r1")).toMatchObject({ agentId: "a1" });
     expect(reg.get("p2", "r1")).toBeNull();
     reg.dispose();
   });

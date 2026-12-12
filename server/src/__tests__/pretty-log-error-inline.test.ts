@@ -14,7 +14,7 @@ import { prettySharedOptions } from "../middleware/pretty-log-options.js";
  * multi-line block.
  */
 
-const mockTransport = vi.hoisted(() => vi.fn(() => ({ write: vi.fn() })));
+const mockTransport = vi.hoisted(() => vi.fn((_options: unknown) => ({ write: vi.fn() })));
 const mockPino = vi.hoisted(() => {
   const fn = vi.fn(() => ({
     info: vi.fn(),

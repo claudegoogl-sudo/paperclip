@@ -195,6 +195,15 @@ async function createControlledGatewayServer(beforeComplete?: (turn: number) => 
   };
 }
 
+// The fork keeps the full upstream branch set in these bodies while some `it.each`
+// lists carry only a subset, so the parameter is typed as the whole union.
+type ChatIdentityFixtureStatus =
+  | "linked"
+  | "restart"
+  | "revoked"
+  | "unbound_marker"
+  | "ordinary_cancellation";
+
 describeEmbeddedPostgres("heartbeat comment wake batching", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<
@@ -1504,7 +1513,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
 
   it.each(["revoked", "unbound_marker", "ordinary_cancellation"] as const)(
     "cancels a parked native chat source and authorizes its dedicated answer continuation (%s)",
-    async (identityStatus) => {
+    async (identityStatus: ChatIdentityFixtureStatus) => {
       const gateway = await createControlledGatewayServer();
       const companyId = randomUUID();
       const agentId = randomUUID();
@@ -2001,7 +2010,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
   // monolith does not implement. Tracked with the native finalization port follow-up.
   it.skip.each(["linked", "restart"] as const)(
     "cancels a parked native chat source and authorizes its dedicated answer continuation (%s)",
-    async (identityStatus) => {
+    async (identityStatus: ChatIdentityFixtureStatus) => {
       const gateway = await createControlledGatewayServer();
       const companyId = randomUUID();
       const agentId = randomUUID();

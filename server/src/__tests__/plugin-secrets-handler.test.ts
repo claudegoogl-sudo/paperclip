@@ -322,7 +322,6 @@ const { createPluginRunContextRegistry } = await import(
   "../services/plugin-run-context-registry.js"
 );
 const {
-  createPluginSecretsHandler,
   SecretsError,
   PLUGIN_SECRET_BINDING_TARGET_TYPE,
 } = await import("../services/plugin-secrets-handler.js");

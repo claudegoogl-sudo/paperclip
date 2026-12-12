@@ -2728,7 +2728,7 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
       .from(heartbeatRunEvents)
       .where(eq(heartbeatRunEvents.runId, runId))
       .orderBy(sql`${heartbeatRunEvents.seq} desc`)
-      .then((rows) => rows.find((row) => row.message.includes("No-op dispatch retries exhausted")) ?? null);
+      .then((rows) => rows.find((row) => row.message?.includes("No-op dispatch retries exhausted")) ?? null);
     expect(exhaustionEvent?.payload).toMatchObject({
       noOpDispatchRetryAttempt: NO_OP_DISPATCH_RETRY_MAX_ATTEMPTS + 1,
       noOpDispatchMaxAttempts: NO_OP_DISPATCH_RETRY_MAX_ATTEMPTS,

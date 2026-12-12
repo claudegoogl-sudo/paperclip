@@ -177,9 +177,9 @@ describe("service-context secrets.resolve", () => {
     const { handler, registry } = buildHandler({ resolveValue: "Zx7Qm2Lp9Rt4Wv6Yb1Nc" });
     registry.registerService(PLUGIN_DB_ID, SERVICE_RUN_ID);
 
-    expect(registeredRunCount(SERVICE_RUN_ID)).toBe(0);
+    expect(registeredRunCount()).toBe(0);
     await handler.resolve({ secretRef: SECRET_BOUND, runId: SERVICE_RUN_ID });
-    expect(registeredRunCount(SERVICE_RUN_ID)).toBeGreaterThan(0);
+    expect(registeredRunCount()).toBeGreaterThan(0);
   });
 
   it("fails closed to not_found when the ref is not bound", async () => {

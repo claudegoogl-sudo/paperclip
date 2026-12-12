@@ -11,6 +11,7 @@
  * gate is confined to the three egress routes and nothing else regresses.
  */
 
+import type { Request } from "express";
 import { describe, expect, it } from "vitest";
 import { HttpError } from "../errors.js";
 import {
@@ -20,8 +21,8 @@ import {
   requireInteractiveBoard,
 } from "../routes/authz.js";
 
-function makeReq(actor: Express.Request["actor"]): Express.Request {
-  return { method: "GET", actor } as Express.Request;
+function makeReq(actor: Express.Request["actor"]): Request {
+  return { method: "GET", actor } as unknown as Request;
 }
 
 // One representative actor per `source` the middleware can produce.

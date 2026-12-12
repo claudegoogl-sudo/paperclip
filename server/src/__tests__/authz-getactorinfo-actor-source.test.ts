@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getActorInfo } from "../routes/authz";
+import { getActorInfo } from "../routes/authz.js";
 import { HttpError } from "../errors.js";
 
 // Regression: getActorInfo must never synthesize an actor's credential

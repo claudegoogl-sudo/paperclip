@@ -138,7 +138,7 @@ let unregisterServerAdapter: typeof import("../adapters/registry.js").unregister
 let setOverridePaused: typeof import("../adapters/registry.js").setOverridePaused;
 // Audit fan-out only needs a pass-through db handle: the audit service modules
 // are module-mocked, so the handle is never dereferenced.
-const mockDb: Parameters<typeof adapterRoutes>[0]["db"] = {} as never;
+const mockDb: NonNullable<Parameters<typeof adapterRoutes>[0]>["db"] = {} as never;
 
 function createAdapter(type = EXTERNAL_ADAPTER_TYPE): ServerAdapterModule {
   return {

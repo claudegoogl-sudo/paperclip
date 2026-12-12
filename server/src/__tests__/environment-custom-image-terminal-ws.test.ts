@@ -18,6 +18,9 @@ import {
   EnvironmentCustomImageTerminalConnectionRegistry,
   EnvironmentCustomImageTerminalSessionStore,
 } from "../services/environment-custom-image-terminal-sessions.js";
+import type { LogActivityInput } from "../services/activity-log.js";
+
+const createAuditLogMock = () => vi.fn(async (_input: LogActivityInput) => undefined);
 
 const require = createRequire(import.meta.url);
 const { WebSocket } = require("ws") as {
@@ -185,12 +188,12 @@ describe("custom image terminal websocket bridge", () => {
     getSessionById: Mock<CustomImageTerminalService["getSessionById"]>;
     refreshSetupSession: Mock<CustomImageTerminalService["refreshSetupSession"]>;
   };
-  let auditLog: ReturnType<typeof vi.fn>;
+  let auditLog: ReturnType<typeof createAuditLogMock>;
   let connector: EnvironmentCustomImageSshConnector & { connect: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     servers = [];
-    auditLog = vi.fn(async () => undefined);
+    auditLog = createAuditLogMock();
     sessionStore = new EnvironmentCustomImageTerminalSessionStore();
     connectionRegistry = new EnvironmentCustomImageTerminalConnectionRegistry();
     fakeShell = new FakeSshShell();

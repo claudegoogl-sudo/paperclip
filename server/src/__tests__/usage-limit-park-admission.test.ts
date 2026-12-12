@@ -225,7 +225,11 @@ describeEmbeddedPostgres("usage-limit park", () => {
     it.each(["succeeded", "succeeded_dirty", "cancelled", "timed_out"] as const)(
       "does not park for a %s outcome even when the result would otherwise be park-eligible",
       (outcome) => {
-        expect(shouldParkForUsageLimit(outcome, zeroWorkLimitResult)).toBe(false);
+        expect(shouldParkForUsageLimit(
+          // `succeeded_dirty` is a run-stop outcome that the session-outcome type does not list.
+          outcome as Parameters<typeof shouldParkForUsageLimit>[0],
+          zeroWorkLimitResult,
+        )).toBe(false);
       },
     );
 

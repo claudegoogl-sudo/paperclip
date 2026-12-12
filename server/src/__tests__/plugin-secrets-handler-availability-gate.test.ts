@@ -52,6 +52,15 @@ const COMPANY_OWNER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const SERVICE_RUN_ID = "00000000-0000-4000-8000-0000000000ff";
 const BG_RUN_ID = "00000000-0000-4000-8000-0000000000fe";
 
+/** `.then(rejectionNotExpected, rejectionAsError)` turns a rejection into a value typed as Error. */
+function rejectionNotExpected(): never {
+  throw new Error("expected the call to reject");
+}
+function rejectionAsError(reason: unknown): Error {
+  if (reason instanceof Error) return reason;
+  throw reason;
+}
+
 interface BuildOpts {
   /** Companies the plugin is DISABLED for; the gate throws for these. */
   disabledFor?: string[];
@@ -162,7 +171,7 @@ describe("service-context resolve honours per-tenant plugin enablement", () => {
     // Denied before decryption: the secret value was never fetched...
     expect(resolverFn).not.toHaveBeenCalled();
     // ...and never registered for redaction (nothing to redact).
-    expect(registeredRunCount(SERVICE_RUN_ID)).toBe(0);
+    expect(registeredRunCount()).toBe(0);
   });
 
   it("writes a denied audit row and never one claiming allowed", async () => {
@@ -208,7 +217,7 @@ describe("service-context resolve honours per-tenant plugin enablement", () => {
     disabled.registry.registerService(PLUGIN_DB_ID, SERVICE_RUN_ID);
     const disabledErr = await disabled.handler
       .resolve({ secretRef: SECRET_BOUND, runId: SERVICE_RUN_ID })
-      .catch((e: Error) => e);
+      .then(rejectionNotExpected, rejectionAsError);
 
     vi.clearAllMocks();
 
@@ -216,7 +225,7 @@ describe("service-context resolve honours per-tenant plugin enablement", () => {
     unbound.registry.registerService(PLUGIN_DB_ID, SERVICE_RUN_ID);
     const unboundErr = await unbound.handler
       .resolve({ secretRef: SECRET_UNBOUND, runId: SERVICE_RUN_ID })
-      .catch((e: Error) => e);
+      .then(rejectionNotExpected, rejectionAsError);
 
     expect((disabledErr as InstanceType<typeof SecretsError>).code).toBe(
       (unboundErr as InstanceType<typeof SecretsError>).code,
@@ -247,7 +256,7 @@ describe("background-context resolve honours per-tenant plugin enablement", () =
     // The gate ran with the HOST-VALIDATED triggering company.
     expect(ensurePluginEnabledForCompany).toHaveBeenCalledWith(COMPANY_OWNER);
     expect(resolverFn).not.toHaveBeenCalled();
-    expect(registeredRunCount(BG_RUN_ID)).toBe(0);
+    expect(registeredRunCount()).toBe(0);
 
     const details = auditDetails();
     expect(details).toHaveLength(1);

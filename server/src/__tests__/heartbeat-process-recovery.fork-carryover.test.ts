@@ -57,10 +57,10 @@ const mockTerminateLocalService = vi.hoisted(() => vi.fn());
 const mockAdapterExecute = vi.hoisted(() =>
   vi.fn(async (_input?: unknown) => ({
     exitCode: 0,
-    signal: null,
+    signal: null as string | null,
     timedOut: false,
-    errorMessage: null,
-    summary: "Recovered stranded heartbeat work.",
+    errorMessage: null as string | null,
+    summary: "Recovered stranded heartbeat work." as string | undefined,
     provider: "test",
     model: "test-model",
   })),
@@ -610,7 +610,6 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
 
     await db.insert(environments).values({
       id: environmentId,
-      companyId: input.companyId,
       name: "Local test environment",
       driver: "local",
       status: "active",
@@ -1391,6 +1390,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         signal: "SIGTERM",
         timedOut: false,
         errorMessage: "process terminated by signal SIGTERM",
+        summary: undefined,
         provider: "test",
         model: "test-model",
       });
@@ -1446,6 +1446,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         signal: null,
         timedOut: false,
         errorMessage: "model_error: upstream provider rejected the request",
+        summary: undefined,
         provider: "test",
         model: "test-model",
       });
