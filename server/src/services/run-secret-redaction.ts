@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { heartbeatRuns } from "@paperclipai/db";
@@ -6,13 +5,17 @@ import { REDACTED_EVENT_VALUE } from "../redaction.js";
 import { getSecretProvider } from "../secrets/provider-registry.js";
 import type { StoredSecretVersionMaterial } from "../secrets/types.js";
 import { credentialAccessConnectionNameSql } from "./credential-access-visibility.js";
+import { secretValueMac } from "./secret-value-mac.js";
 
 const REGISTRY_KEY = "paperclipSecretRedactions";
 // Project only the registry: run contexts can contain megabytes of prompt data.
 const registrySnapshot = sql`jsonb_build_object('paperclipSecretRedactions', ${heartbeatRuns.contextSnapshot} -> 'paperclipSecretRedactions')`;
 
+// valueMac is a keyed MAC bound to the run id (dedupe key only). Entries written
+// before it existed carry fingerprintSha256 = sha256(value) instead (migration
+// 0476 strips it); an entry may also have neither. Redaction needs only material.
 type RegistryEntry = {
-  fingerprintSha256: string;
+  valueMac?: string;
   material: StoredSecretVersionMaterial;
 };
 
@@ -29,10 +32,14 @@ function registryEntries(contextSnapshot: unknown): RegistryEntry[] {
   return raw.flatMap((value) => {
     const entry = asRecord(value);
     const material = asRecord(entry?.material);
-    return typeof entry?.fingerprintSha256 === "string" && material
-      ? [{ fingerprintSha256: entry.fingerprintSha256, material }]
-      : [];
+    if (!material) return [];
+    return [{ ...(typeof entry?.valueMac === "string" ? { valueMac: entry.valueMac } : {}), material }];
   });
+}
+
+// Per-request resolve cache key: the MAC when present, else the encrypted material itself.
+function entryKey(entry: RegistryEntry): string {
+  return entry.valueMac ?? `material:${JSON.stringify(entry.material)}`;
 }
 
 function redactText(input: string, values: string[]) {
@@ -52,7 +59,7 @@ export function redactRegisteredSecretValues<T>(input: T, values: string[], cred
   if (!record) return input;
   return Object.fromEntries(
     Object.entries(record)
-      .filter(([key]) => key !== REGISTRY_KEY)
+      .filter(([key]) => key !== REGISTRY_KEY && key !== "nativeControllerRecovery" && key !== "nativeTaskSessionPublication" && key !== "legacyProcessSettlement")
       .map(([key, value]) => [key, key === "credentialAccess"
         ? (credentialConnectionName ? { connectionName: redactText(credentialConnectionName, values) } : {})
         : redactRegisteredSecretValues(value, values, credentialConnectionName)]),
@@ -64,14 +71,14 @@ export function createRunSecretRedactionRegistry(db: Db) {
 
   async function valuesForRuns(rows: Array<{ contextSnapshot: unknown }>) {
     const entries = rows.flatMap((row) => registryEntries(row.contextSnapshot));
-    const unique = new Map(entries.map((entry) => [entry.fingerprintSha256, entry]));
+    const unique = new Map(entries.map((entry) => [entryKey(entry), entry]));
     const values = await Promise.all(
       [...unique.values()].map((entry) => provider.resolveVersion({
         material: entry.material,
         externalRef: null,
       })),
     );
-    return values.sort((left, right) => right.length - left.length);
+    return [...new Set(values)].sort((left, right) => right.length - left.length);
   }
 
   async function valuesForRun(companyId: string, runId: string, viewerUserId: string | null) {
@@ -95,8 +102,10 @@ export function createRunSecretRedactionRegistry(db: Db) {
   }
 
   return {
+    redactionValuesForRun: async (companyId: string, runId: string) => valuesForRuns(await db
+      .select({ contextSnapshot: registrySnapshot }).from(heartbeatRuns)
+      .where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId)))),
     register: async (companyId: string, runId: string, value: string) => {
-      const fingerprintSha256 = createHash("sha256").update(value).digest("hex");
       await db.transaction(async (tx) => {
         const row = await tx.select({ contextSnapshot: heartbeatRuns.contextSnapshot })
           .from(heartbeatRuns)
@@ -104,11 +113,17 @@ export function createRunSecretRedactionRegistry(db: Db) {
           .for("update")
           .then((rows) => rows[0] ?? null);
         if (!row) throw new Error("Heartbeat run redaction registration failed");
-        if (registryEntries(row.contextSnapshot).some((entry) => entry.fingerprintSha256 === fingerprintSha256)) {
-          return;
+        const valueMac = secretValueMac("run-redaction", runId, value);
+        const existing = registryEntries(row.contextSnapshot);
+        if (existing.some((entry) => entry.valueMac === valueMac)) return;
+        // Entries without a MAC (old format) cannot be matched by key: compare the resolved value.
+        for (const entry of existing) {
+          if (entry.valueMac) continue;
+          const resolvedValue = await provider.resolveVersion({ material: entry.material, externalRef: null }).catch(() => null);
+          if (resolvedValue === value) return;
         }
         const prepared = await provider.createSecret({ value });
-        const entry: RegistryEntry = { fingerprintSha256, material: prepared.material };
+        const entry: RegistryEntry = { valueMac, material: prepared.material };
         const contextSnapshot = asRecord(row.contextSnapshot) ?? {};
         const currentEntries = Array.isArray(contextSnapshot[REGISTRY_KEY])
           ? contextSnapshot[REGISTRY_KEY]
@@ -131,10 +146,11 @@ export function createRunSecretRedactionRegistry(db: Db) {
       const resolved = new Map<string, Promise<string>>();
       const valuesByRun = new Map(await Promise.all(rows.map(async (row) => {
         const values = await Promise.all(registryEntries(row.contextSnapshot).map((entry) => {
-          let value = resolved.get(entry.fingerprintSha256);
+          const key = entryKey(entry);
+          let value = resolved.get(key);
           if (!value) {
             value = provider.resolveVersion({ material: entry.material, externalRef: null });
-            resolved.set(entry.fingerprintSha256, value);
+            resolved.set(key, value);
           }
           return value;
         }));

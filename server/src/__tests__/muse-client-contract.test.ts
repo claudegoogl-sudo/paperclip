@@ -13,14 +13,19 @@ vi.mock("../modules/external-agents/index.js", () => ({ museExternalAgents: () =
 vi.mock("../services/muse-identity.js", () => ({ museIdentity: () => ({}) }));
 vi.mock("../services/muse-receiver.js", () => ({ museReceiver: () => ({}) }));
 
+// Each case below spawns python3 (a cold interpreter plus the contract fixture), which is slow
+// when the host is loaded. The vitest default of 15 s (server/vitest.config.ts) timed out on a loaded
+// host, so the cases carry their own timeout, longer than the execFileSync one.
+const PYTHON_SPAWN_TEST_TIMEOUT_MS = 60_000;
+
 /** Execute the shipped Python client, with synthetic transport responses and private temporary state. */
 describe("personal Muse client durability", () => {
   it("preserves identities, private credentials, and input receipts across transport failures", () => {
     execFileSync("python3", [
       fileURLToPath(new URL("./fixtures/muse-client-contract.py", import.meta.url)),
       fileURLToPath(new URL("../services/scripts/v9/client.py", import.meta.url)),
-    ], { encoding: "utf8", timeout: 30_000 });
-  });
+    ], { encoding: "utf8", timeout: 45_000 });
+  }, PYTHON_SPAWN_TEST_TIMEOUT_MS);
 });
 
 
@@ -35,13 +40,13 @@ describe("Muse canonical multi-select compatibility", () => {
   const clientValid = (value: unknown) => JSON.parse(execFileSync("python3", ["-c",
     "import importlib.util,json,sys; sys.dont_write_bytecode=True; spec=importlib.util.spec_from_file_location('muse_validator',sys.argv[1]); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); print(json.dumps(module.input_response_valid(json.load(sys.stdin))))",
     fileURLToPath(new URL("../services/scripts/v9/client.py", import.meta.url)),
-  ], { input: JSON.stringify(value), encoding: "utf8", timeout: 5_000 })) as boolean;
+  ], { input: JSON.stringify(value), encoding: "utf8", timeout: 30_000 })) as boolean;
 
   it.each([64, 65, 128])("accepts all %s canonical selections without losing another question", count => {
     const value = response(Array.from({ length: count }, (_, index) => `choice-${index}`));
     expect(parsePaperclipQuestionResponse(questionSet, value)).toEqual(value);
     expect(clientValid(value)).toBe(true);
-  });
+  }, PYTHON_SPAWN_TEST_TIMEOUT_MS);
 
   it("retains duplicate and overflow rejection and canonical option-membership authority", () => {
     for (const selected of [Array.from({ length: 129 }, (_, index) => `choice-${index}`), ["choice-0", "choice-0"]]) {
@@ -52,7 +57,7 @@ describe("Muse canonical multi-select compatibility", () => {
     const unknown = response(["unknown-choice"]);
     expect(clientValid(unknown)).toBe(true); // Local journal validation has no persisted question set.
     expect(() => parsePaperclipQuestionResponse(questionSet, unknown)).toThrow(/unknown option/);
-  });
+  }, PYTHON_SPAWN_TEST_TIMEOUT_MS);
 });
 
 describe("Muse approval-aware setup",()=>{

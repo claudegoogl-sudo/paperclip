@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agentRuntimeState,
+  agentWakeupRequests,
   agentTaskSessions,
   agents,
   authUsers,
@@ -90,16 +91,67 @@ async function cleanupFixture(db: ReturnType<typeof createDb>) {
       `));
       return;
     } catch (error) {
+      // Each test file owns its own embedded Postgres cluster, so there is no
+      // cross-file lock contention. The contention is inside this file: a late
+      // heartbeat finalize write holds a lock the TRUNCATE (AccessExclusive)
+      // needs, while it waits for a lock the TRUNCATE already holds. Postgres
+      // aborts one side with 40P01 "deadlock detected". The failed TRUNCATE is
+      // atomic (nothing is deleted), so the retry is safe. The jittered backoff
+      // lets the late writer's transaction commit before the next attempt.
+      const code = (error as { code?: string; cause?: { code?: string } } | null)?.code
+        ?? (error as { cause?: { code?: string } } | null)?.cause?.code;
+      const message = error instanceof Error ? error.message : "";
+      const causeMessage = error instanceof Error && error.cause instanceof Error ? error.cause.message : "";
+      const isDeadlock =
+        code === "40P01" || message.includes("deadlock detected") || causeMessage.includes("deadlock detected");
       const isLateWriteRace =
         error instanceof Error &&
-        (error.message.includes("foreign key constraint") || error.message.includes("_fk"));
-      if (!isLateWriteRace || attempt === 9) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+        (message.includes("foreign key constraint") || message.includes("_fk"));
+      if (!(isLateWriteRace || isDeadlock) || attempt === 9) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100 + Math.floor(Math.random() * 100)));
     }
   }
 }
 
-async function waitForCondition(fn: () => Promise<boolean>, timeoutMs = 5_000) {
+// Polls until the heartbeat service has been quiet for QUIET_POLLS consecutive
+// polls (see afterEach). Bounded: it gives up after about 10 s and lets the
+// drain + the deadlock-tolerant cleanup below decide, so a stuck row never hangs
+// the suite.
+async function waitForHeartbeatQuiet(db: ReturnType<typeof createDb>) {
+  const QUIET_POLLS = 5;
+  let quietPolls = 0;
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const runs = await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns);
+    const activeRun = runs.some((run) => run.status === "queued" || run.status === "running");
+    const wakes = await db
+      .select({ status: agentWakeupRequests.status })
+      .from(agentWakeupRequests)
+      .where(inArray(agentWakeupRequests.status, ["queued", "claimed", "deferred_issue_execution"]));
+    const busyBackends = await db.execute<{ n: number }>(sql`
+      select count(*)::int as n
+      from pg_stat_activity
+      where datname = current_database()
+        and pid <> pg_backend_pid()
+        and backend_type = 'client backend'
+        and state is not null
+        and state <> 'idle'
+    `);
+    const busy = Number(busyBackends[0]?.n ?? 0) > 0;
+    if (!activeRun && wakes.length === 0 && !busy) {
+      quietPolls += 1;
+      if (quietPolls >= QUIET_POLLS) return;
+    } else {
+      quietPolls = 0;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+// Time-bound poll. The 30 s budget is for a loaded CI host (3 vCPU VPS): the first
+// heartbeat run in a file pays cold module-load and finalize costs that exceed a
+// 5 s budget there, which made the persist assertions fail on a slow machine and
+// pass on a fast one. It still returns as soon as the condition holds.
+async function waitForCondition(fn: () => Promise<boolean>, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await fn()) return true;
@@ -132,26 +184,26 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
     adapterPromptBundleKey = "bundle-A";
     observedRuntimeSessionParams.length = 0;
     runningProcesses.clear();
-    // Require several consecutive idle polls: a run's status flips to succeeded
-    // just before its finalize writes commit, so a single idle read is not proof
-    // the finalize tail has drained.
-    let idlePolls = 0;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const runs = await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns);
-      const active = runs.some((run) => run.status === "queued" || run.status === "running");
-      if (!active) {
-        idlePolls += 1;
-        if (idlePolls >= 3) break;
-      } else {
-        idlePolls = 0;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Wait until the heartbeat service is quiet for several consecutive polls.
+    // Run status alone is not proof: a run's status flips to succeeded just
+    // before its finalize writes commit, and the wake-queue / work-intent outbox
+    // and recovery paths can still write after that. Quiet means: no queued or
+    // running run, no pending wake request (queued, claimed or deferred), and no
+    // other backend of this database executing a statement or holding an open
+    // transaction (that last check covers write paths this test does not name).
+    await waitForHeartbeatQuiet(db);
+    // Drain the heartbeat service's own in-flight wakeups and run executions
+    // before the TRUNCATE. Run status alone is not enough: the finalize tail
+    // (session/runtime-state upserts, run events, activity log) can still hold
+    // row/relation locks after status flips, and that is what deadlocks with the
+    // TRUNCATE's AccessExclusive locks even when this file runs alone. The retry
+    // in cleanupFixture stays as a backstop.
+    await heartbeat.drainActiveRunExecutions();
     await cleanupFixture(db);
   });
 
   afterAll(async () => {
+    await heartbeat?.drainActiveRunExecutions();
     await tempDb?.cleanup();
   });
 
@@ -203,13 +255,14 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
     installAdapterMock();
     const run = await heartbeat.wakeup(agentId, { source: "on_demand", triggerDetail: "manual" });
     expect(run).not.toBeNull();
-    await waitForCondition(async () => {
+    const persisted = await waitForCondition(async () => {
       const [row] = await db
         .select({ params: agentRuntimeState.sessionParamsJson })
         .from(agentRuntimeState)
         .where(eq(agentRuntimeState.agentId, agentId));
       return (row?.params as Record<string, unknown> | null)?.promptBundleKey === expectedKey;
     });
+    expect(persisted, `system session params with promptBundleKey=${expectedKey} were not persisted in time`).toBe(true);
     await waitForNoActiveRuns();
     return run!;
   }
@@ -248,7 +301,7 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
       sessionId: "sys-session-1",
       promptBundleKey: "bundle-A",
     });
-  });
+  }, 90_000);
 
   it("surfaces a changed promptBundleKey on the next wake so the resume guard can bust the pinned session", async () => {
     const { agentId } = await seedAgent();
@@ -273,7 +326,7 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
       .from(agentRuntimeState)
       .where(eq(agentRuntimeState.agentId, agentId));
     expect(runtimeAfterSecond?.params).toMatchObject({ promptBundleKey: "bundle-B" });
-  });
+  }, 90_000);
 
   it("does not touch agent_runtime_state.session_params_json for per-issue runs (those persist in agent_task_sessions)", async () => {
     const { companyId, agentId } = await seedAgent();
@@ -297,13 +350,14 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
     expect(run).not.toBeNull();
     // The task-session upsert is the finalize write under test; wait for the row
     // rather than run status (status flips succeeded before the upsert commits).
-    await waitForCondition(async () => {
+    const taskSessionPersisted = await waitForCondition(async () => {
       const rows = await db
         .select({ id: agentTaskSessions.id })
         .from(agentTaskSessions)
         .where(eq(agentTaskSessions.agentId, agentId));
       return rows.length > 0;
     });
+    expect(taskSessionPersisted, "per-issue task session was not persisted in time").toBe(true);
     await waitForNoActiveRuns();
 
     // Per-issue params live in agent_task_sessions; the system-session column
@@ -320,5 +374,5 @@ describeEmbeddedPostgres("heartbeat system-session prompt-bundle resume params",
       .where(eq(agentTaskSessions.agentId, agentId));
     expect(taskSessions).toHaveLength(1);
     expect(taskSessions[0]?.params).toMatchObject({ promptBundleKey: "bundle-A" });
-  });
+  }, 90_000);
 });

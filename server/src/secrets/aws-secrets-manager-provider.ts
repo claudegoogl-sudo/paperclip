@@ -13,7 +13,7 @@ import type {
   SecretProviderWriteContext,
   StoredSecretVersionMaterial,
 } from "./types.js";
-import { SecretProviderClientError } from "./types.js";
+import { SECRET_VALUE_MAC_PENDING, SecretProviderClientError } from "./types.js";
 
 const AWS_SECRETS_MANAGER_SCHEME = "aws_secrets_manager_v1";
 const DEFAULT_PREFIX = "paperclip";
@@ -840,7 +840,11 @@ function asAwsSecretsManagerMaterial(value: StoredSecretVersionMaterial): AwsSec
 function classifyAwsProviderError(message: string): SecretProviderClientErrorCode {
   if (/ResourceExistsException|AlreadyExists/i.test(message)) return "conflict";
   if (/ResourceNotFoundException|NotFound/i.test(message)) return "not_found";
-  if (/AccessDeniedException|AccessDenied|UnrecognizedClientException|InvalidClientTokenId|not authorized/i.test(message)) {
+  if (
+    /AccessDeniedException|AccessDenied|CredentialsProviderError|Could not load credentials|credential provider chain|UnrecognizedClientException|InvalidClientTokenId|ExpiredTokenException|InvalidSignatureException|SignatureDoesNotMatch|not authorized/i.test(
+      message,
+    )
+  ) {
     return "access_denied";
   }
   if (/Throttl|TooManyRequests|RequestLimitExceeded|Rate exceeded/i.test(message)) return "throttled";
@@ -870,6 +874,9 @@ function awsProviderSafeMessage(code: SecretProviderClientErrorCode): string {
 }
 
 function normalizeAwsError(operation: string, error: unknown): never {
+  if (error instanceof SecretProviderClientError) {
+    throw error;
+  }
   const rawMessage = error instanceof Error ? error.message : String(error);
   const code = classifyAwsProviderError(rawMessage);
   throw new SecretProviderClientError({
@@ -1123,7 +1130,6 @@ export function createAwsSecretsManagerProvider(
     async createSecret(input) {
       const config = resolveConfig(input.providerConfig);
       const gateway = resolveGateway(config);
-      const valueSha256 = sha256Hex(input.value);
       const secretId = buildManagedSecretId(config, input.context);
 
       try {
@@ -1140,8 +1146,8 @@ export function createAwsSecretsManagerProvider(
         const normalizedSecretId = created.ARN ?? created.Name ?? secretId;
         return {
           material: createManagedMaterial(normalizedSecretId, created.VersionId ?? null),
-          valueSha256,
-          fingerprintSha256: valueSha256,
+          valueSha256: SECRET_VALUE_MAC_PENDING,
+          fingerprintSha256: SECRET_VALUE_MAC_PENDING,
           externalRef: normalizedSecretId,
           providerVersionRef: created.VersionId ?? null,
         };
@@ -1152,7 +1158,6 @@ export function createAwsSecretsManagerProvider(
     async createVersion(input) {
       const config = resolveConfig(input.providerConfig);
       const gateway = resolveGateway(config);
-      const valueSha256 = sha256Hex(input.value);
       const secretId = resolveManagedSecretRef({
         config,
         context: input.context,
@@ -1168,8 +1173,8 @@ export function createAwsSecretsManagerProvider(
         const normalizedSecretId = created.ARN ?? created.Name ?? secretId;
         return {
           material: createManagedMaterial(normalizedSecretId, created.VersionId ?? null),
-          valueSha256,
-          fingerprintSha256: valueSha256,
+          valueSha256: SECRET_VALUE_MAC_PENDING,
+          fingerprintSha256: SECRET_VALUE_MAC_PENDING,
           externalRef: normalizedSecretId,
           providerVersionRef: created.VersionId ?? null,
         };
@@ -1203,7 +1208,6 @@ export function createAwsSecretsManagerProvider(
         // Material keeps versionId null so resolution keeps tracking AWSCURRENT and
         // out-of-band rotations done directly in AWS still flow through.
         const prepared = createExternalReferenceMaterial(normalizedSecretId, null);
-        const valueSha256 = sha256Hex(input.value);
         return {
           ...prepared,
           material: {
@@ -1211,8 +1215,8 @@ export function createAwsSecretsManagerProvider(
             lastWrittenVersionId: created.VersionId ?? null,
             previousCurrentVersionId: previous.VersionId ?? null,
           },
-          valueSha256,
-          fingerprintSha256: valueSha256,
+          valueSha256: SECRET_VALUE_MAC_PENDING,
+          fingerprintSha256: SECRET_VALUE_MAC_PENDING,
         };
       } catch (error) {
         normalizeAwsError("updateExternalSecretValue", error);

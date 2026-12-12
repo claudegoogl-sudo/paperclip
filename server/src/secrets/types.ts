@@ -25,6 +25,14 @@ export interface SecretProviderValidationResult {
   warnings: string[];
 }
 
+/**
+ * Providers put this in valueSha256/fingerprintSha256 for a managed value write.
+ * They do not know the secret id; the caller binds a keyed MAC (see
+ * services/secret-value-mac.ts). Never a digest of the value, and a row that
+ * still holds it fails closed in the one verifier.
+ */
+export const SECRET_VALUE_MAC_PENDING = "pending-value-mac";
+
 export interface PreparedSecretVersion {
   material: StoredSecretVersionMaterial;
   valueSha256: string;

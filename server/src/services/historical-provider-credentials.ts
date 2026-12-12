@@ -1,13 +1,13 @@
-import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { companySecrets, companySecretVersions, type Db } from "@paperclipai/db";
 import type { SandboxEnvironmentConfig } from "@paperclipai/shared";
 import { collectSecretRefPaths, isUuidSecretRef, parseSecretRefBindingObject, readConfigValueAtPath, writeConfigValueAtPath } from "./json-schema-secret-refs.js";
 import { secretService } from "./secrets.js";
+import { secretValueMacMatches } from "./secret-value-mac.js";
 
 /** A 404 under replacement credentials says nothing about the old resource.
  * Legacy leases did not record a secret-version manifest. Only an unrotated
- * initial version whose resolved bytes still match its immutable hash can
+ * initial version whose resolved bytes still match its immutable keyed MAC can
  * establish their credential identity. Other histories need explicit evidence.
  * Normal cleanup resolution and run-continuation rules remain unchanged. */
 export async function historicalProviderCredentials(db: Db, companyId: string,
@@ -31,7 +31,9 @@ export async function historicalProviderCredentials(db: Db, companyId: string,
           WHERE other_version.secret_id = ${companySecrets.id} AND other_version.version <> 1)`));
     if (!version) return undefined;
     const value = await secretService(db).resolveSecretValueForSandboxCleanup(companyId, ref, 1, { ...context, configPath: path });
-    if (createHash("sha256").update(value).digest("hex") !== version.hash) return undefined;
+    // Keyed MAC bound to the secret id. A pre-MAC sha256 or the migration's
+    // legacy marker cannot be verified, so it fails closed like a mismatch.
+    if (!secretValueMacMatches("value", ref, value, version.hash)) return undefined;
     resolved = writeConfigValueAtPath(resolved, path, value);
   }
   if (resolved.provider === "daytona" && (typeof resolved.apiKey !== "string" ||

@@ -197,3 +197,107 @@ The last of those was proved the same way: adding a fabricated
 confirming `check:migrations` exits 1 naming that exact pair. All three
 assertions run inside `runMigrationSafetyCheck`, so they share the single CI step
 the rest of the lint already occupies rather than needing a new one.
+
+## v2026.1117.0 sync: provisional rejections re-reviewed
+
+The 1117 upstream sync added 37 rejection entries (186 columns) with the
+provisional reason "not read as an authorization predicate ... needs a security
+review". That text was a placeholder to make the totality check pass, and it left
+the migration lint blind to whatever those columns really are. Every column was
+re-checked against non-test consumers in `server/src` and `packages`
+(`rg` for the table property in WHERE, comparison and actor-build positions).
+
+Moved to `SECURITY_POSTURE_COLUMNS` (9 pairs):
+
+| Column | Consumer | Dangerous direction |
+| --- | --- | --- |
+| `projects.git_authorization_grant_id`, `.git_authorized_by_user_id` | `project-git-authorization.ts` picks the GitHub grant for private clones and builds the board actor from them | another user's grant or id; NULL fails closed |
+| `mcp_oauth_grants.revocation_revision`, `.revocation_index_receipt`, `mcp_oauth_tokens.revocation_revision` | `revocation-index-sync.ts`, `idle-wake-proof.ts` | revision or receipt detached from the tokens table, so the revocation index stops reflecting revoked tokens |
+| `tool_mcp_gateway_tokens.responsible_user_id` | `tool-gateway.ts` builds `onBehalfOfUserId` from it on every call | another user's id |
+| `budget_resume_claims.actor_user_id`, `.actor_source` | `budget-resume-continuation.ts` passes them to the task retry as the actor | another user's id; NULL drops provenance |
+| `chat_voice_inbound_calls.provider_account_id` | `voice-inbound-service.ts` compares it to the account of the endpoint credential | NULL or another account |
+
+The remaining entries keep a rejection, with a per-table claim in place of the
+placeholder. These classes were judgment calls and are open to a different ruling
+by the security reviewer:
+
+- Concurrency quotas (`execution_admissions`, `project_task_execution_policies`)
+  and lease/fence liveness (`controller_instances`, `native_run_finalizations`,
+  `heartbeat_runs`) are treated as availability controls, in line with
+  `routines.concurrency_policy` above.
+- `native_provider_artifacts.upload_token` is a process-local compare-and-swap
+  nonce, not a bearer credential.
+- `issues.origin_issue_id` is audit provenance; the reader re-checks `issue:read`.
+- Tenancy keys (`company_id`, `agent_id`, ...) stay in the deferred tenancy-key
+  rule shape.
+
+## Client-mirror outbox and state re-reviewed (PLA-13849 review note)
+
+`mcp_oauth_client_changes` (`operation`, `revision`) and `mcp_oauth_client_mirror_state`
+(`enabled`, `remote_responsibility`, `receipt`, `revision`, `device_cutover_stack_id`,
+`device_cutover_at`) were first rejected as delivery bookkeeping. They are now registered.
+
+- The front door that consumes the mirror is not in this repository, so "the remote
+  re-checks the client against the grant" cannot be shown from the source here. The
+  mirrored fields (client id, redirect URIs, grant types) are what an authorization
+  front door validates against, so the safe reading is that the mirror is a predicate.
+- `operation` is the only carrier of a local client deletion to the front door.
+  The publisher throws on an `upsert` row whose client is gone, which recovers with a
+  full resync, but that is an incidental guard and not a reason to leave the column unlinted.
+- `remote_responsibility = false` with a NULL or retired `receipt` reads as "absent" in
+  `idle-client-mirror.ts`, and `client-mirror-sync.ts` then never sends `disable`. The
+  earlier claim that a flatten fails toward "blocked" was wrong for this pair.
+- `device_cutover_*` is read by `requiresMcpDeviceBroker()` to decide whether device
+  requests are brokered by the front door.
+- Still rejected, with a reason: `mcp_oauth_client_changes.client_id` (primary key) and
+  `mcp_oauth_client_mirror_state.id` (singleton key with a check constraint).
+
+## Security review of the 186 provisional columns (PLA-14190, applied in PLA-14191)
+
+The security review of the 186 columns found five more predicates, two wrong reasons,
+and one table outside the 186 that still carried the provisional text.
+
+Registered (12 pairs):
+
+| Column | Consumer | Dangerous direction |
+| --- | --- | --- |
+| `mcp_attachment_uploads.cleanup_verified_at` | `public-mcp/file-transfers.ts` refuses an upload PUT and receipt for a cleaned upload | NULL (the permissive value). Low: set together with `cleaned_at` |
+| `sandbox_creation_operations.config` | recovery re-resolves its secret refs and gives them to the plugin worker | a ref to another secret |
+| `sandbox_creation_operations.metadata` | `creationCredentialHashes` is the credential identity pin; `sandboxProviderPlugin` is a recovery gate | `{}` or NULL disarms both |
+| `sandbox_creation_operations.plugin_id`, `.driver_key` | pick the worker and driver that receive the resolved credentials | another plugin or driver |
+| `muse_credentials.token_hash`, `.kind`, `.binding_id` | `muse-identity.ts` `authenticate()` finds the credential and builds the subject from them | another credential's hash, another kind, another binding |
+| `muse_credentials.revoked_at`, `.consumed_at`, `.expires_at` | `authenticate()` requires NULL, NULL and a future value; a refresh replay sets `revoked_at` | NULL or far future revives a revoked, consumed or expired credential |
+| `muse_credentials.binding_generation` | compared with the binding generation (`muse-identity.ts:241`) | the current generation re-admits fenced credentials |
+
+Reason text corrected, classification unchanged: `native_runner_checkpoints.material`
+(the header part can hold a plaintext retirement marker that is a deny gate; a flatten
+fails closed because decrypt then fails) and `issues.origin_issue_id` (read in
+`routes/issues.ts` only after `decideIssueAccess(issue:read)` on the source issue).
+`muse_credentials` keeps `id`, `created_at` and `company_id` as reasoned rejections.
+`family_id` was moved to a registered predicate in PLA-14197: the PLA-14194 review found
+that a replay revokes by `family_id`, so a wrong value revokes the wrong chain.
+
+## External-agent runtime tables (PLA-14194 review, applied in PLA-14197)
+
+The 1106 sync left 400 columns in 41 tables classified as "not a predicate" without a
+review. The security review (PLA-14194) classified them. This part covers the 13
+external-agent runtime tables (`muse_*`, `dot_*`, `grok_bot_*`, `external_agent_holds`):
+92 predicates and 80 non-predicates.
+
+- Registered: 84 predicate columns. The 8 `muse_credentials` predicates were already
+  registered (above). Each reason names the consumer and the dangerous value.
+  - Fences and generations: `binding_generation`, `controller_generation`, `revision`,
+    `routine_revision`, `generation`.
+  - Expiry and revocation marks: `expires_at`, `accept_by`, `revoked_at`, `ticket_expires_at`,
+    `qualification_expires_at`, `cleanup_expires_at`, `challenge_expires_at`.
+  - State gates: `status`, `recovery_required_at`, `released_at`, `worker_unknown`,
+    `native_effects_unknown`, `verified_at`, `paired_at`.
+  - Ownership and credential identity: `agent_id`, `binding_id`, `operator_id`, `grant_id`,
+    `secret_id`, `secret_version`, `ticket_hash`, `challenge_hash`.
+- Sensitive as well as predicate: `muse_agent_bindings.ticket_hash`,
+  `grok_bot_dispatches.challenge_hash`, `muse_mailbox_items.references`. They hold
+  sha256 of random values or nonce material, not low-entropy credentials.
+- Rejected with a reviewed reason: 77 columns (row ids, `company_id` tenancy keys,
+  timestamps, display and telemetry fields, dedupe and idempotency keys, evidence rows of
+  `muse_receiver_contact_buckets`). The `UNREVIEWED` text is gone from these tables.
+- Lint only. No runtime code changed. The other tables of the 400 columns are separate parts of PLA-14194.

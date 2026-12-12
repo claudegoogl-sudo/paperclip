@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { REDACTED_EVENT_VALUE } from "../redaction.js";
 import type { Db } from "@paperclipai/db";
@@ -7,6 +8,11 @@ import { createRunSecretRedactionRegistry, redactRegisteredSecretValues } from "
 const secret = "q2a-exact-secret-value";
 
 describe("registered run secret redaction", () => {
+  it("omits host-only legacy settlement receipts from full and nested run responses", () => {
+    const proof = { schema: "paperclip.legacy-process-settlement.v1", processPid: 42 };
+    expect(redactRegisteredSecretValues({ id: "run", legacyProcessSettlement: proof,
+      nested: [{ legacyProcessSettlement: proof, status: "failed" }] }, [])).toEqual({ id: "run", nested: [{ status: "failed" }] });
+  });
   it("strips private credential fields and denies names unless the caller supplies an authorized projection", () => {
     const input = { resultJson: { configurationIncomplete: {
       credentialAccess: { connectionName: "private name", grantId: "private grant", secret: "private value" },
@@ -87,11 +93,17 @@ describe("registered run secret redaction", () => {
   });
 });
 
-const { resolveVersion } = vi.hoisted(() => ({ resolveVersion: vi.fn(async ({ material }) => material.value as string) }));
-vi.mock("../secrets/provider-registry.js", () => ({ getSecretProvider: () => ({ resolveVersion }) }));
+const { resolveVersion, createSecret } = vi.hoisted(() => ({
+  resolveVersion: vi.fn(async ({ material }) => material.value as string),
+  createSecret: vi.fn(async ({ value }: { value: string }) => ({ material: { value }, valueSha256: "pending-value-mac" })),
+}));
+vi.mock("../secrets/provider-registry.js", () => ({ getSecretProvider: () => ({ resolveVersion, createSecret }) }));
 
 describe("batched run secret redaction", () => {
-  beforeEach(() => { resolveVersion.mockClear(); });
+  beforeEach(() => {
+    resolveVersion.mockClear(); createSecret.mockClear();
+    vi.stubEnv("PAPERCLIP_SECRETS_MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
+  });
 
   function fixture(rows: unknown[]) {
     const where = vi.fn(async (_predicate: import("drizzle-orm").SQL | undefined) => rows);
@@ -109,7 +121,7 @@ describe("batched run secret redaction", () => {
     expect(result.every(run => run.stdoutExcerpt === REDACTED_EVENT_VALUE)).toBe(true);
     expect(result[0].contextSnapshot).toEqual({});
     const dialect = new PgDialect();
-    const predicate = dialect.sqlToQuery(where.mock.calls[0][0]);
+    const predicate = dialect.sqlToQuery(where.mock.calls[0][0]!);
     expect(predicate.params).toContain("company-1");
     expect(predicate.sql).toContain('"company_id"');
     expect(dialect.sqlToQuery(select.mock.calls[0][0].contextSnapshot).sql).toContain("-> 'paperclipSecretRedactions'");
@@ -131,5 +143,57 @@ describe("batched run secret redaction", () => {
     expect(select).not.toHaveBeenCalled();
     resolveVersion.mockRejectedValueOnce(new Error("unavailable"));
     await expect(registry.redactForRuns("company", [{ id: "a", text: secret }])).rejects.toThrow("unavailable");
+  });
+
+  // register() against an in-memory heartbeat_runs row.
+  function registerFixture(contextSnapshot: Record<string, unknown>) {
+    const row = { contextSnapshot };
+    const update = vi.fn((patch: { contextSnapshot: Record<string, unknown> }) => ({ where: async () => { row.contextSnapshot = patch.contextSnapshot; } }));
+    const tx = {
+      select: () => ({ from: () => ({ where: () => ({ for: async () => [row] }) }) }),
+      update: () => ({ set: update }),
+    };
+    const db = { transaction: async (callback: (tx: unknown) => Promise<unknown>) => callback(tx) } as unknown as Db;
+    return { registry: createRunSecretRedactionRegistry(db), row, update };
+  }
+  const sha = createHash("sha256").update(secret).digest("hex");
+  const entriesOf = (row: { contextSnapshot: Record<string, unknown> }) => row.contextSnapshot.paperclipSecretRedactions as Array<Record<string, unknown>>;
+
+  it("registers the same value twice as one entry keyed by a run-bound MAC, never sha256(value)", async () => {
+    const { registry, row, update } = registerFixture({});
+    await registry.register("company", "run-1", secret);
+    await registry.register("company", "run-1", secret);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(entriesOf(row)).toHaveLength(1);
+    expect(entriesOf(row)[0]!.valueMac).toMatch(/^hmac-sha256-v1:[0-9a-f]{64}$/);
+    expect(entriesOf(row)[0]).not.toHaveProperty("fingerprintSha256");
+    expect(JSON.stringify(entriesOf(row)[0]!.valueMac)).not.toContain(sha);
+    // another run registers the same value under an unrelated MAC
+    const other = registerFixture({});
+    await other.registry.register("company", "run-2", secret);
+    expect(entriesOf(other.row)[0]!.valueMac).not.toBe(entriesOf(row)[0]!.valueMac);
+  });
+
+  it("dedupes against old entries (sha256 key, or no key) by resolved value", async () => {
+    for (const legacy of [{ fingerprintSha256: sha, material: { value: secret } }, { material: { value: secret } }]) {
+      const { registry, row, update } = registerFixture({ paperclipSecretRedactions: [legacy] });
+      await registry.register("company", "run-1", secret);
+      expect(update).not.toHaveBeenCalled();
+      expect(entriesOf(row)).toHaveLength(1);
+    }
+    const { registry, row } = registerFixture({ paperclipSecretRedactions: [{ fingerprintSha256: "x", material: { value: "another-value" } }] });
+    await registry.register("company", "run-1", secret);
+    expect(entriesOf(row)).toHaveLength(2);
+  });
+
+  it("still redacts through old-format registry entries and entries without a key", async () => {
+    const rows = [{ id: "a", contextSnapshot: { paperclipSecretRedactions: [
+      { fingerprintSha256: sha, material: { value: secret } },
+      { material: { value: "keyless-secret" } },
+      { valueMac: "hmac-sha256-v1:abc", material: { value: "new-format-secret" } },
+    ] } }];
+    const { registry } = fixture(rows);
+    const [run] = await registry.redactForRuns("company", [{ id: "a", text: `${secret} keyless-secret new-format-secret` }]);
+    expect(run!.text).toBe(`${REDACTED_EVENT_VALUE} ${REDACTED_EVENT_VALUE} ${REDACTED_EVENT_VALUE}`);
   });
 });

@@ -76,6 +76,10 @@ test("execute renders prompt API base from adapter env PAPERCLIP_API_URL", async
       },
       config: {
         hermesCommand: cliPath,
+        // Pin an allowlisted provider: with provider "auto" and no bound bridge
+        // key the default-deny key gate refuses to spawn (see the sibling test
+        // below). This test is about the prompt API base, not the key posture.
+        provider: "anthropic",
         env: {
           PAPERCLIP_API_URL: { type: "plain", value: "http://127.0.0.1:3101" },
         },
@@ -93,6 +97,40 @@ test("execute renders prompt API base from adapter env PAPERCLIP_API_URL", async
     } else {
       process.env.PAPERCLIP_API_URL = originalApiUrl;
     }
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("execute with provider auto and no bridge key still refuses to spawn (default-deny gate stays closed)", async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), "hermes-auto-deny-"));
+  const cliPath = path.join(tempDir, "fake-hermes");
+  const argvPath = path.join(tempDir, "argv.txt");
+  const logs: string[] = [];
+
+  try {
+    await writeFile(
+      cliPath,
+      ["#!/bin/sh", `printf '%s\\n' "$@" > ${JSON.stringify(argvPath)}`, "printf 'done\\n'", ""].join("\n"),
+      "utf8",
+    );
+    await chmod(cliPath, 0o755);
+
+    await expect(
+      execute({
+        runId: "run-test",
+        agent: { id: "agent-test", name: "Hermes Test Agent", companyId: "company-test" },
+        config: { hermesCommand: cliPath, provider: "auto" },
+        runtime: {},
+        onLog: async (_stream: string, chunk: string) => {
+          logs.push(chunk);
+        },
+      } as any),
+    ).rejects.toThrow(/Refusing to spawn/);
+
+    expect(logs.join("")).toContain("not on the internal provider allowlist");
+    // The child was never started.
+    await expect(readFile(argvPath, "utf8")).rejects.toThrow();
+  } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
 });
