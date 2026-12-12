@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installDatabaseWorkSignals } from "../../../packages/db/src/work-signals.js";
-import { registerActivityGatedWork } from "../services/activity-gated-work.js";
+import { registerActivityGatedWork, type ActivityGatedRunResult } from "../services/activity-gated-work.js";
 import { createDeliveryWorkCoordinator } from "../services/delivery-work-coordinator.js";
 import { DELIVERY_QUEUES } from "../services/delivery-work-notifications.js";
 import { beginIdleTrackedWork, idleWorkSnapshot } from "../services/task-admission.js";
@@ -19,7 +19,7 @@ function setup() {
   const canRun = vi.fn(() => true), canReconcile = vi.fn(() => true);
   const coordinator = createDeliveryWorkCoordinator({ owner, canRun, canReconcile, onError: vi.fn() });
   coordinators.push(coordinator);
-  const run = vi.fn(async (): Promise<unknown> => ({}));
+  const run = vi.fn(async (): Promise<ActivityGatedRunResult> => ({}));
   const onError = vi.fn();
   return { coordinator, execute, canRun, canReconcile, run, onError };
 }
@@ -88,7 +88,7 @@ describe("activity gated work", () => {
   it("keeps activity that arrives while a run is in progress, even when the run outlasts the interval", async () => {
     const s = setup();
     let release!: () => void;
-    s.run.mockImplementationOnce(() => new Promise<unknown>(resolve => { release = () => resolve({}); }));
+    s.run.mockImplementationOnce(() => new Promise<ActivityGatedRunResult>(resolve => { release = () => resolve({}); }));
     const worker = register(s);
     await vi.advanceTimersByTimeAsync(0);
     expect(s.run).toHaveBeenCalledOnce();
