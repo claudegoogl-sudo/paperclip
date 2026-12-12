@@ -393,6 +393,7 @@ describeDatabase("assembled maintenance server production wiring", () => {
       await server.drain();
       for (let step = 0; step < 3; step++) { await server.advance(30_000); await server.settled(10); }
       await server.resume(); await server.settled();
+      await settleBootSweeps(server); // the fixture writes above are real activity: each sweep runs once more, then stays quiet
       const resumed = server.proxy.queries.length;
       for (let step = 0; step < 240; step++) { await server.advance(30_000); await server.settled(10); }
       expect(server.proxy.queries.length).toBe(resumed);
