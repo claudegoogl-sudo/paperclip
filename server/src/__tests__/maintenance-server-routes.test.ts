@@ -52,7 +52,7 @@ async function settleClock(server: Awaited<ReturnType<typeof startMaintenanceSer
 // Let that single run happen before the quiet baseline. The quiet windows then
 // prove that the sweeps do not re-arm themselves or each other.
 async function settleBootSweeps(server: Awaited<ReturnType<typeof startMaintenanceServer>>) {
-  for (let step = 0; step < 120; step++) { await server.advance(60_000); await server.settled(10); }
+  for (let step = 0; step < 240; step++) { await server.advance(30_000); await server.settled(10); }
 }
 function receipt(queries: Array<{ protocol: string; sql: string; fingerprint: string }>) {
   const groups = new Map<string, { fingerprint: string; protocol: string; calls: number; tables: string[] }>();
