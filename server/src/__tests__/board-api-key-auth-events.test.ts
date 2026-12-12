@@ -35,6 +35,7 @@ describeEmbeddedPostgres("board API key auth events", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
   const operatorUserId = "operator-user-auth-events";
+  const keyExpiry = () => new Date(Date.now() + 24 * 60 * 60 * 1000);
 
   function buildApp(options?: { trustedProxies?: string[] }) {
     const app = express();
@@ -87,7 +88,12 @@ describeEmbeddedPostgres("board API key auth events", () => {
 
   it("logs a success event with method, route, and key id -- no secret material", async () => {
     const boardAuth = boardAuthService(db);
-    const created = await boardAuth.createNamedBoardApiKey({ userId: operatorUserId, name: "success-key" });
+    const created = await boardAuth.createNamedBoardApiKey({
+      userId: operatorUserId,
+      name: "success-key",
+      expiresAt: keyExpiry(),
+      scope: { kind: "standard" },
+    });
     const app = buildApp();
 
     const res = await request(app).get("/api/ping").set("Authorization", `Bearer ${created.token}`);
@@ -104,7 +110,12 @@ describeEmbeddedPostgres("board API key auth events", () => {
 
   it("logs a revoked-key attempt as outcome=revoked, attributed to the key id", async () => {
     const boardAuth = boardAuthService(db);
-    const created = await boardAuth.createNamedBoardApiKey({ userId: operatorUserId, name: "revoked-key" });
+    const created = await boardAuth.createNamedBoardApiKey({
+      userId: operatorUserId,
+      name: "revoked-key",
+      expiresAt: keyExpiry(),
+      scope: { kind: "standard" },
+    });
     await boardAuth.revokeBoardApiKey(created.id, { userId: operatorUserId, revokedVia: "board_api_key_lifecycle" });
     const app = buildApp();
 
@@ -121,6 +132,7 @@ describeEmbeddedPostgres("board API key auth events", () => {
       userId: operatorUserId,
       name: "expired-key",
       expiresAt: new Date(Date.now() - 60_000),
+      scope: { kind: "standard" },
     });
     const app = buildApp();
 
@@ -148,7 +160,12 @@ describeEmbeddedPostgres("board API key auth events", () => {
 
   it("documented per-key/date-range query returns the expected rows", async () => {
     const boardAuth = boardAuthService(db);
-    const created = await boardAuth.createNamedBoardApiKey({ userId: operatorUserId, name: "query-key" });
+    const created = await boardAuth.createNamedBoardApiKey({
+      userId: operatorUserId,
+      name: "query-key",
+      expiresAt: keyExpiry(),
+      scope: { kind: "standard" },
+    });
     const app = buildApp();
     await request(app).get("/api/ping").set("Authorization", `Bearer ${created.token}`);
     await boardAuth.revokeBoardApiKey(created.id, { userId: operatorUserId, revokedVia: "board_api_key_lifecycle" });
@@ -217,7 +234,12 @@ describeEmbeddedPostgres("board API key auth events", () => {
 
   it("caps attacker-chosen fields at insert (user agent 256, route 512)", async () => {
     const boardAuth = boardAuthService(db);
-    const created = await boardAuth.createNamedBoardApiKey({ userId: operatorUserId, name: "truncate-key" });
+    const created = await boardAuth.createNamedBoardApiKey({
+      userId: operatorUserId,
+      name: "truncate-key",
+      expiresAt: keyExpiry(),
+      scope: { kind: "standard" },
+    });
     const app = buildApp();
 
     const longPad = "a".repeat(600);
@@ -236,7 +258,12 @@ describeEmbeddedPostgres("board API key auth events", () => {
 
   it("records the socket peer, not a spoofed X-Forwarded-For, when no allowlist is set", async () => {
     const boardAuth = boardAuthService(db);
-    const created = await boardAuth.createNamedBoardApiKey({ userId: operatorUserId, name: "spoof-key" });
+    const created = await boardAuth.createNamedBoardApiKey({
+      userId: operatorUserId,
+      name: "spoof-key",
+      expiresAt: keyExpiry(),
+      scope: { kind: "standard" },
+    });
     const app = buildApp();
 
     const res = await request(app)
@@ -254,7 +281,12 @@ describeEmbeddedPostgres("board API key auth events", () => {
 
   it("derives the client hop from XFF only when the peer is an allowlisted proxy", async () => {
     const boardAuth = boardAuthService(db);
-    const created = await boardAuth.createNamedBoardApiKey({ userId: operatorUserId, name: "allowlist-key" });
+    const created = await boardAuth.createNamedBoardApiKey({
+      userId: operatorUserId,
+      name: "allowlist-key",
+      expiresAt: keyExpiry(),
+      scope: { kind: "standard" },
+    });
     // The supertest peer connects over loopback; declaring loopback allowlisted
     // is the operator statement under test.
     const app = buildApp({ trustedProxies: ["127.0.0.1", "::1", "::ffff:127.0.0.1"] });

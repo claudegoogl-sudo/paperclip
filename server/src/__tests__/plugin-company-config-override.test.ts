@@ -95,6 +95,10 @@ describeEmbeddedPostgres("pluginRegistryService.upsertCompanyConfigOverride", ()
         id: pluginKey,
         version: "0.0.0",
         displayName: "Test plugin",
+        description: "Test plugin",
+        author: "Test",
+        categories: [],
+        capabilities: [],
         apiVersion: 1,
         entrypoints: { worker: "worker.js" },
         instanceConfigSchema: MANIFEST_SCHEMA,
@@ -240,6 +244,7 @@ describeEmbeddedPostgres("pluginRegistryService.upsertCompanyConfigOverride", ()
     const registry = pluginRegistryService(db);
 
     await registry.upsertConfig(pluginId, companyA, {
+      companyId: companyA,
       configJson: { githubPatSecretId: secretA, label: "ignore-me" },
     });
 
@@ -255,6 +260,7 @@ describeEmbeddedPostgres("pluginRegistryService.upsertCompanyConfigOverride", ()
 
     // Re-running the same save is idempotent (no duplicate/zombie rows).
     await registry.upsertConfig(pluginId, companyA, {
+      companyId: companyA,
       configJson: { githubPatSecretId: secretA, label: "ignore-me" },
     });
     expect(await bindingsFor(pluginId)).toHaveLength(1);
@@ -271,6 +277,7 @@ describeEmbeddedPostgres("pluginRegistryService.upsertCompanyConfigOverride", ()
 
     // Seed the company config with Platform-shape defaults.
     await registry.upsertConfig(pluginId, companyA, {
+      companyId: companyA,
       configJson: { defaultBranch: "main", githubPatSecretId: "00000000-0000-0000-0000-000000000000" },
     });
     await registry.upsertCompanyConfigOverride(pluginId, companyA, {
@@ -313,7 +320,7 @@ describeEmbeddedPostgres("pluginRegistryService.upsertCompanyConfigOverride", ()
       // Settings lived in the override, then were moved to the base config,
       // then the override was cleared.
       await registry.upsertCompanyConfigOverride(pluginId, companyA, { githubPatSecretId: ref });
-      await registry.upsertConfig(pluginId, companyA, { configJson: { githubPatSecretId: ref } });
+      await registry.upsertConfig(pluginId, companyA, { companyId: companyA, configJson: { githubPatSecretId: ref } });
       await registry.deleteCompanyConfigOverride(pluginId, companyA);
 
       expect(await bindingAt(pluginId, companyA)).toMatchObject({ secretId: real.id });
@@ -330,7 +337,7 @@ describeEmbeddedPostgres("pluginRegistryService.upsertCompanyConfigOverride", ()
       const pluginId = await seedPlugin();
       const registry = pluginRegistryService(db);
 
-      await registry.upsertConfig(pluginId, companyA, { configJson: { githubPatSecretId: baseSecret } });
+      await registry.upsertConfig(pluginId, companyA, { companyId: companyA, configJson: { githubPatSecretId: baseSecret } });
       await registry.upsertCompanyConfigOverride(pluginId, companyA, { githubPatSecretId: overrideSecret });
       expect(await bindingAt(pluginId, companyA)).toMatchObject({ secretId: overrideSecret });
 
@@ -344,7 +351,7 @@ describeEmbeddedPostgres("pluginRegistryService.upsertCompanyConfigOverride", ()
       const pluginId = await seedPlugin();
       const registry = pluginRegistryService(db);
 
-      await registry.upsertConfig(pluginId, companyA, { configJson: { label: "no-secret" } });
+      await registry.upsertConfig(pluginId, companyA, { companyId: companyA, configJson: { label: "no-secret" } });
       await registry.upsertCompanyConfigOverride(pluginId, companyA, { githubPatSecretId: secretA });
       await registry.deleteCompanyConfigOverride(pluginId, companyA);
       expect(await bindingAt(pluginId, companyA)).toBeNull();
@@ -357,7 +364,7 @@ describeEmbeddedPostgres("pluginRegistryService.upsertCompanyConfigOverride", ()
       const pluginId = await seedPlugin();
       const registry = pluginRegistryService(db);
 
-      await registry.upsertConfig(pluginId, companyA, { configJson: { githubPatSecretId: baseSecret } });
+      await registry.upsertConfig(pluginId, companyA, { companyId: companyA, configJson: { githubPatSecretId: baseSecret } });
       await registry.upsertCompanyConfigOverride(pluginId, companyA, { githubPatSecretId: overrideSecret });
       // Drop the path from the override.
       await registry.upsertCompanyConfigOverride(pluginId, companyA, { label: "x" });
@@ -379,7 +386,7 @@ describeEmbeddedPostgres("pluginRegistryService.upsertCompanyConfigOverride", ()
 
       // Order 1: override first, then base, then clear override.
       await registry.upsertCompanyConfigOverride(pluginId, companyA, { githubPatSecretId: overrideSecret });
-      await registry.upsertConfig(pluginId, companyA, { configJson: { githubPatSecretId: baseSecret } });
+      await registry.upsertConfig(pluginId, companyA, { companyId: companyA, configJson: { githubPatSecretId: baseSecret } });
       // Override still wins while it exists.
       expect(await bindingAt(pluginId, companyA)).toMatchObject({ secretId: overrideSecret });
       await registry.upsertCompanyConfigOverride(pluginId, companyA, { label: "drop" });
@@ -387,7 +394,7 @@ describeEmbeddedPostgres("pluginRegistryService.upsertCompanyConfigOverride", ()
 
       // Order 2: base cleared while override holds the path keeps the override binding.
       await registry.upsertCompanyConfigOverride(pluginId, companyA, { githubPatSecretId: overrideSecret });
-      await registry.patchConfig(pluginId, companyA, { configJson: { githubPatSecretId: null } });
+      await registry.patchConfig(pluginId, companyA, { companyId: companyA, configJson: { githubPatSecretId: null } });
       expect(await bindingAt(pluginId, companyA)).toMatchObject({ secretId: overrideSecret });
       await registry.deleteCompanyConfigOverride(pluginId, companyA);
       expect(await bindingAt(pluginId, companyA)).toBeNull();

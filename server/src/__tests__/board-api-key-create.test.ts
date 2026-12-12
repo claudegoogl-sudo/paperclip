@@ -49,7 +49,7 @@ describeEmbeddedPostgres("POST /api/board-api-keys secure defaults", () => {
       "/api",
       accessRoutes(db, {
         deploymentMode: "authenticated",
-        deploymentExposure: "local",
+        deploymentExposure: "public",
         bindHost: "127.0.0.1",
         allowedHostnames: [],
       }),

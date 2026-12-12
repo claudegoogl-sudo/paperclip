@@ -26,7 +26,7 @@ vi.mock("../middleware/logger.js", () => ({
     info: mockLoggerInfo,
     warn: vi.fn(),
     error: vi.fn(),
-    child: vi.fn(function() { return this; }),
+    child: vi.fn(function (this: unknown) { return this; }),
   },
 }));
 
@@ -331,7 +331,7 @@ describeEmbeddedPostgres("activity_log actor provenance via the request middlewa
       entityType: z.string().min(1),
       entityId: z.string().min(1),
       agentId: z.string().uuid().optional().nullable(),
-      details: z.record(z.unknown()).optional().nullable(),
+      details: z.record(z.string(), z.unknown()).optional().nullable(),
     });
 
     // Try to parse a request body with actorSource injected
@@ -408,7 +408,7 @@ describeEmbeddedPostgres("activity_log actor provenance via the request middlewa
     };
 
     // Import getActorInfo
-    const { getActorInfo } = await import("../routes/authz");
+    const { getActorInfo } = await import("../routes/authz.js");
 
     // Unset source must throw (403), never fall back to local_implicit/session
     expect(() => getActorInfo(mockReq as any)).toThrow(/Board actor source is required/);

@@ -619,7 +619,7 @@ describe("POST /api/plugins/:pluginId/webhooks/:endpointKey resource limits", ()
   });
 
   it("preserves rawBody byte-for-byte through the webhook parser", async () => {
-    const workerCall = vi.fn(() => Promise.resolve({ ok: true }));
+    const workerCall = vi.fn((..._args: unknown[]) => Promise.resolve({ ok: true }));
     const { app } = createWebhookApp({ workerCall });
 
     // Whitespace and unicode that JSON.stringify(req.body) would not reproduce.

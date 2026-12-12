@@ -16,7 +16,9 @@ import {
 // yet still below the 30s hook timeout.
 vi.setConfig({ testTimeout: 30000 });
 
-const mockWakeup = vi.hoisted(() => vi.fn(async () => undefined));
+const mockWakeup = vi.hoisted(() =>
+  vi.fn(async (_agentId: string, _options?: { reason?: string }) => undefined),
+);
 const mockFindExistingIssueBlockersResolvedWakeForReadyState = vi.hoisted(() => vi.fn(async () => null));
 const mockIssueService = vi.hoisted(() => ({
   clearOrphanCheckoutLocksIfTerminal: vi.fn(async () => false),

@@ -192,7 +192,7 @@ function createApp() {
 
 function installActor(app: express.Express, actor?: Record<string, unknown>) {
   app.use((req, _res, next) => {
-    (req as express.Request & { actor: unknown }).actor = actor ?? {
+    (req as unknown as { actor: unknown }).actor = actor ?? {
       type: "board",
       userId: "local-board",
       companyIds: ["company-1"],

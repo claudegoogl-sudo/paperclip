@@ -232,7 +232,8 @@ function verified(incomingWake = capability): VerifiedIdleCapabilities {
       const board = await boardAuthService(db).createNamedBoardApiKey({
         userId,
         name: "incoming board",
-        expiresAt: null,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        scope: { kind: "standard" },
       });
       const agent = await agentService(db).createApiKey(
         agentId,
@@ -367,6 +368,7 @@ function verified(incomingWake = capability): VerifiedIdleCapabilities {
         userId: f.userId,
         name: "expired",
         expiresAt: new Date(0),
+        scope: { kind: "standard" },
       });
       expect(
         (

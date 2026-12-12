@@ -38,7 +38,7 @@ const MANIFEST = {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function harness() {
-  const listAttachments = vi.fn(async () => [{ id: "att-1", assetId: "asset-1" }]);
+  const listAttachments = vi.fn(async (_params: Record<string, unknown>) => [{ id: "att-1", assetId: "asset-1" }]);
   const handlers = createHostClientHandlers({
     pluginId: "test.plugin",
     capabilities: ["issue.attachments.read"],

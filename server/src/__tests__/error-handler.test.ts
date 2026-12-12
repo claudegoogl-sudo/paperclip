@@ -10,7 +10,7 @@ const loggerMock = vi.hoisted(() => ({
   info: vi.fn(),
   error: vi.fn(),
   debug: vi.fn(),
-  child: vi.fn(function child() {
+  child: vi.fn(function child(this: unknown) {
     return this;
   }),
 }));
