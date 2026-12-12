@@ -99,9 +99,22 @@ export function subscribeIdleWorkSettled(listener: () => void): () => void {
   settledListeners.add(listener);
   return () => { settledListeners.delete(listener); };
 }
+const startedListeners = new Set<() => void>();
+/**
+ * Called (synchronously) whenever tracked work begins. Listeners must only
+ * record a request or schedule a timer: starting tracked work from inside the
+ * callback re-enters this function.
+ */
+export function subscribeIdleWorkStarted(listener: () => void): () => void {
+  startedListeners.add(listener);
+  return () => { startedListeners.delete(listener); };
+}
 export function beginIdleTrackedWork(): () => void {
   generation++;
   active++;
+  for (const listener of startedListeners) {
+    try { listener(); } catch { /* a listener never blocks work accounting */ }
+  }
   let finished = false;
   return () => {
     if (finished) return;

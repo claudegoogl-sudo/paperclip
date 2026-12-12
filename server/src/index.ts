@@ -139,14 +139,14 @@ import { createApp } from "./app.js";
 import {
   RUN_HISTORY_PRUNE_BATCH_SIZE,
   RUN_HISTORY_PRUNE_MAX_BATCHES,
-  startRunHistoryRetention,
+  registerRunHistoryRetentionWork,
 } from "./services/run-history-retention.js";
 import {
   PLUGIN_WEBHOOK_DELIVERY_PRUNE_BATCH_SIZE,
   PLUGIN_WEBHOOK_DELIVERY_PRUNE_MAX_BATCHES,
-  startPluginWebhookDeliveryRetention,
+  registerPluginWebhookDeliveryRetentionWork,
 } from "./services/plugin-webhook-delivery-retention.js";
-import { startBoardApiKeyAuthEventRetention } from "./services/board-api-key-auth-event-retention.js";
+import { registerBoardApiKeyAuthEventRetentionWork } from "./services/board-api-key-auth-event-retention.js";
 import { drainHttpRequestWork } from "./middleware/idle-admission.js";
 import { initializeCloudRuntimeConfig } from "./services/cloud-runtime-config.js";
 import { loadCloudBootstrapConfig, loadConfig, type Config } from "./config.js";
@@ -214,9 +214,9 @@ import { reapOrphanedMcpProcessesOnStartup } from "./services/mcp-orphan-reaper.
 import { createFeedbackTraceShareClientFromConfig } from "./services/feedback-share-client.js";
 import {
   EGRESS_POSTURE_SWEEP_INTERVAL_MS,
-  startEgressPostureSweep,
+  registerEgressPostureSweepWork,
 } from "./services/egress-posture.js";
-import { startTaskBridgeRenewalSweep } from "./services/task-bridge-renewal.js";
+import { registerTaskBridgeRenewalWork } from "./services/task-bridge-renewal.js";
 import {
   buildRuntimeApiCandidateUrls,
   chooseAgentApiUrl,
@@ -255,7 +255,6 @@ import { migrateCloudConfiguration } from "./services/cloud-configuration-migrat
 import { qualifyCloudConfigurationForCurrentImage } from "./services/cloud-configuration-qualification.js";
 import { systemdNotify } from "./services/systemd-notify.js";
 import { flushInFlightRunLogMirrors } from "./services/run-log-store.js";
-import { resolveAlwaysOnLoopsGate } from "./always-on-loops-gate.js";
 import {
   createEmbeddedPostgresSupervisor,
   type EmbeddedPostgresSupervisor,
@@ -2217,19 +2216,12 @@ async function startServerWithDatabaseTeardown(
   // Deliberately NOT inside the `heartbeatSchedulerEnabled` block above, and not
   // subject to heartbeat suppression: a security-posture check that silently
   // stops running when an unrelated scheduling flag is off is failure-open.
-  // Test-only switch, set solely by the maintenance quiet-window harness. Default
-  // (unset) keeps both loops on. Follow-up: run them on the maintenance clock.
-  // Honored only together with the harness instance id; see always-on-loops-gate.ts.
-  const alwaysOnLoopsGate = resolveAlwaysOnLoopsGate(process.env);
-  const alwaysOnLoopsDisabledForTest = alwaysOnLoopsGate.disabled;
-  if (alwaysOnLoopsGate.ignored) {
-    logger.warn("PAPERCLIP_TEST_DISABLE_ALWAYS_ON_LOOPS=1 IGNORED: instance id is not the maintenance test harness; always-on loops stay ON");
-  }
-  if (alwaysOnLoopsDisabledForTest) {
-    logger.warn("PAPERCLIP_TEST_DISABLE_ALWAYS_ON_LOOPS=1: egress posture sweep, task_bridge renewer and fork retention sweeps are DISABLED (test harness only)");
-  } else {
-    startEgressPostureSweep(db as any, EGRESS_POSTURE_SWEEP_INTERVAL_MS);
-  }
+  // Registered on the maintenance clock (activity-gated-work.ts): once at
+  // startup, then after server activity, at most once per interval. An idle
+  // server issues no query for it, and idle drain / warm standby pause it.
+  const egressPostureSweepWork = registerEgressPostureSweepWork(db as any, deliveryWork, EGRESS_POSTURE_SWEEP_INTERVAL_MS);
+  trackHeartbeatSchedulerWork(egressPostureSweepWork.ready);
+  server.on("close", () => { void egressPostureSweepWork.stop(); });
 
   // Same reasoning as the posture sweep above: the server-internal task_bridge
   // key auto-renewer is a continuity loop that must not silently stop when
@@ -2237,7 +2229,9 @@ async function startServerWithDatabaseTeardown(
   // server process, registers no route, and only ever mints for bindings an
   // operator explicitly opted in via the board-gated policy route
   // (default-deny: a NULL policy is never touched, even at expiry).
-  if (!alwaysOnLoopsDisabledForTest) startTaskBridgeRenewalSweep(db as any);
+  const taskBridgeRenewalWork = registerTaskBridgeRenewalWork(db as any, deliveryWork);
+  trackHeartbeatSchedulerWork(taskBridgeRenewalWork.ready);
+  server.on("close", () => { void taskBridgeRenewalWork.stop(); });
 
   if (config.databaseBackupEnabled) {
     const backupIntervalMs = config.databaseBackupIntervalMinutes * 60 * 1000;
@@ -2263,7 +2257,7 @@ async function startServerWithDatabaseTeardown(
   }
 
   // Quiet boot contract: fork retention sweeps stay off when heartbeat scheduling is disabled.
-  if (config.heartbeatSchedulerEnabled && !alwaysOnLoopsDisabledForTest && config.runHistoryRetentionEnabled) {
+  if (config.heartbeatSchedulerEnabled && config.runHistoryRetentionEnabled) {
     logger.info(
       {
         retentionDays: config.runHistoryRetentionDays,
@@ -2273,15 +2267,18 @@ async function startServerWithDatabaseTeardown(
       },
       "Run history retention enabled",
     );
-    startRunHistoryRetention(
+    const runHistoryRetentionWork = registerRunHistoryRetentionWork(
       db,
+      deliveryWork,
       config.runHistoryRetentionIntervalMinutes * 60 * 1000,
       config.runHistoryRetentionDays,
     );
+    trackHeartbeatSchedulerWork(runHistoryRetentionWork.ready);
+    server.on("close", () => { void runHistoryRetentionWork.stop(); });
   }
 
   // Quiet boot contract: fork retention sweeps stay off when heartbeat scheduling is disabled.
-  if (config.heartbeatSchedulerEnabled && !alwaysOnLoopsDisabledForTest && config.pluginWebhookDeliveryRetentionEnabled) {
+  if (config.heartbeatSchedulerEnabled && config.pluginWebhookDeliveryRetentionEnabled) {
     logger.info(
       {
         successRetentionDays: config.pluginWebhookDeliverySuccessRetentionDays,
@@ -2293,17 +2290,20 @@ async function startServerWithDatabaseTeardown(
       },
       "Plugin webhook delivery retention enabled",
     );
-    startPluginWebhookDeliveryRetention(
+    const pluginWebhookDeliveryRetentionWork = registerPluginWebhookDeliveryRetentionWork(
       db,
+      deliveryWork,
       config.pluginWebhookDeliveryRetentionIntervalMinutes * 60 * 1000,
       config.pluginWebhookDeliverySuccessRetentionDays,
       config.pluginWebhookDeliveryFailedRetentionDays,
       config.pluginWebhookDeliveryMaxRows,
     );
+    trackHeartbeatSchedulerWork(pluginWebhookDeliveryRetentionWork.ready);
+    server.on("close", () => { void pluginWebhookDeliveryRetentionWork.stop(); });
   }
 
   // Quiet boot contract: fork retention sweeps stay off when heartbeat scheduling is disabled.
-  if (config.heartbeatSchedulerEnabled && !alwaysOnLoopsDisabledForTest && config.boardApiKeyAuthEventRetentionEnabled) {
+  if (config.heartbeatSchedulerEnabled && config.boardApiKeyAuthEventRetentionEnabled) {
     logger.info(
       {
         retentionDays: config.boardApiKeyAuthEventRetentionDays,
@@ -2312,12 +2312,15 @@ async function startServerWithDatabaseTeardown(
       },
       "Board API key auth event retention enabled",
     );
-    startBoardApiKeyAuthEventRetention(
+    const boardApiKeyAuthEventRetentionWork = registerBoardApiKeyAuthEventRetentionWork(
       db,
+      deliveryWork,
       config.boardApiKeyAuthEventRetentionIntervalMinutes * 60 * 1000,
       config.boardApiKeyAuthEventRetentionDays,
       config.boardApiKeyAuthEventMaxRows,
     );
+    trackHeartbeatSchedulerWork(boardApiKeyAuthEventRetentionWork.ready);
+    server.on("close", () => { void boardApiKeyAuthEventRetentionWork.stop(); });
   }
 
   // Wait for external adapters to finish loading before accepting requests.

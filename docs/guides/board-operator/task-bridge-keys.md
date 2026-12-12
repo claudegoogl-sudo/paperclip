@@ -56,7 +56,11 @@ to close the overlap window.
 
 ## Auto-renew (recommended: opt a binding in once, never hand-mint again)
 
-The server runs an internal, hourly renewal sweep. It is **default-deny**: a
+The server runs an internal renewal sweep: once at startup, then at most once
+an hour while the server is active. A server with no activity runs no sweep (it
+has no timer), and idle drain and warm standby pause it. Agent runs are server
+activity, and the 8h renewal lead below covers the gap after a sleep. It is
+**default-deny**: a
 binding is only ever renewed if an operator set an explicit auto-renew policy
 on it, and the policy pins the *exact* minimum scope the renewer may mint —
 your opt-in is both the authorization and the scope approval. Nothing

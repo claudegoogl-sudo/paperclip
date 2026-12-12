@@ -7,6 +7,9 @@ import {
 } from "@paperclipai/db";
 import { logActivity } from "./activity-log.js";
 import { logger } from "../middleware/logger.js";
+import { registerActivityGatedWork } from "./activity-gated-work.js";
+import type { createDeliveryWorkCoordinator } from "./delivery-work-coordinator.js";
+import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 
 /**
  * Derived posture of a borrowed-handle binding.
@@ -108,7 +111,6 @@ export function egressPostureCarryIndex(
 export const EGRESS_POSTURE_DENY_ALL_ACTION = "secret.egress_posture_deny_all";
 
 export const EGRESS_POSTURE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
-export const EGRESS_POSTURE_FIRST_RUN_DELAY_MS = 60 * 1000;
 
 /**
  * Surfaces every binding sitting in the `deny_all` posture as an `activity_log`
@@ -225,23 +227,32 @@ export async function sweepDenyAllEgressBindings(
   return { scanned: candidates.length, announced: emitted };
 }
 
-export function startEgressPostureSweep(db: Db, intervalMs: number): NodeJS.Timeout {
-  const run = () => {
-    void sweepDenyAllEgressBindings(db)
-      .then((result) => {
-        if (result.announced > 0) {
-          logger.warn({ ...result }, "egress posture sweep surfaced deny-all secret bindings");
-        }
-      })
-      .catch((err) => {
-        logger.error({ err }, "egress posture sweep failed");
-      });
-  };
-  // First run is deferred by a short bounded delay so the boot-time quiet window stays
-  // quiet; the sweep stays always-on and then follows the normal interval.
-  const firstRunDelayMs = Math.min(EGRESS_POSTURE_FIRST_RUN_DELAY_MS, intervalMs);
-  logger.info({ firstRunDelayMs }, "egress posture sweep first run scheduled");
-  const first = setTimeout(run, firstRunDelayMs);
-  first.unref?.();
-  return setInterval(run, intervalMs);
+/**
+ * Registers the egress posture sweep on the maintenance clock (see
+ * `registerActivityGatedWork`): once at startup, then after server activity at
+ * most every `intervalMs`. Registered regardless of `heartbeatSchedulerEnabled`,
+ * for the failure-open reason in the index.ts comment; the delivery coordinator
+ * still pauses it during idle drain and warm standby.
+ *
+ * Bindings are written by server code (all of it is activity) and by
+ * migrations (run before the startup sweep). A binding changed from outside the
+ * server while it is completely idle is announced by the next sweep after it
+ * becomes active again.
+ */
+export function registerEgressPostureSweepWork(
+  db: Db,
+  coordinator: Pick<ReturnType<typeof createDeliveryWorkCoordinator>, "register">,
+  intervalMs: number = EGRESS_POSTURE_SWEEP_INTERVAL_MS,
+) {
+  logger.info({ intervalMs }, "egress posture sweep registered on the maintenance clock");
+  return registerActivityGatedWork(coordinator, DELIVERY_QUEUES.egressPostureSweep, {
+    intervalMs,
+    run: async () => {
+      const result = await sweepDenyAllEgressBindings(db);
+      if (result.announced > 0) {
+        logger.warn({ ...result }, "egress posture sweep surfaced deny-all secret bindings");
+      }
+    },
+    onError: (err) => logger.error({ err }, "egress posture sweep failed"),
+  });
 }

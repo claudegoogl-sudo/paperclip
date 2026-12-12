@@ -17,6 +17,9 @@ import {
 import { agentService } from "./agents.js";
 import { logActivity } from "./activity-log.js";
 import { logger } from "../middleware/logger.js";
+import { registerActivityGatedWork } from "./activity-gated-work.js";
+import type { createDeliveryWorkCoordinator } from "./delivery-work-coordinator.js";
+import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 import { secretService } from "./secrets.js";
 import { createTaskBridgeKeyClassifier, SANCTIONED_BRIDGE_ENV_KEY } from "./task-bridge-keys.js";
 
@@ -775,7 +778,10 @@ export async function runTaskBridgeRenewalSweep(
 }
 
 /**
- * Start the in-process renewal sweep timer.
+ * Register the renewal sweep on the maintenance clock (see
+ * `registerActivityGatedWork`): once at startup, then after server activity at
+ * most every `intervalMs`. The delivery coordinator pauses it during idle drain
+ * and warm standby and runs it one pass at a time.
  *
  * Deliberately registered UNCONDITIONALLY in server startup — NOT gated by
  * `heartbeatSchedulerEnabled` and not subject to heartbeat suppression, for
@@ -786,33 +792,30 @@ export async function runTaskBridgeRenewalSweep(
  * services directly, and registers NO route — nothing agent-callable can
  * trigger, schedule, or parameterize a renewal.
  *
+ * A key is only used by agent runs, and a run is server activity, so a key
+ * cannot expire unnoticed while the server is awake. The 8h renewal lead
+ * covers the gap between the last sweep and the first activity after a sleep.
+ *
  * CONCURRENCY NOTE (single-process assumption): serialization relies on this
- * being the only sweep in the process (enforced by the in-flight guard
- * below). If the server ever runs multi-instance, a per-policy Postgres
+ * being the only sweep in the process (the coordinator runs one pass of a
+ * queue at a time). If the server ever runs multi-instance, a per-policy Postgres
  * advisory lock (`pg_try_advisory_lock(hashtext(binding_id))` around each
  * binding's pass) is MANDATORY before scaling out — two sweeps racing one
  * binding could double-mint and interleave version appends.
  */
-export function startTaskBridgeRenewalSweep(
+export function registerTaskBridgeRenewalWork(
   db: Db,
+  coordinator: Pick<ReturnType<typeof createDeliveryWorkCoordinator>, "register">,
   intervalMs: number = TASK_BRIDGE_RENEWAL_SWEEP_INTERVAL_MS,
-): () => void {
-  let sweeping = false;
-  const tick = async () => {
-    if (sweeping) return;
-    sweeping = true;
-    try {
+) {
+  return registerActivityGatedWork(coordinator, DELIVERY_QUEUES.taskBridgeRenewal, {
+    intervalMs,
+    run: async () => {
       const result = await runTaskBridgeRenewalSweep(db);
       if (result.renewed + result.recovered + result.suspended + result.failed + result.reconciled > 0) {
         logger.info({ ...result }, "task_bridge renewal sweep completed");
       }
-    } catch (err) {
-      logger.error({ err }, "task_bridge renewal sweep failed");
-    } finally {
-      sweeping = false;
-    }
-  };
-  const timer = setInterval(() => void tick(), intervalMs);
-  timer.unref?.();
-  return () => clearInterval(timer);
+    },
+    onError: (err) => logger.error({ err }, "task_bridge renewal sweep failed"),
+  });
 }
