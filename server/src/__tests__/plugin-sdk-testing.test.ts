@@ -352,23 +352,30 @@ describe("plugin SDK test harness", () => {
     };
     const harness = createTestHarness({ manifest });
     harness.seed({
-      issues: [{
+      issues: [seededIssue({
         id: "issue-1",
         companyId: "company-1",
         title: "Attachment relay",
         status: "todo",
         priority: "medium",
-      }],
+      })],
       issueAttachments: [{
         id: "att-1",
         companyId: "company-1",
         issueId: "issue-1",
         issueCommentId: "comment-1",
         assetId: "asset-1",
+        provider: "local_disk",
+        objectKey: "company-1/issues/issue-1/gerber-bom-cpl.zip",
         contentType: "application/zip",
         byteSize: 2048,
+        sha256: "0".repeat(64),
         originalFilename: "gerber-bom-cpl.zip",
+        createdByAgentId: null,
+        createdByUserId: null,
         createdAt: new Date("2026-07-14T10:00:00.000Z"),
+        updatedAt: new Date("2026-07-14T10:00:00.000Z"),
+        contentPath: "/api/attachments/att-1/content",
       }],
     });
 
@@ -388,7 +395,7 @@ describe("plugin SDK test harness", () => {
     const ungatedManifest: PaperclipPluginManifestV1 = { ...manifest, id: "paperclip.test-issue-attachments-ungated", capabilities: [] };
     const ungated = createTestHarness({ manifest: ungatedManifest });
     ungated.seed({
-      issues: [{ id: "issue-1", companyId: "company-1", title: "x", status: "todo", priority: "medium" }],
+      issues: [seededIssue({ id: "issue-1", companyId: "company-1", title: "x", status: "todo", priority: "medium" })],
     });
     await expect(ungated.ctx.issues.listAttachments("issue-1", "company-1")).rejects.toThrow(
       /issue\.attachments\.read/,

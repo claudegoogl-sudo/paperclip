@@ -60,6 +60,9 @@ describeEmbeddedPostgres("plugin webhook delivery retention", () => {
           displayName: "Webhook Retention Test",
           description: "Test plugin",
           author: "Paperclip",
+          categories: ["automation"],
+          capabilities: [],
+          entrypoints: { worker: "./dist/worker.js" },
         },
       })
       .returning();

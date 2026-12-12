@@ -557,7 +557,7 @@ function createWebhookApp(options: {
     next();
   });
 
-  const workerCall = options.workerCall ?? vi.fn(() => Promise.resolve({ ok: true }));
+  const workerCall = options.workerCall ?? vi.fn((..._args: unknown[]) => Promise.resolve({ ok: true }));
   app.use("/api", pluginRoutes(
     db as never,
     { installPlugin: vi.fn() } as never,
