@@ -1244,7 +1244,7 @@ describe("plugin worker IPC frame cap (end-to-end)", () => {
       // 4 KiB cap. The host must drop + terminate rather than buffer it.
       const call = handle.call(
         "environmentExecute",
-        { oversizeBytes: 5 * 1024 * 1024 } as HostToWorkerMethods["environmentExecute"][0],
+        executeParams({ oversizeBytes: 5 * 1024 * 1024 }),
       );
       await expect(call).rejects.toThrow();
       await crashed;
@@ -1270,21 +1270,16 @@ describe("plugin worker node IPC channel removal", () => {
     try {
       await handle.start();
 
-      const probe = (await handle.call(
-        "environmentExecute",
-        {} as HostToWorkerMethods["environmentExecute"][0],
-      )) as {
-        hasProcessSend: boolean;
-        hasChannel: boolean;
-        fd3Write: { threw: boolean; code?: string };
-      };
+      const probe: unknown = await handle.call("environmentExecute", executeParams({}));
 
       // The worker has no IPC channel: no `process.send`, no `process.channel`.
-      expect(probe.hasProcessSend).toBe(false);
-      expect(probe.hasChannel).toBe(false);
       // The OOM bypass vector — a raw newline-less write to fd 3 — fails because
       // the fd is not provisioned, so the host never buffers the payload.
-      expect(probe.fd3Write.threw).toBe(true);
+      expect(probe).toMatchObject({
+        hasProcessSend: false,
+        hasChannel: false,
+        fd3Write: { threw: true },
+      });
     } finally {
       await handle.stop().catch(() => undefined);
     }
