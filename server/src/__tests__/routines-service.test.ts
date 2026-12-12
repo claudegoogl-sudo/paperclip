@@ -36,7 +36,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
-import { createRoutineSchema, envConfigSchema, type Routine } from "@paperclipai/shared";
+import { createRoutineSchema, envConfigSchema, type Routine, type RunRoutine } from "@paperclipai/shared";
 import { issueService } from "../services/issues.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import * as providerRegistry from "../secrets/provider-registry.ts";
@@ -46,6 +46,11 @@ import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { readTaskCreationProvenance } from "../services/task-creation-provenance.js";
 import { createSentryRunLinkResolver } from "../services/sentry-run-links.js";
 import { addSentryRunLinks, setSentryRunLinkResolver } from "../sentry-links.js";
+
+// `runRoutine`'s public input only admits `manual` | `api`, but the stale-pin tests need the run
+// recorded with the `schedule` source (the "demonstrably redundant" arm keys on it), as a cron tick
+// does inside the service. This is the one place the schedule source is forced through the type.
+const scheduleRunInput = { source: "schedule" } as unknown as RunRoutine;
 
 const externalUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ROUTINES_TEST_DATABASE_URL");
 const embeddedPostgresSupport = externalUrl ? { supported: true, reason: undefined } : await getEmbeddedPostgresTestSupport();
@@ -2140,7 +2145,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       scheduledRetryAt: new Date(Date.now() - 4 * 60 * 60 * 1000),
     });
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     expect(run.status).toBe("issue_created");
     expect(run.linkedIssueId).not.toBe(previousIssue.id);
@@ -2197,7 +2202,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       scheduledRetryAt: new Date(Date.now() + 60 * 60 * 1000),
     });
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     expect(run.status).toBe("skipped");
     expect(run.linkedIssueId).toBe(previousIssue.id);
@@ -2217,7 +2222,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       scheduledRetryAt: new Date(Date.now() - 4 * 60 * 60 * 1000),
     });
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     expect(run.status).toBe("skipped");
     expect(run.linkedIssueId).toBe(previousIssue.id);
@@ -2251,7 +2256,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       await promoterHeld;
     });
 
-    const dispatch = svc.runRoutine(routine.id, { source: "schedule" });
+    const dispatch = svc.runRoutine(routine.id, scheduleRunInput);
     // Let dispatch reach the pinning row and block on the promoter's uncommitted row lock; without
     // that lock it would read the stale snapshot and the assertions below would be vacuous.
     await waitForBlockedBackend();
@@ -2285,7 +2290,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   }) {
     const { trigger } = await input.svc.createTrigger(
       input.routineId,
-      { kind: "schedule", label: "pin-test", cronExpression: "0 * * * *", timezone: "UTC" },
+      { kind: "schedule", label: "pin-test", cronExpression: "0 * * * *", timezone: "UTC", enabled: true },
       {},
     );
     await db
@@ -2415,7 +2420,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       .set({ concurrencyPolicy: "skip_if_active" })
       .where(eq(routines.id, routine.id));
 
-    const firstRun = await svc.runRoutine(routine.id, { source: "schedule" });
+    const firstRun = await svc.runRoutine(routine.id, scheduleRunInput);
     expect(firstRun.status).toBe("issue_created");
     const strandedIssueId = firstRun.linkedIssueId!;
 
@@ -2449,7 +2454,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   it("reaps a runless open execution issue that collides on the unique index", async () => {
     const { companyId, deadRunId, routine, strandedIssueId, svc } = await seedRunlessExecutionIssue();
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     // The whole point: this used to rethrow the 23505 and roll the dispatch back, so there was no
     // routine_runs row at all and the routine looked idle rather than stuck.
@@ -2487,7 +2492,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       .set({ status: "blocked", updatedAt: new Date(Date.now() - 7 * 60 * 60 * 1000) })
       .where(eq(issues.id, strandedIssueId));
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     await expect(
       db.select({ status: issues.status }).from(issues).where(eq(issues.id, strandedIssueId)),
@@ -2498,7 +2503,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   it("keeps a recently blocked tick", async () => {
     const { routine, strandedIssueId, svc } = await seedRunlessExecutionIssue();
     await db.update(issues).set({ status: "blocked", updatedAt: new Date() }).where(eq(issues.id, strandedIssueId));
-    await svc.runRoutine(routine.id, { source: "schedule" });
+    await svc.runRoutine(routine.id, scheduleRunInput);
     await expect(
       db.select({ status: issues.status }).from(issues).where(eq(issues.id, strandedIssueId)),
     ).resolves.toEqual([{ status: "blocked" }]);
@@ -2511,7 +2516,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     const { routine, strandedIssueId, svc } = await seedRunlessExecutionIssue();
     await db.update(issues).set({ status: "in_review" }).where(eq(issues.id, strandedIssueId));
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     await expect(
       db.select({ status: issues.status }).from(issues).where(eq(issues.id, strandedIssueId)),
@@ -2549,7 +2554,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     });
     await db.update(issues).set({ executionRunId: bystanderRunId }).where(eq(issues.id, bystander.id));
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     // The routine's own stranded issue is reaped; the bystander is untouched.
     expect(run.status).toBe("issue_created");
@@ -2612,7 +2617,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       scheduledRetryAt: null,
     });
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     expect(run.status).toBe("skipped");
     expect(run.failureReason).toContain(`run ${pinningRunId} is running`);
@@ -2624,7 +2629,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   it("names the reap arm on the run row of the tick that broke the pin", async () => {
     const { routine, strandedIssueId, svc } = await seedRunlessExecutionIssue();
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     expect(run.status).toBe("issue_created");
     expect(run.failureReason).toContain(strandedIssueId);
@@ -2636,7 +2641,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   it("leaves the reason null on an ordinary unobstructed dispatch", async () => {
     const { routine, svc } = await seedFixture();
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     expect(run.status).toBe("issue_created");
     expect(run.failureReason).toBeNull();
@@ -2650,7 +2655,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       scheduledRetryAt: null,
     });
 
-    const run = await svc.runRoutine(routine.id, { source: "schedule" });
+    const run = await svc.runRoutine(routine.id, scheduleRunInput);
 
     expect(run.status).toBe("skipped");
     expect(run.linkedIssueId).toBe(previousIssue.id);
