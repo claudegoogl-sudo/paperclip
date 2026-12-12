@@ -65,7 +65,8 @@ jobs:
           echo "merge-base(origin/master, DIFF_HEAD_SHA)=$(git merge-base origin/master "$DIFF_HEAD_SHA" || echo n/a)"
 
       # The lockfile is CI-owned, so PRs may not hand-edit pnpm-lock.yaml. Two
-      # exemptions: `chore/refresh-lockfile` (the dedicated refresh branch) and
+      # exemptions: `chore/refresh-lockfile` (the dedicated refresh branch, only
+      # when the head is in this repository: head_ref is author-chosen) and
       # same-repository `sync/upstream-*` and `sync/v20*` branches (the routine names
       # `sync/upstream-<tag>`; hand-cut syncs have used `sync/<tag>`; see SYNC_BRANCH_EXEMPT) —
       # an upstream release merge necessarily carries upstream's
@@ -77,7 +78,7 @@ jobs:
         # below cannot apply there. The PR run already enforced this.
         if: >-
           github.event_name == 'pull_request' &&
-          github.head_ref != 'chore/refresh-lockfile' &&
+          !(github.head_ref == 'chore/refresh-lockfile' && github.event.pull_request.head.repo.full_name == github.repository) &&
           env.SYNC_BRANCH_EXEMPT != 'true' &&
           github.event.pull_request.user.login != 'dependabot[bot]'
         run: |

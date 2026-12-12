@@ -56,7 +56,7 @@ jobs:
 
       - name: Block manual lockfile edits
         if: >-
-          github.head_ref != 'chore/refresh-lockfile' &&
+          !(github.head_ref == 'chore/refresh-lockfile' && github.event.pull_request.head.repo.full_name == github.repository) &&
           github.event.pull_request.user.login != 'dependabot[bot]'
         run: |
           # Diff the PR branch against its merge base so recent base-branch commits
