@@ -182,7 +182,8 @@ jobs:
           fi
           # The base predates lockfile-trust.mjs: keep the earlier rule.
           echo "writer=none" >> "$GITHUB_OUTPUT"
-          if [ "$HEAD_REF" = 'chore/refresh-lockfile' ] || [ "$PR_AUTHOR" = 'dependabot[bot]' ]; then
+          # head ref is author-chosen: the refresh branch exemption needs a same-repo head.
+          if { [ "$HEAD_REF" = 'chore/refresh-lockfile' ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ]; } || [ "$PR_AUTHOR" = 'dependabot[bot]' ]; then
             exit 0
           fi
           changed="$(git diff --name-only "$trusted_base...$HEAD_SHA")"
