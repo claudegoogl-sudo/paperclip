@@ -62,6 +62,9 @@ export function registerActivityGatedWork(
   const worker = coordinator.register(queue, {
     retryMs,
     pausePassiveMaintenance: true,
+    // A sweep is not server activity. Without this, five sweeps would keep
+    // each other running forever on an idle server.
+    quietRuns: true,
     hasPending: async () => false,
     // A due run that could not start (drain, standby) stays due. The
     // coordinator retries without querying anything.

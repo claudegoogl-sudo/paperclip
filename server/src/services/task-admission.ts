@@ -109,11 +109,18 @@ export function subscribeIdleWorkStarted(listener: () => void): () => void {
   startedListeners.add(listener);
   return () => { startedListeners.delete(listener); };
 }
-export function beginIdleTrackedWork(): () => void {
+/**
+ * `announce: false` counts the work for idle accounting but does not tell
+ * `subscribeIdleWorkStarted` listeners. Housekeeping runs use it, so that one
+ * sweep is not "server activity" that makes another sweep run later.
+ */
+export function beginIdleTrackedWork(options: { announce?: boolean } = {}): () => void {
   generation++;
   active++;
-  for (const listener of startedListeners) {
-    try { listener(); } catch { /* a listener never blocks work accounting */ }
+  if (options.announce !== false) {
+    for (const listener of startedListeners) {
+      try { listener(); } catch { /* a listener never blocks work accounting */ }
+    }
   }
   let finished = false;
   return () => {

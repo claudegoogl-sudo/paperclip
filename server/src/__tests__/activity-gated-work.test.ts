@@ -48,6 +48,24 @@ describe("activity gated work", () => {
     await worker.stop();
   });
 
+  it("does not treat a run of one sweep as activity for another sweep, so sweeps cannot keep each other alive", async () => {
+    const s = setup();
+    const runB = vi.fn(async (): Promise<ActivityGatedRunResult> => ({}));
+    const a = register(s);
+    await a.ready;
+    // B starts after A's startup run is over: B's run must not make A due again.
+    const b = registerActivityGatedWork(s.coordinator, DELIVERY_QUEUES.taskBridgeRenewal, { intervalMs, run: runB, onError: s.onError });
+    await b.ready;
+    expect(s.run).toHaveBeenCalledOnce();
+    expect(runB).toHaveBeenCalledOnce();
+    // Both startup runs are over and no real activity happened: eight hours of silence.
+    await vi.advanceTimersByTimeAsync(8 * 60 * 60_000);
+    expect(s.run).toHaveBeenCalledOnce();
+    expect(runB).toHaveBeenCalledOnce();
+    expect(s.coordinator.nextWakeAt()).toBeNull();
+    await a.stop(); await b.stop();
+  });
+
   it("keeps activity that arrives inside the interval and runs it when the interval ends, without more activity", async () => {
     const s = setup();
     const worker = register(s);

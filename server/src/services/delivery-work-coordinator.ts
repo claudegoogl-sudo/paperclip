@@ -40,6 +40,9 @@ export function createDeliveryWorkCoordinator(input: {
       // Accounting and stop delivery finish already-admitted obligations;
       // they must continue during admission drain, never warm standby.
       runDuringDrain?: boolean;
+      // Housekeeping: a run of this queue is idle tracked but is not server
+      // activity for activity-gated work (see registerActivityGatedWork).
+      quietRuns?: boolean;
     }) {
       if (stopped) throw new Error("Delivery coordinator is stopped");
       if (workers.has(queue)) throw new Error(`Delivery worker already registered: ${queue}`);
@@ -71,7 +74,7 @@ export function createDeliveryWorkCoordinator(input: {
           return;
         }
         dirty = false;
-        const finish = beginIdleTrackedWork();
+        const finish = beginIdleTrackedWork({ announce: !task.quietRuns });
         const attempt = new AbortController();
         let runFailed = false;
         controller = attempt;
