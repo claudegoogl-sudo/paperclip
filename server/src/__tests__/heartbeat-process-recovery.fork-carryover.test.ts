@@ -60,7 +60,7 @@ const mockAdapterExecute = vi.hoisted(() =>
     signal: null as string | null,
     timedOut: false,
     errorMessage: null as string | null,
-    summary: "Recovered stranded heartbeat work.",
+    summary: "Recovered stranded heartbeat work." as string | undefined,
     provider: "test",
     model: "test-model",
   })),
@@ -1390,6 +1390,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         signal: "SIGTERM",
         timedOut: false,
         errorMessage: "process terminated by signal SIGTERM",
+        summary: undefined,
         provider: "test",
         model: "test-model",
       });
@@ -1445,6 +1446,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
         signal: null,
         timedOut: false,
         errorMessage: "model_error: upstream provider rejected the request",
+        summary: undefined,
         provider: "test",
         model: "test-model",
       });

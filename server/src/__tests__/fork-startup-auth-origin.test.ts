@@ -42,7 +42,7 @@ const {
   routineServiceMock,
 } = vi.hoisted(() => {
   const completionSweepMock = vi.fn(async () => undefined);
-  const createAppMock = vi.fn(async () => Object.assign((_: unknown, __: unknown) => {}, {
+  const createAppMock = vi.fn(async (..._args: unknown[]) => Object.assign((_: unknown, __: unknown) => {}, {
     locals: {
       fastResponses: { hasPending: vi.fn(async () => false), sweepPending: vi.fn(async () => undefined) },
       deliveryWork: {
@@ -65,7 +65,9 @@ const {
     })),
   }) as never);
   const detectPortMock = vi.fn(async ({ port }: { port: number; hostname: string }) => port);
-  const deriveAuthTrustedOriginsMock = vi.fn(() => []);
+  const deriveAuthTrustedOriginsMock = vi.fn(
+    (_config: { port: number; authPublicBaseUrl?: string }, _opts?: { listenPort?: number }): string[] => [],
+  );
   const resolveHeartbeatSchedulingSuppressionMock = vi.fn(() => ({
     suppressed: false,
     reason: null,
@@ -277,7 +279,7 @@ vi.mock("../config.js", () => ({
 
 vi.mock("../middleware/logger.js", () => ({
   logger: {
-    child: vi.fn(function child() {
+    child: vi.fn(function child(this: unknown) {
       return this;
     }),
     info: vi.fn(),
