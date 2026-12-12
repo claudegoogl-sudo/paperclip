@@ -13,7 +13,6 @@ describe("sliding-window rate-limit store", () => {
       const store = createSlidingWindowRateLimitStore({
         windowMs: 1_000,
         max: 5,
-        now: () => now,
       });
 
       store.record("a", now);
@@ -38,7 +37,6 @@ describe("sliding-window rate-limit store", () => {
       const store = createSlidingWindowRateLimitStore({
         windowMs: 1_000,
         max: 5,
-        now: () => now,
       });
 
       store.record("idle", now);
@@ -59,7 +57,6 @@ describe("sliding-window rate-limit store", () => {
       const store = createSlidingWindowRateLimitStore({
         windowMs: 1_000,
         max: 3,
-        now: () => now,
       });
 
       for (let i = 0; i < 50; i += 1) {
@@ -82,7 +79,6 @@ describe("sliding-window rate-limit store", () => {
         windowMs: 1_000,
         max: 3,
         maxKeys: 3,
-        now: () => now,
       });
 
       // Fill the map to the ceiling. Insertion order is a, b, c.
@@ -119,7 +115,6 @@ describe("sliding-window rate-limit store", () => {
         windowMs: 1_000,
         max: 3,
         maxKeys,
-        now: () => now,
       });
 
       // Feed ten times the ceiling in distinct keys. Every record is a new
@@ -138,7 +133,6 @@ describe("sliding-window rate-limit store", () => {
         windowMs: 1_000,
         max: 3,
         maxKeys: 3,
-        now: () => now,
       });
 
       store.record("a", now);
@@ -170,7 +164,6 @@ describe("sliding-window rate-limit store", () => {
         windowMs: 1_000,
         max: 3,
         maxKeys: 3,
-        now: () => now,
       });
 
       store.record("a", now);
@@ -207,7 +200,6 @@ describe("sliding-window rate-limit store", () => {
           windowMs: 1_000,
           max: 3,
           maxKeys: 3,
-          now: () => now,
         });
 
         // Fill to the ceiling. No eviction yet, so no warning yet.
@@ -242,7 +234,6 @@ describe("sliding-window rate-limit store", () => {
           windowMs: 1_000,
           max: 3,
           maxKeys: 10,
-          now: () => now,
         });
 
         for (let i = 0; i < 5; i += 1) {
@@ -264,7 +255,6 @@ describe("sliding-window rate-limit store", () => {
             windowMs: 1_000,
             max: 3,
             maxKeys: 2,
-            now: () => 10_000,
           });
 
         const first = makeStore();
@@ -292,7 +282,6 @@ describe("sliding-window rate-limit store", () => {
       const store = createSlidingWindowRateLimitStore({
         windowMs: 1_000,
         max: 2,
-        now: () => now,
       });
 
       store.record("k", now);
@@ -312,7 +301,6 @@ describe("sliding-window rate-limit store", () => {
       const store = createSlidingWindowRateLimitStore({
         windowMs: 1_000,
         max: 2,
-        now: () => now,
       });
 
       expect(store.inspect("k", now).blocked).toBe(false);
@@ -333,7 +321,6 @@ describe("sliding-window rate-limit store", () => {
       const store = createSlidingWindowRateLimitStore({
         windowMs: 100,
         max: 1,
-        now: () => now,
       });
 
       store.record("k", now);
