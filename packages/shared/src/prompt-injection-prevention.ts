@@ -47,6 +47,12 @@ export interface PromptInjectionDetectorMetadata {
   fallbackReason?: PromptInjectionFallbackReason;
   /** Number of classifier windows used for a result over the request limit. */
   windows?: number;
+  /**
+   * True when the model screened only the redacted view of a result and the
+   * caller receives text outside that view (PLA-14367). `detector: "model"`
+   * then covers the redacted view only; the regex scan covers the rest.
+   */
+  partiallyScreened?: boolean;
 }
 export interface PromptInjectionTestSample {
   name: string;
