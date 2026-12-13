@@ -1,6 +1,9 @@
 import { sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
+import { registerActivityGatedWork } from "./activity-gated-work.js";
+import type { createDeliveryWorkCoordinator } from "./delivery-work-coordinator.js";
+import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 
 // Retention for board_api_key_auth_events (migration 0241).
 //
@@ -191,7 +194,7 @@ export async function pruneBoardApiKeyAuthEvents(
   if (summary.reachedBatchCeiling) {
     logger.warn(
       summary,
-      "board API key auth event retention hit its per-tick batch ceiling; backlog continues next tick",
+      "board API key auth event retention hit its per-tick batch ceiling; backlog continues in a follow-up pass",
     );
   } else if (totalDeleted > 0) {
     logger.info(summary, "board API key auth event retention pruned rows");
@@ -203,33 +206,24 @@ export async function pruneBoardApiKeyAuthEvents(
 }
 
 /**
- * Start the periodic board_api_key_auth_events retention sweep.
- *
- * @returns a function that stops the interval.
+ * Register the board_api_key_auth_events retention sweep on the maintenance
+ * clock (see `registerActivityGatedWork`): once at startup, then after server
+ * activity at most every `intervalMs`.
  */
-export function startBoardApiKeyAuthEventRetention(
+export function registerBoardApiKeyAuthEventRetentionWork(
   db: Db,
+  coordinator: Pick<ReturnType<typeof createDeliveryWorkCoordinator>, "register">,
   intervalMs: number,
   retentionDays: number = DEFAULT_BOARD_API_KEY_AUTH_EVENT_RETENTION_DAYS,
   maxRows: number = DEFAULT_BOARD_API_KEY_AUTH_EVENT_MAX_ROWS,
-): () => void {
-  let running = false;
-
-  const sweep = () => {
-    // Skip rather than overlap: a slow sweep must not stack ticks on a host
-    // that is already CPU constrained.
-    if (running) return;
-    running = true;
-    void pruneBoardApiKeyAuthEvents(db, { retentionDays, maxRows })
-      .catch((err) => {
-        logger.warn({ err }, "board API key auth event retention sweep failed");
-      })
-      .finally(() => {
-        running = false;
-      });
-  };
-
-  const timer = setInterval(sweep, intervalMs);
-  sweep();
-  return () => clearInterval(timer);
+) {
+  return registerActivityGatedWork(coordinator, DELIVERY_QUEUES.boardApiKeyAuthEventRetention, {
+    intervalMs,
+    run: async () => {
+      const result = await pruneBoardApiKeyAuthEvents(db, { retentionDays, maxRows });
+      // A backlog beyond the per-pass batch ceiling drains in follow-up passes.
+      return { again: result.agePrune.reachedBatchCeiling || result.sizePrune.reachedBatchCeiling };
+    },
+    onError: (err) => logger.warn({ err }, "board API key auth event retention sweep failed"),
+  });
 }

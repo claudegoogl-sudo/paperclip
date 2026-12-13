@@ -26,6 +26,7 @@ import { secretService } from "../services/secrets.js";
 import { createTaskBridgeKeyClassifier } from "../services/task-bridge-keys.js";
 import {
   TASK_BRIDGE_RENEWAL_LEAD_MS,
+  TASK_BRIDGE_RENEWAL_RETRY_MS,
   renewalErrorCode,
   runTaskBridgeRenewalSweep,
   scopeEquals,
@@ -270,6 +271,8 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
     const live = await liveKeyRows(fixture.agentId);
     expect(live).toHaveLength(1);
     expect(live[0].id).not.toBe(fixture.keyId);
+    // The next pass is due when the NEW key enters its renewal window.
+    expect(result.nextDueAt).toBe(live[0].expiresAt!.getTime() - TASK_BRIDGE_RENEWAL_LEAD_MS);
 
     // AC-5 clamp: renewed expiry <= now + 24h (+ clock slack), and in the future.
     expect(live[0].expiresAt!.getTime()).toBeGreaterThan(now.getTime());
@@ -305,6 +308,9 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
     expect(live).toHaveLength(1);
     expect(live[0].id).toBe(fixture.keyId);
     expect(await renewalEvents(fixture.bindingId)).toHaveLength(0);
+    // The pass leaves a deadline at the start of the renewal window, so the key
+    // is renewed even if the server does nothing else until then.
+    expect(result.nextDueAt).toBe(live[0].expiresAt!.getTime() - TASK_BRIDGE_RENEWAL_LEAD_MS);
   });
 
   it("AC-3 default-deny: a NULL policy binding never mints, including past expiry", async () => {
@@ -317,6 +323,8 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
     const result = await sweep(now);
 
     expect(result).toMatchObject({ policies: 0, renewed: 0, recovered: 0, suspended: 0, failed: 0 });
+    // No enrolled key: no deadline, so the work stays silent.
+    expect(result.nextDueAt).toBeNull();
     // Nothing minted, nothing revoked, nothing audited for this binding.
     const live = await liveKeyRows(fixture.agentId);
     expect(live).toHaveLength(1);
@@ -633,6 +641,8 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
       });
 
       expect(result).toMatchObject({ policies: 1, failed: 1, renewed: 0 });
+      // A failed rotation keeps a retry deadline, so it does not wait for activity.
+      expect(result.nextDueAt).toBe(now.getTime() + TASK_BRIDGE_RENEWAL_RETRY_MS);
       // Old key still the only live key, still what `latest` resolves to.
       const live = await liveKeyRows(fixture.agentId);
       expect(live).toHaveLength(1);

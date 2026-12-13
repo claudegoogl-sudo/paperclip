@@ -1,6 +1,9 @@
 import { sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
+import { registerActivityGatedWork } from "./activity-gated-work.js";
+import type { createDeliveryWorkCoordinator } from "./delivery-work-coordinator.js";
+import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 
 // Retention numbers and why they are what they are.
 //
@@ -339,7 +342,7 @@ export async function prunePluginWebhookDeliveries(
         ...summary,
         batchCeiling: PLUGIN_WEBHOOK_DELIVERY_PRUNE_MAX_BATCHES,
       },
-      "plugin webhook delivery retention hit its per-tick batch ceiling; backlog continues next tick",
+      "plugin webhook delivery retention hit its per-tick batch ceiling; backlog continues in a follow-up pass",
     );
   } else if (totalDeleted > 0) {
     logger.info({ ...summary }, "plugin webhook delivery retention pruned rows");
@@ -351,36 +354,27 @@ export async function prunePluginWebhookDeliveries(
 }
 
 /**
- * Start the periodic plugin_webhook_deliveries retention sweep.
- *
- * @returns a function that stops the interval.
+ * Register the plugin_webhook_deliveries retention sweep on the maintenance
+ * clock (see `registerActivityGatedWork`): once at startup, then after server
+ * activity at most every `intervalMs`.
  */
-export function startPluginWebhookDeliveryRetention(
+export function registerPluginWebhookDeliveryRetentionWork(
   db: Db,
+  coordinator: Pick<ReturnType<typeof createDeliveryWorkCoordinator>, "register">,
   intervalMs: number,
   successRetentionDays: number = DEFAULT_PLUGIN_WEBHOOK_DELIVERY_SUCCESS_RETENTION_DAYS,
   failedRetentionDays: number = DEFAULT_PLUGIN_WEBHOOK_DELIVERY_FAILED_RETENTION_DAYS,
   maxRows: number = DEFAULT_PLUGIN_WEBHOOK_DELIVERY_MAX_ROWS,
-): () => void {
-  let running = false;
-
-  const sweep = () => {
-    // Skip rather than overlap: a slow sweep must not stack ticks on a host
-    // that is already CPU constrained.
-    if (running) return;
-    running = true;
-    void prunePluginWebhookDeliveries(db, { successRetentionDays, failedRetentionDays, maxRows })
-      .catch((err) => {
-        logger.warn({ err }, "plugin webhook delivery retention sweep failed");
-      })
-      .finally(() => {
-        running = false;
-      });
-  };
-
-  const timer = setInterval(sweep, intervalMs);
-  sweep();
-  return () => clearInterval(timer);
+) {
+  return registerActivityGatedWork(coordinator, DELIVERY_QUEUES.pluginWebhookDeliveryRetention, {
+    intervalMs,
+    run: async () => {
+      const result = await prunePluginWebhookDeliveries(db, { successRetentionDays, failedRetentionDays, maxRows });
+      // A backlog beyond the per-pass batch ceiling drains in follow-up passes.
+      return { again: result.agePrune.reachedBatchCeiling || result.sizePrune.reachedBatchCeiling };
+    },
+    onError: (err) => logger.warn({ err }, "plugin webhook delivery retention sweep failed"),
+  });
 }
 
 function rowCount(result: unknown): number {

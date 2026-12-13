@@ -47,6 +47,13 @@ async function settleClock(server: Awaited<ReturnType<typeof startMaintenanceSer
   }
   return server.settled();
 }
+// Boot is server activity: each activity-gated sweep (egress posture, task_bridge
+// renewer, retention) runs once more when its interval after boot has passed.
+// Let that single run happen before the quiet baseline. The quiet windows then
+// prove that the sweeps do not re-arm themselves or each other.
+async function settleBootSweeps(server: Awaited<ReturnType<typeof startMaintenanceServer>>) {
+  for (let step = 0; step < 240; step++) { await server.advance(30_000); await server.settled(10); }
+}
 function receipt(queries: Array<{ protocol: string; sql: string; fingerprint: string }>) {
   const groups = new Map<string, { fingerprint: string; protocol: string; calls: number; tables: string[] }>();
   for (const query of queries) {
@@ -75,6 +82,7 @@ describeDatabase("assembled maintenance server production wiring", () => {
     try {
       if (state !== "empty") await server.api("PATCH", "/instance/settings/experimental", { enableExternalObjects: true, enableStatusCards: true });
       await settleClock(server); await server.freeze();
+      await settleBootSweeps(server);
       const before = await server.snapshot(), queryCount = server.proxy.queries.length, frames = server.proxy.frames, transport = server.proxy.transport;
       expect(before.startup.phase).toBe("ready"); expect(before.idle.active).toBe(0);
       await server.realtime();
@@ -355,6 +363,7 @@ describeDatabase("assembled maintenance server production wiring", () => {
     try {
       await server.settled();
       await server.freeze();
+      await settleBootSweeps(server);
       const baseline = server.proxy.queries.length, start = (await server.snapshot()).now;
       for (let step = 0; step < 240; step++) {
         await server.advance(30_000);
@@ -384,6 +393,7 @@ describeDatabase("assembled maintenance server production wiring", () => {
       await server.drain();
       for (let step = 0; step < 3; step++) { await server.advance(30_000); await server.settled(10); }
       await server.resume(); await server.settled();
+      await settleBootSweeps(server); // the fixture writes above are real activity: each sweep runs once more, then stays quiet
       const resumed = server.proxy.queries.length;
       for (let step = 0; step < 240; step++) { await server.advance(30_000); await server.settled(10); }
       expect(server.proxy.queries.length).toBe(resumed);
@@ -498,6 +508,7 @@ describeDatabase("assembled maintenance server production wiring", () => {
         expect(resolved!.resolved_ms).toBeGreaterThan(0);
         expect(resolved!.resolved_ms).toBeLessThanOrEqual((await server.snapshot()).now);
         expect(providerRequests).toEqual(["/repos/maintenance/example/pulls/1"]);
+        await settleBootSweeps(server);
         const settledQueries = server.proxy.queries.length, network = await server.snapshot();
         for (let step = 0; step < 240; step++) { await server.advance(30_000); await server.settled(10); }
         expect(server.proxy.queries.length).toBe(settledQueries);

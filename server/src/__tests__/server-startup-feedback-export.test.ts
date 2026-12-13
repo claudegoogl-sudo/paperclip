@@ -41,23 +41,23 @@ vi.mock("../services/adapter-settings.js", async () => ({
 // Fork-only security sweeps own real timers; startup wiring tests assert no stray scheduler timers.
 vi.mock("../services/egress-posture.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/egress-posture.js")>()),
-  startEgressPostureSweep: vi.fn(() => 0 as unknown as NodeJS.Timeout),
+  registerEgressPostureSweepWork: vi.fn(() => ({ ready: Promise.resolve(), wake: () => {}, stop: async () => {} })),
 }));
 vi.mock("../services/task-bridge-renewal.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/task-bridge-renewal.js")>()),
-  startTaskBridgeRenewalSweep: vi.fn(() => () => {}),
+  registerTaskBridgeRenewalWork: vi.fn(() => ({ ready: Promise.resolve(), wake: () => {}, stop: async () => {} })),
 }));
 vi.mock("../services/run-history-retention.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/run-history-retention.js")>()),
-  startRunHistoryRetention: vi.fn(() => 0 as unknown as NodeJS.Timeout),
+  registerRunHistoryRetentionWork: vi.fn(() => ({ ready: Promise.resolve(), wake: () => {}, stop: async () => {} })),
 }));
 vi.mock("../services/plugin-webhook-delivery-retention.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/plugin-webhook-delivery-retention.js")>()),
-  startPluginWebhookDeliveryRetention: vi.fn(() => 0 as unknown as NodeJS.Timeout),
+  registerPluginWebhookDeliveryRetentionWork: vi.fn(() => ({ ready: Promise.resolve(), wake: () => {}, stop: async () => {} })),
 }));
 vi.mock("../services/board-api-key-auth-event-retention.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/board-api-key-auth-event-retention.js")>()),
-  startBoardApiKeyAuthEventRetention: vi.fn(() => 0 as unknown as NodeJS.Timeout),
+  registerBoardApiKeyAuthEventRetentionWork: vi.fn(() => ({ ready: Promise.resolve(), wake: () => {}, stop: async () => {} })),
 }));
 vi.mock("../services/plugin-run-context-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/plugin-run-context-registry.js")>()),

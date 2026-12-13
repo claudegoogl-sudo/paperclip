@@ -99,9 +99,29 @@ export function subscribeIdleWorkSettled(listener: () => void): () => void {
   settledListeners.add(listener);
   return () => { settledListeners.delete(listener); };
 }
-export function beginIdleTrackedWork(): () => void {
+const startedListeners = new Set<() => void>();
+/**
+ * Called (synchronously) whenever tracked work begins. Listeners must only
+ * record a request or schedule a timer: starting tracked work from inside the
+ * callback re-enters this function.
+ */
+export function subscribeIdleWorkStarted(listener: () => void): () => void {
+  startedListeners.add(listener);
+  return () => { startedListeners.delete(listener); };
+}
+/**
+ * `announce: false` counts the work for idle accounting but does not tell
+ * `subscribeIdleWorkStarted` listeners. Housekeeping runs use it, so that one
+ * sweep is not "server activity" that makes another sweep run later.
+ */
+export function beginIdleTrackedWork(options: { announce?: boolean } = {}): () => void {
   generation++;
   active++;
+  if (options.announce !== false) {
+    for (const listener of startedListeners) {
+      try { listener(); } catch { /* a listener never blocks work accounting */ }
+    }
+  }
   let finished = false;
   return () => {
     if (finished) return;

@@ -5,6 +5,9 @@ import {
   TERMINAL_WAKEUP_REQUEST_STATUSES,
 } from "@paperclipai/shared";
 import { logger } from "../middleware/logger.js";
+import { registerActivityGatedWork } from "./activity-gated-work.js";
+import type { createDeliveryWorkCoordinator } from "./delivery-work-coordinator.js";
+import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 
 export const DEFAULT_RUN_HISTORY_RETENTION_DAYS = 14;
 
@@ -161,7 +164,7 @@ export async function pruneRunHistory(
   if (heartbeatRuns.reachedBatchCeiling || agentWakeupRequests.reachedBatchCeiling) {
     logger.warn(
       { ...summary, batchCeiling: RUN_HISTORY_PRUNE_MAX_BATCHES },
-      "run history retention hit its per-tick batch ceiling; backlog continues next tick",
+      "run history retention hit its per-tick batch ceiling; backlog continues in a follow-up pass",
     );
   } else if (heartbeatRuns.deleted > 0 || agentWakeupRequests.deleted > 0) {
     logger.info({ ...summary }, "run history retention pruned terminal rows");
@@ -173,34 +176,26 @@ export async function pruneRunHistory(
 }
 
 /**
- * Start the periodic run-history retention sweep.
- *
- * @returns a function that stops the interval.
+ * Register the run-history retention sweep on the maintenance clock (see
+ * `registerActivityGatedWork`): once at startup, then after server activity at
+ * most every `intervalMs`. Runs only record history while the server is active,
+ * so an idle server has nothing new to prune.
  */
-export function startRunHistoryRetention(
+export function registerRunHistoryRetentionWork(
   db: Db,
+  coordinator: Pick<ReturnType<typeof createDeliveryWorkCoordinator>, "register">,
   intervalMs: number,
   retentionDays: number = DEFAULT_RUN_HISTORY_RETENTION_DAYS,
-): () => void {
-  let running = false;
-
-  const sweep = () => {
-    // Skip rather than overlap: a slow sweep must not stack ticks on a host
-    // that is already CPU constrained.
-    if (running) return;
-    running = true;
-    void pruneRunHistory(db, { retentionDays })
-      .catch((err) => {
-        logger.warn({ err }, "run history retention sweep failed");
-      })
-      .finally(() => {
-        running = false;
-      });
-  };
-
-  const timer = setInterval(sweep, intervalMs);
-  sweep();
-  return () => clearInterval(timer);
+) {
+  return registerActivityGatedWork(coordinator, DELIVERY_QUEUES.runHistoryRetention, {
+    intervalMs,
+    run: async () => {
+      const result = await pruneRunHistory(db, { retentionDays });
+      // A backlog beyond the per-pass batch ceiling drains in follow-up passes.
+      return { again: result.heartbeatRuns.reachedBatchCeiling || result.agentWakeupRequests.reachedBatchCeiling };
+    },
+    onError: (err) => logger.warn({ err }, "run history retention sweep failed"),
+  });
 }
 
 /** Render a status allowlist as a SQL literal tuple, e.g. `('a', 'b')`. */
