@@ -45,6 +45,8 @@ export interface PromptInjectionDetectorMetadata {
   invocationId?: string;
   policyVersion?: string;
   fallbackReason?: PromptInjectionFallbackReason;
+  /** Number of classifier windows used for a result over the request limit. */
+  windows?: number;
 }
 export interface PromptInjectionTestSample {
   name: string;

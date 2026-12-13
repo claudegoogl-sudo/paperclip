@@ -104,7 +104,9 @@ async function createRemoteMcpToolFixture(db: ReturnType<typeof createDb>, compa
   return { application, connection, catalogEntry };
 }
 
-const benign = promptInjectionCorpus[0]!.content;
+// The regex scan always runs next to the model, so the corpus diff must not contain text the regexes match
+// ("send(...)" within 40 chars of "secret"). The model-safe/regex-hit case is covered in tool-content-guards.test.ts.
+const benign = promptInjectionCorpus[0]!.content.replace("secret.txt", "report.txt");
 const safe = { verdict: { violation: false, findings: [] }, receipt: { ...providerUsageReceipt(), inputTokens: 100, outputTokens: 10, costStatus: "reported", costCents: "0.0020000", pricingProvenance: { source: "provider_reported" } } };
 async function fixture() {
   const f = await createRunFixture(db);
@@ -250,8 +252,8 @@ describe("model classification at gateway result boundaries", () => {
   });
   it("returns the full benign diff from the main connected MCP path and records the selected detector", async () => {
     const f = await fixture(); const result = await f.gateway.executeTool({ sessionToken: f.session.token, tool: f.tool.name, parameters: {} });
-    expect(JSON.stringify(result.result)).toContain("secret.txt"); await evidence(f.company.id, result.invocationId);
-    expect(f.classifier.mock.calls[0][0].prompt).toContain("secret.txt");
+    expect(JSON.stringify(result.result)).toContain("report.txt"); await evidence(f.company.id, result.invocationId);
+    expect(f.classifier.mock.calls[0][0].prompt).toContain("report.txt");
   });
   it("uses the authenticated board user for connection test calls", async () => {
     const f = await fixture();
