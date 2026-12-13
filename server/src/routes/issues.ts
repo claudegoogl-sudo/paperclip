@@ -17934,7 +17934,10 @@ export function issueRoutes(
             remainingIds.length === 0
               ? await tx
                   .update(agentWakeupRequests)
-                  .set({ status: "cancelled", finishedAt: now, updatedAt: now })
+                  .set({
+                    status: "cancelled", finishedAt: now, updatedAt: now,
+                    error: "Queued message was delivered into the running session",
+                  })
                   .where(eq(agentWakeupRequests.id, locked.wake.id))
                   .returning()
                   .then(() => null)

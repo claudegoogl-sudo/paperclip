@@ -1115,10 +1115,122 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
     }
   }, 120_000);
 
+  // PLA-14487: a comment posted while the assignee's run is active must reach the
+  // assignee after that run closed the issue, whoever wrote the comment.
+  it.each([
+    { actor: "user", closeAs: "done" },
+    { actor: "user", closeAs: "cancelled" },
+    { actor: "user", closeAs: "in_review" },
+    { actor: "user", closeAs: "blocked" },
+    { actor: "agent", closeAs: "done" },
+    { actor: "agent", closeAs: "cancelled" },
+    { actor: "agent", closeAs: "in_review" },
+    { actor: "agent", closeAs: "blocked" },
+  ] as const)("comment during run, run closes issue: delivers a $actor comment when the run ends $closeAs", async ({ actor, closeAs }) => {
+    const gateway = await createControlledGatewayServer();
+    const companyId = randomUUID();
+    const assigneeAgentId = randomUUID();
+    const commentingAgentId = randomUUID();
+    const issueId = randomUUID();
+    const issuePrefix = `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+    const heartbeat = heartbeatService(db);
+    const terminal = closeAs === "done" || closeAs === "cancelled";
+
+    try {
+      await db.insert(companies).values(wakeCompanyRow(companyId, issuePrefix));
+      await grantFixtureWorkspaceAccess(companyId, ["responsible-user", "user-1"]);
+      await db.insert(agents).values([
+        wakeGatewayAgentRow(assigneeAgentId, companyId, "Assignee Agent", gateway),
+        wakeGatewayAgentRow(commentingAgentId, companyId, "Commenting Agent", gateway),
+      ]);
+      await db.insert(issues).values(wakeIssueRow(issueId, companyId, "Comment during run", assigneeAgentId, issuePrefix));
+
+      const firstRun = await heartbeat.wakeup(assigneeAgentId, {
+        source: "assignment",
+        triggerDetail: "system",
+        reason: "issue_assigned",
+        payload: { issueId },
+        contextSnapshot: { issueId, taskId: issueId, wakeReason: "issue_assigned" },
+        requestedByActorType: "system",
+        requestedByActorId: null,
+      });
+      expect(firstRun).not.toBeNull();
+      await waitFor(async () => {
+        const run = await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns)
+          .where(eq(heartbeatRuns.id, firstRun!.id)).then((rows) => rows[0] ?? null);
+        return run?.status === "running";
+      });
+      await waitFor(() => gateway.getAgentPayloads().length === 1);
+
+      // The comment arrives while the run is active and is NOT authored by that run.
+      const comment = await db.insert(issueComments).values(
+        actor === "user"
+          ? wakeUserCommentRow(companyId, issueId, "user-1", "Use the attached reference, not the old one")
+          : {
+              companyId, issueId, authorAgentId: commentingAgentId, createdByRunId: null,
+              body: "Use the attached reference, not the old one",
+            },
+      ).returning().then((rows) => rows[0]);
+
+      const deferredRun = await heartbeat.wakeup(assigneeAgentId, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: "issue_commented",
+        payload: { issueId, commentId: comment.id },
+        contextSnapshot: {
+          issueId, taskId: issueId, commentId: comment.id, wakeCommentId: comment.id, wakeReason: "issue_commented",
+        },
+        requestedByActorType: actor,
+        requestedByActorId: actor === "user" ? "user-1" : commentingAgentId,
+      });
+      expect(deferredRun).toBeNull();
+      await waitFor(async () => Boolean(await selectDeferredWakeForAgent(companyId, assigneeAgentId)));
+      await waitFor(() => gateway.getAgentPayloads().length >= 1);
+
+      // The running agent closes the issue, then its run ends.
+      await db.update(issues).set({
+        status: closeAs,
+        completedAt: closeAs === "done" ? new Date() : null,
+        cancelledAt: closeAs === "cancelled" ? new Date() : null,
+        executionRunId: null, executionAgentNameKey: null, executionLockedAt: null,
+        updatedAt: new Date(),
+      }).where(eq(issues.id, issueId));
+      gateway.releaseFirstWait();
+
+      await waitFor(() => gateway.getAgentPayloads().length >= 2, 90_000);
+      await waitFor(async () => {
+        const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, assigneeAgentId));
+        return runs.length === 2 && runs.every((run) => run.status === "succeeded");
+      }, 90_000);
+
+      // The assignee got a new run that carries the comment; a closed issue was reopened.
+      const [afterIssue] = await db.select({ status: issues.status, completedAt: issues.completedAt })
+        .from(issues).where(eq(issues.id, issueId));
+      expect(["done", "cancelled"]).not.toContain(afterIssue.status);
+      if (terminal) expect(afterIssue.completedAt).toBeNull();
+      else expect(afterIssue.status).toBe(closeAs);
+      const secondWake = await readGatewayWakePayload(gateway.getAgentPayloads()[1] ?? {});
+      expect(secondWake).toMatchObject({ reason: "issue_commented", commentIds: [comment.id], latestCommentId: comment.id });
+
+      // No double delivery: one promoted run, no wake left cancelled or deferred for the comment.
+      expect(gateway.getAgentPayloads()).toHaveLength(2);
+      const wakes = await db.select().from(agentWakeupRequests).where(and(
+        eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.agentId, assigneeAgentId),
+      ));
+      const commentWakes = wakes.filter((wake) => wake.payload?.commentId === comment.id);
+      expect(commentWakes).toHaveLength(1);
+      expect(commentWakes[0]?.status).not.toBe("cancelled");
+      expect(commentWakes[0]?.status).not.toBe("deferred_issue_execution");
+    } finally {
+      gateway.releaseFirstWait();
+      await gateway.close();
+    }
+  }, 120_000);
+
   it.each([
     { caseName: "delivers explicit agent feedback after completion", targetAssignee: true, terminalStatus: "done", explicitResume: true },
-    { caseName: "cancels an assignee continuation without resume intent on completed work", targetAssignee: true, terminalStatus: "done", explicitResume: false },
-    { caseName: "cancels an assignee continuation on cancelled work", targetAssignee: true, terminalStatus: "cancelled", explicitResume: true },
+    { caseName: "delivers agent feedback without resume intent on completed work", targetAssignee: true, terminalStatus: "done", explicitResume: false },
+    { caseName: "delivers agent feedback on cancelled work", targetAssignee: true, terminalStatus: "cancelled", explicitResume: true },
   ] as const)("$caseName", async ({ targetAssignee, terminalStatus, explicitResume }) => {
     const gateway = await createControlledGatewayServer();
     const companyId = randomUUID();
@@ -1128,7 +1240,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
     const issuePrefix = `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
     const heartbeat = heartbeatService(db);
     const targetAgentId = targetAssignee ? assigneeAgentId : mentionedAgentId;
-    const shouldReopen = targetAssignee && terminalStatus === "done" && explicitResume;
+    const shouldReopen = targetAssignee;
     const commentingAgentId = targetAssignee ? mentionedAgentId : assigneeAgentId;
     const wakeReason = "issue_commented";
 
@@ -1260,26 +1372,6 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
         .where(eq(issues.id, issueId));
 
       gateway.releaseFirstWait();
-
-      if (targetAssignee && !shouldReopen) {
-        await waitFor(async () => {
-          const cancelled = await db.select().from(agentWakeupRequests).where(and(
-            eq(agentWakeupRequests.companyId, companyId),
-            eq(agentWakeupRequests.agentId, targetAgentId),
-            eq(agentWakeupRequests.status, "cancelled"),
-          ));
-          return cancelled.some((wake) => wake.error === "Deferred execution wake no longer applies to a terminal task");
-        });
-        const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId));
-        expect(runs).toEqual([expect.objectContaining({ id: firstRun!.id, status: "succeeded" })]);
-        expect(gateway.getAgentPayloads()).toHaveLength(1);
-        const [closedIssue] = await db.select().from(issues).where(eq(issues.id, issueId));
-        expect(closedIssue).toMatchObject({ status: terminalStatus, executionRunId: null });
-        expect(closedIssue.completedAt).not.toBeNull();
-        const [retainedComment] = await db.select().from(issueComments).where(eq(issueComments.id, comment.id));
-        expect(retainedComment.body).toContain("please review after I finish");
-        return;
-      }
 
       await waitFor(() => gateway.getAgentPayloads().length === 2, 90_000);
       await waitFor(async () => {

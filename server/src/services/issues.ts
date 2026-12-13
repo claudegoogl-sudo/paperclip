@@ -285,6 +285,9 @@ const ALL_ISSUE_STATUSES = [
   "cancelled",
 ];
 const MAX_ISSUE_COMMENT_PAGE_LIMIT = 500;
+/** `error` text of a pending user wake cancelled because the task changed owner. */
+export const ASSIGNMENT_CHANGED_WAKE_CANCEL_REASON =
+  "Task assignment changed; the new assignee reads the task thread, including this comment";
 const MAX_CHAT_PRESENTATION_ATTACHMENTS = 20;
 export const ISSUE_LIST_DEFAULT_LIMIT = 500;
 export const ISSUE_LIST_MAX_LIMIT = 1000;
@@ -12170,7 +12173,14 @@ export function issueService(db: Db) {
           for (const agentId of new Set<string>(affectedWakes.map((wake: { agentId: string }) => wake.agentId)))
             await notifyStrandedAgentStatus(tx, { companyId: receiptExisting.companyId, agentId });
           await notifyChatInboundWakeNotices(tx, { companyId: receiptExisting.companyId });
-          await tx.update(agentWakeupRequests).set({ status: "cancelled", finishedAt: new Date(), updatedAt: new Date() })
+          // A wake still waiting to start belonged to the previous assignment: say so
+          // in `error`, so a cancelled comment wake is never silent. A wake that
+          // already ran keeps its history untouched (only its status flips).
+          await tx.update(agentWakeupRequests).set({
+            status: "cancelled", finishedAt: new Date(), updatedAt: new Date(),
+            error: sql`case when ${agentWakeupRequests.status} in ('queued', 'deferred_issue_execution')
+              and ${agentWakeupRequests.error} is null then ${ASSIGNMENT_CHANGED_WAKE_CANCEL_REASON} else ${agentWakeupRequests.error} end`,
+          })
             .where(and(eq(agentWakeupRequests.companyId, receiptExisting.companyId),
               eq(agentWakeupRequests.requestedByActorType, "user"),
               sql`coalesce(${agentWakeupRequests.payload}->>'issueId', ${agentWakeupRequests.payload}->>'taskId',
