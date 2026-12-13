@@ -1208,7 +1208,9 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
         .from(issues).where(eq(issues.id, issueId));
       expect(["done", "cancelled"]).not.toContain(afterIssue.status);
       if (terminal) expect(afterIssue.completedAt).toBeNull();
-      else expect(afterIssue.status).toBe(closeAs);
+      // The harness auto-checkout moves a blocked task to in_progress when the promoted run starts;
+      // an in_review task keeps its status.
+      else expect(afterIssue.status).toBe(closeAs === "blocked" ? "in_progress" : closeAs);
       const secondWake = await readGatewayWakePayload(gateway.getAgentPayloads()[1] ?? {});
       expect(secondWake).toMatchObject({ reason: "issue_commented", commentIds: [comment.id], latestCommentId: comment.id });
 
