@@ -33,7 +33,16 @@ test('exemption sites use the single guarded SYNC_BRANCH_EXEMPT flag', () => {
   assert.match(stripped, /env\.SYNC_BRANCH_EXEMPT == 'true'/);
 });
 
-test('migration order step passes the head repository to the script', () => {
-  const step = workflow.split('- name: Validate migration ordering against target branch')[1].split('\n      - name:')[0];
-  assert.match(step, /GITHUB_HEAD_REPOSITORY:\s*\$\{\{\s*github\.event\.pull_request\.head\.repo\.full_name\s*\}\}/);
-});
+// pr-trusted.yml is the reusable workflow pr.yml calls; it runs the same
+// script, so it must pass the head repository too or real same-repo sync PRs
+// lose the exemption there (fail closed).
+for (const file of ['pr.yml', 'pr-trusted.yml']) {
+  test(`migration order step in ${file} passes the head repository to the script`, async () => {
+    const text = await readFile(new URL(`../../workflows/${file}`, import.meta.url), 'utf8');
+    const step = text.split('- name: Validate migration ordering against target branch')[1].split('\n      - name:')[0];
+    assert.match(step, /\n        env:\n(?:[^\n]*\n)*?\s+GITHUB_HEAD_REPOSITORY:\s*\$\{\{\s*github\.event\.pull_request\.head\.repo\.full_name\s*\}\}/);
+    // Passed as env only, never interpolated into the shell command.
+    const run = step.slice(step.indexOf('run:'));
+    assert.doesNotMatch(run, /GITHUB_HEAD_REPOSITORY|head\.repo/);
+  });
+}
