@@ -221,6 +221,13 @@ Back up the key file together with database backups. A database backup without
 the key cannot decrypt local secrets, and a key backup without the database
 metadata is not enough to restore named secret versions.
 
+The keyed MAC of each managed secret value also needs the instance master key
+(`PAPERCLIP_SECRETS_MASTER_KEY` or the key file). This holds for every provider,
+so an instance that only uses AWS or another external vault still creates a
+local key file on its first managed value write, and the write fails closed when
+that file cannot be created. If the key is lost, old MACs fail closed in the
+legacy sandbox recovery path only; no other path reads them.
+
 ## Configuration
 
 ### CLI Setup
