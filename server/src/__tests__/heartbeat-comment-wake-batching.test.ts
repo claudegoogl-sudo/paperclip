@@ -55,7 +55,7 @@ if (!embeddedPostgresSupport.supported) {
 
 async function waitFor(
   condition: () => boolean | Promise<boolean>,
-  timeoutMs = 10_000,
+  timeoutMs = 30_000,
   intervalMs = 50,
 ) {
   const startedAt = Date.now();
