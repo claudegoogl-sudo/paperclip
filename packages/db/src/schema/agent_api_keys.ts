@@ -13,6 +13,7 @@ export const agentApiKeys = pgTable(
     keyHash: text("key_hash").notNull(),
     responsibleUserId: text("responsible_user_id"),
     scopeConfig: jsonb("scope_config").$type<AgentApiKeyScope | null>(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     // Hard expiry backstop enforced at auth time independent of `revokedAt`

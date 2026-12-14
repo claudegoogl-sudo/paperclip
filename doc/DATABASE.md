@@ -261,6 +261,17 @@ When you change the data model:
 Then update every layer that the change affects: `packages/shared` types and
 validators, `server` routes and services, and `ui` API clients and pages.
 
+### Fork migration number range
+
+Upstream owns migration numbers `0000` to `0699`. Fork-only migrations of this
+repository start at `0700` and keep their slug (for example
+`0700_activity_log_run_id_set_null`). Never give a fork migration a number below
+`0700`: the next upstream sync adds upstream migrations with the next free
+numbers and a fork file with the same number would collide. When a sync renames
+fork migrations, the SQL stays byte-identical, and `meta/_journal.json` and the
+snapshot are updated in the same commit. The runner skips an applied migration
+by content hash, so a rename never replays.
+
 ### Migration compatibility with the running release
 
 Paperclip Cloud starts a new release while the previous one is still serving
@@ -294,7 +305,7 @@ because a failed run starts again from the first statement. The pull-request
 guard fails a new `CONCURRENTLY` migration that is not in that list.
 
 **The rule for a new migration.** A pull request fails when a migration it adds
-is `unknown`. Rewrite the migration, split it into expand and contract
+is `unknown` or `requires_staging`. Rewrite the migration, split it into expand and contract
 migrations, or, when you have verified the migration yourself, state the class
 in the first lines of the migration file:
 
@@ -308,7 +319,10 @@ override is read only from the migration file, so it is reviewed with the SQL
 and travels with it. A contract migration (for example the `DROP COLUMN` that
 follows an expand release) always classifies as `requires_staging`; mark it
 `online_compatible` this way once no running release uses the column.
-`requires_staging` does not fail the pull request yet; it prints a notice.
+Cloud stacks that serve two releases at once refuse a `requires_staging`
+release, so it ships only through a maintenance deploy. Prefer splitting it
+into expand and contract migrations; add the `requires_staging` override only
+when the maintenance deploy is accepted.
 
 Check a migration locally:
 

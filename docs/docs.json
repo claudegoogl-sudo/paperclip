@@ -61,6 +61,7 @@
               "guides/board-operator/secret-egress-allowlists",
               "guides/board-operator/task-bridge-keys",
               "guides/board-operator/notify-only-keys",
+              "guides/board-operator/github-review-bots",
               "guides/board-operator/deleting-connection-data",
               "guides/board-operator/importing-and-exporting"
             ]
@@ -139,8 +140,10 @@
               "api/secrets",
               "api/tool-gateway-tokens",
               "api/tool-connections",
+              "api/agent-setup-progress",
               "api/activity",
-              "api/dashboard"
+              "api/dashboard",
+              "api/cloud"
             ]
           }
         ]

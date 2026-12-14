@@ -549,21 +549,36 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
         if (access.user) {
           await boardAuth.touchBoardApiKey(boardKey.id);
           await recordBoardApiKeyAuthEvent(db, { keyId: boardKey.id, outcome: "success", req, trustedProxies: opts.authEventTrustedProxies });
+          // Company-/profile-/scope-restricted board keys (upstream 1207) see
+          // only their own company and never inherit instance-admin authority.
+          const scopedCompanyIds = boardKey.companyId
+            ? access.companyIds.filter((id) => id === boardKey.companyId)
+            : access.companyIds;
+          const scopedMemberships = boardKey.companyId
+            ? access.memberships.filter((m) => m.companyId === boardKey.companyId)
+            : access.memberships;
+          const hasKeyRestriction = Boolean(
+            boardKey.companyId || boardKey.lockedProfile || boardKey.scopes,
+          );
           req.actor = {
             type: "board",
             userId: boardKey.userId,
             userName: access.user?.name ?? null,
             userEmail: access.user?.email ?? null,
-            companyIds: access.companyIds,
-            memberships: access.memberships,
-            isInstanceAdmin: access.isInstanceAdmin,
+            companyIds: scopedCompanyIds,
+            memberships: scopedMemberships,
+            isInstanceAdmin: hasKeyRestriction ? false : access.isInstanceAdmin,
+            ignoreInstanceAdmin: hasKeyRestriction ? true : undefined,
             keyId: boardKey.id,
+            keyCompanyId: boardKey.companyId ?? null,
+            keyLockedProfile: boardKey.lockedProfile ?? null,
+            keyScopes: boardKey.scopes ?? null,
             boardKeyScope: normalizeBoardApiKeyScope(boardKey.scopeConfig),
             boardKeyExpiresAt: boardKey.expiresAt ?? null,
             runId: runIdHeader || undefined,
             source: "board_key",
           };
-          if (isCloudManagedInstance() && (access.isInstanceAdmin || access.companyIds.length)) {
+          if (isCloudManagedInstance() && (!hasKeyRestriction && access.isInstanceAdmin || scopedCompanyIds.length)) {
             _res.once("finish", () => { if (_res.statusCode >= 200 && _res.statusCode < 400) idleApiActivity.record(); });
           }
           next();

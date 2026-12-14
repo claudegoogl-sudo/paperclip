@@ -1,6 +1,6 @@
 export {};
 
-import type { AgentApiKeyScope, BoardApiKeyScope } from "@paperclipai/shared";
+import type { AgentApiKeyScope, BoardApiKeyScope, ClientScopes } from "@paperclipai/shared";
 
 declare global {
   namespace Express {
@@ -25,9 +25,13 @@ declare global {
           status?: string;
         }>;
         isInstanceAdmin?: boolean;
+        ignoreInstanceAdmin?: boolean;
         canManageExperimentalSettings?: boolean;
         keyId?: string;
         keyScope?: AgentApiKeyScope;
+        keyCompanyId?: string | null;
+        keyLockedProfile?: string | null;
+        keyScopes?: ClientScopes | null;
         // Board-key scope. Only meaningful when source === "board_key".
         // Null/absent = unscoped (key inherits user authority); kind:plugin_ops
         // restricts the key to plugin ops + issue read/comment. Enforced by

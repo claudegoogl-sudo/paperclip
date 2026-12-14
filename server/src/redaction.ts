@@ -2,6 +2,7 @@ import { redactCommandText } from "@paperclipai/adapter-utils";
 import { redactRegisteredSecretValues } from "./run-secret-registry.js";
 import { GITHUB_FINE_GRAINED_PAT_RE } from "./secret-patterns.js";
 import { isPublicExecutorToolSelector, looksLikeCredentialJwt } from "@paperclipai/adapter-utils/command-redaction";
+import { looksLikeCredentialToken } from "@paperclipai/shared";
 
 const SECRET_FIELD_NAME_PATTERN = String.raw`[A-Za-z0-9_-]*(?:api[-_]?key|access[-_]?token|auth(?:_?token)?|token|authorization(?:[-_]?code)?|bearer|secrets?|passwd|passwords?|credentials?|jwt|private[-_]?key|cookie|connectionstring|browser[-_]?code|login[-_]?url)(?:[-_]?(?:value|header|prod(?:uction)?|dev(?:elopment)?|test|staging|primary|secondary))*`;
 const SECRET_FIELD_NAME_START = String.raw`(?<![A-Za-z0-9_-])`;
@@ -431,6 +432,10 @@ const SECRET_TEXT_HINTS = [
   "cookie",
   "connectionstring",
   "sk-",
+  "sk_live_",
+  "sk_test_",
+  "rk_live_",
+  "rk_test_",
   "ghp_",
   "gho_",
   "ghu_",
@@ -440,6 +445,15 @@ const SECRET_TEXT_HINTS = [
   // subsume it, so without this hint a lone `github_pat_…` short-circuits the
   // gate below unredacted.
   "github_pat_",
+  "xoxb-",
+  "xoxp-",
+  "xoxa-",
+  "xoxr-",
+  "xoxs-",
+  "akia",
+  "asia",
+  "aiza",
+  "glpat-",
 ] as const;
 export const REDACTED_EVENT_VALUE = "***REDACTED***";
 
@@ -1000,13 +1014,60 @@ function isPaperclipSchemaDiscriminator(
   );
 }
 
+function isCredentialShapedObjectKey(key: string): boolean {
+  if (looksLikeCredentialToken(key)) return true;
+  if (key.startsWith("access.") && looksLikeCredentialToken(key.slice("access.".length))) return true;
+  return false;
+}
+
+function createRedactedObjectKeyAllocator(
+  base: string,
+  existingKeys: ReadonlySet<string>,
+): () => string {
+  let usedBase = false;
+  let nextSuffix = 2;
+  return () => {
+    if (!usedBase) {
+      usedBase = true;
+      if (!existingKeys.has(base)) return base;
+    }
+    while (existingKeys.has(`${base}_${nextSuffix}`)) {
+      nextSuffix += 1;
+    }
+    const allocated = `${base}_${nextSuffix}`;
+    nextSuffix += 1;
+    return allocated;
+  };
+}
+
 function sanitizeRecordWithLeaf(
   record: Record<string, unknown>,
   leaf: LeafTextRedactor,
 
 ): Record<string, unknown> {
+  const entries = Object.entries(record);
+  let allocateRedactedKey: (() => string) | null = null;
   const redacted: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(record)) {
+  for (const [key, value] of entries) {
+    // Credential-shaped object keys (a token used as a key) are replaced with
+    // a collision-free redaction marker key (upstream 1207).
+    if (isCredentialShapedObjectKey(key)) {
+      if (!allocateRedactedKey) {
+        allocateRedactedKey = createRedactedObjectKeyAllocator(
+          REDACTED_EVENT_VALUE,
+          new Set(entries.map(([k]) => k)),
+        );
+      }
+      const safeKey = allocateRedactedKey();
+      if (isSecretRefBinding(value) || isUserSecretRefBinding(value)) {
+        redacted[safeKey] = sanitizeValue(value, leaf);
+      } else if (isPlainBinding(value)) {
+        redacted[safeKey] = { type: "plain", value: REDACTED_EVENT_VALUE };
+      } else {
+        redacted[safeKey] = REDACTED_EVENT_VALUE;
+      }
+      continue;
+    }
     // The pre-structural text pipeline scrubbed secret bytes anywhere in the
     // serialized line — key positions included. Apply the same leaf redactor
     // to keys so structural redaction cannot smuggle a secret through as a
@@ -1139,9 +1200,22 @@ export function redactAgentAdapterConfig(
   // `env`; keeping it out of `sanitizeRecord` means a future change there
   // cannot alter entries this function has already redacted.
   const { env, ...rest } = adapterConfig;
-  const redactedEnv = Object.fromEntries(
-    Object.entries(env).map(([key, value]) => [key, redactAgentEnvBinding(value)]),
-  );
+  const envEntries = Object.entries(env);
+  let allocateRedactedKey: (() => string) | null = null;
+  const redactedEnv: Record<string, unknown> = {};
+  for (const [key, value] of envEntries) {
+    let safeKey = key;
+    if (isCredentialShapedObjectKey(key)) {
+      if (!allocateRedactedKey) {
+        allocateRedactedKey = createRedactedObjectKeyAllocator(
+          REDACTED_EVENT_VALUE,
+          new Set(envEntries.map(([k]) => k)),
+        );
+      }
+      safeKey = allocateRedactedKey();
+    }
+    redactedEnv[safeKey] = redactAgentEnvBinding(value);
+  }
 
   return { ...(redactEventPayload(rest) ?? {}), env: redactedEnv };
 }

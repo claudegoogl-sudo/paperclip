@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
-import { buildAgentParams, buildPaperclipEnvForWake, resolveClaimedApiKeyPath, resolveSessionKey } from "./execute.js";
+import {
+  buildAgentParams,
+  buildPaperclipEnvForWake,
+  readAssistantChunk,
+  resolveClaimedApiKeyPath,
+  resolveSessionKey,
+} from "./execute.js";
 
 describe("resolveSessionKey", () => {
   it("prefixes run-scoped session keys with the configured agent", () => {
@@ -146,5 +152,21 @@ describe("buildPaperclipEnvForWake", () => {
       if (saved.api === undefined) delete process.env.PAPERCLIP_API_URL;
       else process.env.PAPERCLIP_API_URL = saved.api;
     }
+  });
+});
+
+describe("readAssistantChunk", () => {
+  it("keeps leading and trailing whitespace on streamed deltas", () => {
+    const chunks = ["Hello", " world", " ", "is", " blocked."].map((delta) =>
+      readAssistantChunk({ delta }),
+    );
+    expect(chunks).toEqual(["Hello", " world", " ", "is", " blocked."]);
+    expect(chunks.join("")).toBe("Hello world is blocked.");
+  });
+
+  it("ignores empty or non-string deltas and falls back to text", () => {
+    expect(readAssistantChunk({ delta: "", text: "  full reply  " })).toBe("full reply");
+    expect(readAssistantChunk({ delta: 42, text: "full reply" })).toBe("full reply");
+    expect(readAssistantChunk({})).toBeNull();
   });
 });

@@ -14,6 +14,7 @@ import {
   isPrivateAgentObservabilityHttpRequest,
   isPrivateMuseHttpRequest,
   isPrivateDotPrincipalHttpRequest,
+  isPrivateToolCallHttpRequest,
   shouldSilenceHttpSuccessLog,
 } from "./http-log-policy.js";
 import { redactSecretsForLog, redactSecretsDeepForLog } from "../secret-patterns.js";
@@ -85,6 +86,45 @@ const isProduction = process.env.NODE_ENV === "production";
 // (credential headers → full `[Redacted]`, everything else → pattern redact).
 const LOG_REDACT_PATHS = [...new Set([...HTTP_LOG_REDACT_PATHS, "req.url", "req.query.*", "req.headers.*"])];
 
+// One log transport per process, even when this module is evaluated more than
+// once (upstream v2026.1207.0).
+//
+// `pino.transport` spawns a worker thread (thread-stream) and hands back no
+// handle this module could close, so every extra evaluation leaks one worker
+// thread, one MessagePort and that worker's whole V8 isolate for the life of
+// the process. A server process evaluates this module once, so the cache is
+// inert in production. The server test suites do not: many files under
+// `server/src/__tests__` call `vi.resetModules()` in `beforeEach` and then
+// re-import a module that reaches this one, so the module is evaluated once
+// per test and a suite ends holding one live worker thread per test.
+//
+// The cache lives on `globalThis` on purpose: a module-scoped variable is
+// discarded by the very module-registry reset this guards against. The fork's
+// transport (stdout pretty + server.log file target) is cached as one unit.
+const SERVER_LOG_TRANSPORT_KEY = "__paperclipPinoServerLogTransport";
+type ServerLogTransportCache = {
+  [SERVER_LOG_TRANSPORT_KEY]?: ReturnType<typeof pino.transport>;
+};
+
+function serverLogTransport() {
+  const cache = globalThis as typeof globalThis & ServerLogTransportCache;
+  cache[SERVER_LOG_TRANSPORT_KEY] ??= pino.transport({
+    targets: [
+      {
+        target: "pino-pretty",
+        options: { ...sharedOpts, ignore: "pid,hostname,req,res,responseTime", colorize: true, destination: 1 },
+        level: "info",
+      },
+      {
+        target: "pino-pretty",
+        options: { ...sharedOpts, colorize: false, destination: logFile, mkdir: true },
+        level: "debug",
+      },
+    ],
+  });
+  return cache[SERVER_LOG_TRANSPORT_KEY];
+}
+
 export const logger = pino({
   level: process.env.PAPERCLIP_LOG_LEVEL?.trim() || (isProduction ? "info" : "debug"),
   // Pattern-redact the serialised request fields that pino-http logs. pino-http
@@ -99,20 +139,7 @@ export const logger = pino({
     paths: LOG_REDACT_PATHS,
     censor: redactRequestField,
   },
-}, pino.transport({
-  targets: [
-    {
-      target: "pino-pretty",
-      options: { ...sharedOpts, ignore: "pid,hostname,req,res,responseTime", colorize: true, destination: 1 },
-      level: "info",
-    },
-    {
-      target: "pino-pretty",
-      options: { ...sharedOpts, colorize: false, destination: logFile, mkdir: true },
-      level: "debug",
-    },
-  ],
-}));
+}, serverLogTransport());
 
 function requestClassificationUrl(req: {
   originalUrl?: unknown;
@@ -318,6 +345,9 @@ export const httpLogger = createHttpLogger(logger);
 function buildHttpLogProps(req: any, res: any): Record<string, unknown> {
   if (res.statusCode >= 400) {
     const ctx = (res as any).__errorContext;
+    // Tool-call request bodies carry tool arguments/results (upstream 1207):
+    // never log them, only the route.
+    const toolCall = isPrivateToolCallHttpRequest(requestClassificationUrl(req));
     if (ctx) {
       const secretSensitiveRoute = isSecretSensitiveHttpRequest(
         req.method,
@@ -330,8 +360,9 @@ function buildHttpLogProps(req: any, res: any): Record<string, unknown> {
         errorContext: secretSensitiveRoute
           ? { name: "Error" }
           : ctx.error,
-        reqBody: redactSensitive(ctx.reqBody),
+        reqBody: toolCall ? "[REDACTED]" : redactSensitive(ctx.reqBody),
         reqParams: redactSensitive(ctx.reqParams),
+        ...(toolCall && (req as any).route?.path ? { routePath: (req as any).route.path } : {}),
         // Query strings stay out entirely on secret-sensitive routes (one-shot
         // OAuth codes and handoff tickets ride there); elsewhere they are
         // key-redacted like the body.
@@ -345,7 +376,9 @@ function buildHttpLogProps(req: any, res: any): Record<string, unknown> {
     // callback codes and handoff tickets ride there, and key/pattern redaction
     // cannot vouch for an opaque one-time value.
     const { body, params } = req as any;
-    if (body && typeof body === "object" && Object.keys(body).length > 0) {
+    if (toolCall) {
+      props.reqBody = "[REDACTED]";
+    } else if (body && typeof body === "object" && Object.keys(body).length > 0) {
       props.reqBody = redactSensitive(body);
     }
     if (params && typeof params === "object" && Object.keys(params).length > 0) {
