@@ -39,6 +39,9 @@ patchedDependencies:
   '@discordjs/ws@1.2.3':
     hash: vbylpnnxt5av2zdnuqmf6hjyjy
     path: patches/@discordjs__ws@1.2.3.patch
+  acpx@0.12.0:
+    hash: vy6fb6n55os5u5npip6zprge7q
+    path: patches/acpx@0.12.0.patch
   acpx@0.22.0:
     hash: myilzvs3z4ylzcarfshwf4frlu
     path: patches/acpx@0.22.0.patch
@@ -198,7 +201,7 @@ importers:
         version: 0.12.0
       acpx:
         specifier: 0.12.0
-        version: 0.12.0
+        version: 0.12.0(patch_hash=vy6fb6n55os5u5npip6zprge7q)
       picocolors:
         specifier: ^1.1.1
         version: 1.1.1
@@ -14643,7 +14646,7 @@ snapshots:
 
   acorn@8.18.0: {}
 
-  acpx@0.12.0:
+  acpx@0.12.0(patch_hash=vy6fb6n55os5u5npip6zprge7q):
     dependencies:
       '@agentclientprotocol/sdk': 1.9.0(zod@4.6.7)
       commander: 15.0.0
