@@ -1354,7 +1354,10 @@ export function heartbeatService(
       if (!agent) return null;
       return resolveSessionBeforeForWakeup(agent, input.taskKey);
     },
-    failedRunRetryBudgetSpent,
+    // The wake-queue snapshot carries `runtimeMode: string | null`; the retry
+    // budget helper takes `string | undefined`. null and undefined mean the same here.
+    failedRunRetryBudgetSpent: (run) =>
+      failedRunRetryBudgetSpent({ ...run, runtimeMode: run.runtimeMode ?? undefined }),
     // These four helpers stay in this file today; the wake-queue module
     // receives them here so it never imports this file, the service it is
     // extracted from.

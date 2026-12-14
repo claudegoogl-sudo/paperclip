@@ -8720,7 +8720,7 @@ export function issueRoutes(
       activitySvc.forIssue(issue.id, 50).then(rows => activitySvc.withActorNames(rows)),
       activitySvc.runsForIssue(issue.companyId, issue.id, viewerUserId, 2, undefined, { skipLivenessBackfill: true }),
       issueThreadInteractionService(db).listForIssue(issue.id),
-      svc.listAttachments(issue.id).then((rows) => rows.map(withContentPath)),
+      svc.listAttachments(issue.id, issue.companyId).then((rows) => rows.map(withContentPath)),
       issueRunPresence.liveRuns(issue),
       issueRunPresence.activeRun(issue),
     ]);

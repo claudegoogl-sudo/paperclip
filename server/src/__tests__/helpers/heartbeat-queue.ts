@@ -27,6 +27,7 @@ export function createHeartbeatQueueTestDependencies(db: Db): QueueTestDependenc
     resolveResponsibleUserId: async () => { throw new Error("Unexpected wake promotion"); },
     getRoutineEnv: async () => { throw new Error("Unexpected wake promotion"); },
     resolveSessionBeforeForWakeup: async () => null,
+    failedRunRetryBudgetSpent: () => false,
     wakeAdmissionHelpers: { filterZombieCoalesceTarget, mergeCoalescedContextSnapshot,
       shouldDeferFollowupWakeForSameIssue, shouldQueueFollowupForRunningIssueWake },
     recovery: { escalateStrandedAssignedIssue: async () => undefined, escalateStrandedRecoveryIssueInPlace: async () => undefined },

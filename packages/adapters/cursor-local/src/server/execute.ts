@@ -362,6 +362,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         const preparedExecutionTargetRuntime = await prepareAdapterExecutionTargetRuntime({
           privateRuntime: Boolean(config.managedAiConnection),
           runId,
+          agent,
           target: executionTarget,
           adapterKey: "cursor",
           timeoutSec,
@@ -428,7 +429,6 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const finalSandboxCommand = executionTarget?.kind === "remote" && executionTarget.transport === "sandbox"
       ? await prepareCursorSandboxCommand({
         runId,
-        agent,
         target: executionTarget,
         command,
         cwd,
