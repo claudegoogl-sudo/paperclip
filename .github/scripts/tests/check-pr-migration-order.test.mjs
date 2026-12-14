@@ -109,13 +109,28 @@ test("ambient GITHUB_HEAD_REF does not flip a plain call into sync mode", () => 
   }
 });
 
-test('isSyncHeadRef accepts routine and hand-cut sync branch names only', () => {
-  assert.equal(isSyncHeadRef('sync/upstream-v2026.1117.0'), true);
-  assert.equal(isSyncHeadRef('sync/v2026.1117.0'), true);
-  assert.equal(isSyncHeadRef('sync/validate-things'), false);
-  assert.equal(isSyncHeadRef('sync/v2-anything'), false);
-  assert.equal(isSyncHeadRef('sync/v20'), false);
-  assert.equal(isSyncHeadRef('feat/sync/v2026.1117.0'), false);
-  assert.equal(isSyncHeadRef('master'), false);
-  assert.equal(isSyncHeadRef(undefined), false);
+test('isSyncHeadRef accepts same-repo routine and hand-cut sync branch names only', () => {
+  const repo = 'claudegoogl-sudo/paperclip';
+  assert.equal(isSyncHeadRef('sync/upstream-v2026.1117.0', repo, repo), true);
+  assert.equal(isSyncHeadRef('sync/v2026.1117.0', repo, repo), true);
+  assert.equal(isSyncHeadRef('sync/validate-things', repo, repo), false);
+  assert.equal(isSyncHeadRef('sync/v2-anything', repo, repo), false);
+  assert.equal(isSyncHeadRef('sync/v20', repo, repo), false);
+  assert.equal(isSyncHeadRef('feat/sync/v2026.1117.0', repo, repo), false);
+  assert.equal(isSyncHeadRef('master', repo, repo), false);
+  assert.equal(isSyncHeadRef(undefined, repo, repo), false);
+});
+
+test('isSyncHeadRef rejects a sync-named head that is not from this repository', () => {
+  const repo = 'claudegoogl-sudo/paperclip';
+  // Fork-origin PR with an attacker-chosen branch name.
+  assert.equal(isSyncHeadRef('sync/v2026.1117.0', 'attacker/paperclip', repo), false);
+  assert.equal(isSyncHeadRef('sync/upstream-v2026.1117.0', 'attacker/paperclip', repo), false);
+  // Missing head repo (deleted fork) or missing base repo fails closed.
+  assert.equal(isSyncHeadRef('sync/v2026.1117.0', undefined, repo), false);
+  assert.equal(isSyncHeadRef('sync/v2026.1117.0', '', repo), false);
+  assert.equal(isSyncHeadRef('sync/v2026.1117.0', repo, undefined), false);
+  assert.equal(isSyncHeadRef('sync/v2026.1117.0'), false);
+  // Repository names compare case-insensitively, as GitHub treats them.
+  assert.equal(isSyncHeadRef('sync/v2026.1117.0', 'ClaudeGoogl-Sudo/Paperclip', repo), true);
 });

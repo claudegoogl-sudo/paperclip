@@ -42,6 +42,14 @@ jobs:
     # manifest-touching ones), so give the registry-resolution round trip
     # headroom beyond the old manifest-gated budget.
     timeout-minutes: 8
+    env:
+      # Sync-branch exemption: true only for a same-repository head whose branch
+      # is named like a sync branch. `head_ref` is chosen by the PR author, so a
+      # fork can name a branch `sync/v2026.x`; the head-repo comparison is what
+      # makes the name trustworthy. A fork PR (or a PR whose head repo was
+      # deleted: null != repository) never gets the exemption and fails closed.
+      # Keep in step with isSyncHeadRef() in .github/scripts/check-pr-migration-order.mjs.
+      SYNC_BRANCH_EXEMPT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'sync/upstream-') || startsWith(github.head_ref, 'sync/v20')) }}
     outputs:
       lockfile_regenerated: ${{ steps.regen_lockfile.outputs.regenerated }}
 
@@ -58,8 +66,8 @@ jobs:
 
       # The lockfile is CI-owned, so PRs may not hand-edit pnpm-lock.yaml. Two
       # exemptions: `chore/refresh-lockfile` (the dedicated refresh branch) and
-      # `sync/upstream-*` and `sync/v20*` branches (the routine names `sync/upstream-<tag>`;
-      # hand-cut syncs have used `sync/<tag>`) —
+      # same-repository `sync/upstream-*` and `sync/v20*` branches (the routine names
+      # `sync/upstream-<tag>`; hand-cut syncs have used `sync/<tag>`; see SYNC_BRANCH_EXEMPT) —
       # an upstream release merge necessarily carries upstream's
       # pnpm-lock.yaml, and the verify/build/e2e jobs install with
       # --frozen-lockfile, so the matching lockfile MUST travel with the sync.
@@ -70,8 +78,7 @@ jobs:
         if: >-
           github.event_name == 'pull_request' &&
           github.head_ref != 'chore/refresh-lockfile' &&
-          !startsWith(github.head_ref, 'sync/upstream-') &&
-          !startsWith(github.head_ref, 'sync/v20') &&
+          env.SYNC_BRANCH_EXEMPT != 'true' &&
           github.event.pull_request.user.login != 'dependabot[bot]'
         run: |
           # Diff the PR branch against its merge base so recent base-branch commits
@@ -94,6 +101,10 @@ jobs:
           node-version: 24
 
       - name: Validate migration ordering against target branch
+        env:
+          # The script exempts sync heads only when the head repo is this repo
+          # (GITHUB_REPOSITORY is set by the runner).
+          GITHUB_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         run: >-
           node .github/scripts/check-pr-migration-order.mjs
           "$DIFF_BASE_SHA"
@@ -155,7 +166,7 @@ jobs:
       # instance UI. Scoped to added lines only, base...head.
       - name: Reject internal/instance-local references added in this diff
         # Deliberately PR-only: the PR run already scanned the same added lines.
-        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'sync/upstream-') && !startsWith(github.head_ref, 'sync/v20')
+        if: github.event_name == 'pull_request' && env.SYNC_BRANCH_EXEMPT != 'true'
         env:
           # Pass GitHub context through env, never interpolated into the shell
           # line: these two are GitHub-generated hex, but this is the canonical
@@ -175,7 +186,7 @@ jobs:
       # UPSTREAM_SYNC_BASE whenever a new sync branch re-lands a newer
       # upstream release.
       - name: Reject internal/instance-local references in the fork delta (sync branches)
-        if: github.event_name == 'pull_request' && (startsWith(github.head_ref, 'sync/upstream-') || startsWith(github.head_ref, 'sync/v20'))
+        if: github.event_name == 'pull_request' && env.SYNC_BRANCH_EXEMPT == 'true'
         env:
           UPSTREAM_SYNC_BASE: c0f132898d2a2677312d8c72096187b27a3d9a38  # upstream tag v2026.1117.0
           PR_HEAD_SHA: ${{ env.DIFF_HEAD_SHA }}
