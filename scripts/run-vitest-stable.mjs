@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,6 +19,7 @@ const generalServerShardDurations = loadShardDurations(
 const serializedShardDurations = loadShardDurations(
   path.join(scriptsDir, "serialized-shard-durations.json"),
 );
+const chatShardDurations = loadShardDurations(path.join(scriptsDir, "chat-shard-durations.json"));
 const serverRoot = path.join(repoRoot, "server");
 const serverSrcDir = path.join(repoRoot, "server", "src");
 const serverTestsDir = path.join(repoRoot, "server", "src", "__tests__");
@@ -103,8 +104,10 @@ const nativeRunnerSuites = [
   "server/src/services/native-runtime/native-runner-restart-preparation.integration.test.ts",
   "server/src/services/native-runtime/native-runner-restart-checkpoint-cost.integration.test.ts",
   "server/src/services/native-runtime/native-runner-restart-diskless.integration.test.ts",
+  "server/src/services/native-runtime/native-cut-turn-start-retry.integration.test.ts",
   "server/src/services/native-runtime/native-usage-delivery.integration.test.ts",
   "server/src/services/native-runtime/native-warm-checkpoint-ownership.integration.test.ts",
+  "server/src/services/native-runtime/native-warm-successor-runner-release.integration.test.ts",
   "server/src/services/native-runtime/plugin-runner-task-warm.integration.test.ts",
   "server/src/services/native-runtime/plugin-runner-release-resume.integration.test.ts",
   "server/src/services/native-runtime/plugin-runner-eviction.integration.test.ts",
@@ -346,7 +349,7 @@ function parseCliOptions(argv) {
   const shardAllowed =
     mode === serializedModeName ||
     (mode === generalModeName &&
-      ([...generalServerGroups, generalChatGroupName, generalWorkspacesAGroupName].includes(group)
+      ([...generalServerGroups, generalChatGroupName, generalServerNativeRunnerGroupName, generalWorkspacesAGroupName].includes(group)
         || Boolean(process.env.PAPERCLIP_CI_TEST_SELECTION)
           && [generalWorkspacesBGroupName, generalWorkspacesCGroupName].includes(group)));
   if (!shardAllowed && shardIndex !== null) {
@@ -433,22 +436,13 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]
   process.on(signal, () => process.exit(code));
 }
 
-async function runVitest(args, label, testShard = null, exactFiles = false) {
-  console.log(`\n[test:run] ${label}`);
+function isolatedTestEnv() {
   invocationIndex += 1;
   const tempRootParent = process.platform === "win32" ? os.tmpdir() : "/tmp";
   // Production workspace/security checks reject symlink aliases. In particular
   // /tmp is /private/tmp on macOS, so fixture roots must use the canonical path.
   const testRoot = realpathSync(mkdtempSync(path.join(tempRootParent, "pv-")));
   activeTestRoots.add(testRoot);
-  try {
-    await runVitestInRoot(testRoot, args, label, testShard, exactFiles);
-  } finally {
-    removeTestRoot(testRoot);
-  }
-}
-
-async function runVitestInRoot(testRoot, args, label, testShard, exactFiles) {
   // Keep per-run paths compact so Unix socket fixtures stay under macOS path limits.
   const env = {
     ...process.env,
@@ -468,19 +462,44 @@ async function runVitestInRoot(testRoot, args, label, testShard, exactFiles) {
   delete env.PAPERCLIP_CI_SELECTION_HASH;
   mkdirSync(env.PAPERCLIP_HOME, { recursive: true });
   mkdirSync(env.TMPDIR, { recursive: true });
+  return { testRoot, env };
+}
+
+async function collectVitestList(filters, { testRoot, env }, name) {
+  const output = path.join(testRoot, `${name}.json`);
+  await new Promise((resolve, reject) => {
+    const child = spawn("pnpm", ["exec", "vitest", "list", ...sourceOnlyVitestArgs,
+      ...filters, "--allowOnly=false", "--includeTaskLocation", `--json=${output}`], {
+      cwd: repoRoot, env, stdio: "inherit",
+    });
+    child.once("error", (error) => reject(new Error(`Vitest collection failed: ${error.message}`)));
+    child.once("close", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`Vitest collection failed: ${signal ?? code}`));
+    });
+  });
+  return JSON.parse(readFileSync(output, "utf8"));
+}
+
+async function runVitest(args, label, testShard = null, exactFiles = false) {
+  console.log(`\n[test:run] ${label}`);
+  // Each invocation owns a `/tmp/pv-*` root (PLA-13758: they used to leak, one per
+  // test run); remove it when the run ends. The exit / signal hooks above cover a
+  // killed process.
+  const isolated = isolatedTestEnv();
+  try {
+    await runVitestIsolated(isolated, args, label, testShard, exactFiles);
+  } finally {
+    removeTestRoot(isolated.testRoot);
+  }
+}
+
+async function runVitestIsolated(isolated, args, label, testShard, exactFiles) {
+  const { env } = isolated;
   if (testShard) {
     const file = path.resolve(repoRoot, chatSuite);
     const sourceLines = readFileSync(file, "utf8").split("\n");
-    const collect = (filters, name) => {
-      const output = path.join(testRoot, `${name}.json`);
-      const result = spawnSync("pnpm", ["exec", "vitest", "list", ...sourceOnlyVitestArgs,
-        ...filters, "--allowOnly=false", "--includeTaskLocation", `--json=${output}`], {
-        cwd: repoRoot, env, stdio: "inherit",
-      });
-      if (result.error || result.status !== 0) throw new Error(`Vitest collection failed: ${result.error?.message ?? result.status}`);
-      return JSON.parse(readFileSync(output, "utf8"));
-    };
-    const allCollected = collect(args, "all");
+    const allCollected = testShard.collected ?? await collectVitestList(args, isolated, "all");
     const collected = [];
     const bogusCollected = [];
     for (const test of allCollected) {
@@ -491,15 +510,15 @@ async function runVitestInRoot(testRoot, args, label, testShard, exactFiles) {
         `[test:run] dropping ${bogusCollected.length} bogus Vitest collection entr${bogusCollected.length === 1 ? "y" : "ies"} with no matching it()/test() call: ${bogusCollected.map((test) => `${test.location.line}:${JSON.stringify(test.name)}`).join(", ")}`,
       );
     }
-    const selected = partitionTestLines(collected, testShard.count, file)[testShard.index];
+    const selected = partitionTestLines(collected, testShard.count, file, chatShardDurations)[testShard.index];
     // Validate shard membership with the same `list`-reported lines that
     // produced `selected`, then switch to the `run`-compatible lines only for
     // the filters handed to the real `vitest run` below (see
     // chatSuiteRunLine).
     const validationFilters = selected.lines.map((line) => `${chatSuite}:${line}`);
     const validationArgs = [...args.filter((arg) => arg !== chatSuite), ...validationFilters];
-    assertSelectedTests(selected.tests, collect(validationArgs, "selected"), file);
-    console.log(`[test:run] chat shard ${testShard.index + 1}/${testShard.count}: ${selected.tests.length}/${collected.length} tests, ${selected.lines.length} source lines; exact filter coverage verified`);
+    assertSelectedTests(selected.tests, await collectVitestList(validationArgs, isolated, "selected"), file);
+    console.log(`[test:run] chat shard ${testShard.index + 1}/${testShard.count}: ${selected.tests.length}/${collected.length} tests, ${selected.lines.length} source lines, ${Math.round(selected.weight / 1000)}s recorded; exact filter coverage verified`);
     const runFilters = selected.lines.map((line) => `${chatSuite}:${chatSuiteRunLine(sourceLines, line)}`);
     args = [...args.filter((arg) => arg !== chatSuite), ...runFilters, "--allowOnly=false"];
   }
@@ -544,7 +563,7 @@ async function runProjectGroup(projects, groupName, shardIndex = null, shardCoun
 }
 
 function chatShardWorkers(index, count) {
-  const workers = count > 1 && !hasSharedTestDatabase && !options.serialChat ? 2 : 1;
+  const workers = count > 1 && !hasSharedTestDatabase && !options.serialChat ? 3 : 1;
   return Array.from({ length: workers }, (_, offset) => ({
     index: (index ?? 0) * workers + offset,
     count: (count ?? 1) * workers,
@@ -555,22 +574,38 @@ async function runGeneralGroup(routeTests, groupName, shardIndex = null, shardCo
   if (groupName === generalChatGroupName) {
     // Each invocation gets its own temporary home and embedded PostgreSQL.
     // Wait for both children even on failure so no sibling is abandoned.
-    const results = await Promise.allSettled(chatShardWorkers(shardIndex, shardCount).map((shard) =>
-      runVitest(["--project", "@paperclipai/server", ...serializedServerVitestArgs, chatSuite],
-        "chat integration test shard", shard),
+    const args = ["--project", "@paperclipai/server", ...serializedServerVitestArgs, chatSuite];
+    const workers = chatShardWorkers(shardIndex, shardCount);
+    const collectEnv = isolatedTestEnv();
+    let collected;
+    try {
+      collected = await collectVitestList(args, collectEnv, "all");
+    } finally {
+      removeTestRoot(collectEnv.testRoot);
+    }
+    const results = await Promise.allSettled(workers.map((shard) =>
+      runVitest(args, "chat integration test shard", { ...shard, collected }),
     ));
     const failed = results.find((result) => result.status === "rejected");
     if (failed) throw failed.reason;
     return;
   }
   if (groupName === generalServerNativeRunnerGroupName) {
+    // Release verification on master runs this group in sharded Runner jobs.
+    const suites = shardCount !== null && shardCount > 1
+      ? selectGeneralServerShard(nativeRunnerSuites, shardIndex, shardCount, generalServerShardDurations)
+      : nativeRunnerSuites;
+    if (suites.length === 0) {
+      console.log(`\n[test:run] native runner vertical-slice suite shard ${shardIndex + 1}/${shardCount}: 0 suites; skipping`);
+      return;
+    }
     await runVitest(
       ["--project", "@paperclipai/server",
         // Each file owns its database, home, and processes. Keep cases serial,
         // but overlap long real lease windows in four isolated fork workers.
         ...(hasSharedTestDatabase ? serializedServerVitestArgs
           : ["--pool=forks", "--isolate", "--fileParallelism", "--maxWorkers=4"]),
-        ...nativeRunnerSuites],
+        ...suites],
       "native runner vertical-slice suite",
     );
     return;

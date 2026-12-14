@@ -1,3 +1,5 @@
+import { isPluginWorkspaceReplay } from "./plugin-workspace-replay-context.js";
+import { withPluginInteractionOrigin } from "./plugin-interaction-context.js";
 import { pluginIdleManifestGeneration, type IdlePluginCatalogEntry } from "./plugin-idle-catalog.js";
 import { createHash, randomUUID } from "node:crypto";
 import { PluginWorkerUnavailableError } from "./plugin-worker-unavailable-error.js";
@@ -784,6 +786,7 @@ export type ExecuteLogSink = (
  * carries no command string, so a caller cannot select the command.
  */
 export interface LoginPtyOpenInput {
+  expiresAt?: string;
   /** The environment driver key. It routes the worker; it confers no command authority. */
   driverKey: string;
   companyId: string;
@@ -1046,6 +1049,10 @@ export interface WorkerDiagnostics {
  * for starting/stopping all workers and routing RPC calls.
  */
 export interface PluginWorkerManager {
+  /** Installs the loader's on-demand re-activation for plugins errored by activation timeouts. */
+  setActivationTimeoutRecovery?(handler: ((plugin: { id: string; status: string; lastError: string | null }) => boolean) | null): void;
+  /** Whether a re-activation of a plugin errored by activation timeouts is now in flight. */
+  requestActivationTimeoutRecovery?(plugin: { id: string; status: string; lastError: string | null }): boolean;
   drainStartup?(contextId: string): Promise<void>;
   recoverStartupAcquisition?(contextId: string, creationOperationId: string): void;
   retireStartup?(contextId: string): Promise<void>;
@@ -1579,59 +1586,63 @@ export function createPluginWorkerHandle(
   ): PluginInvocationScope | null {
     if (!isRecord(params)) return null;
 
-    const directCompanyId = readNonEmptyString(params.companyId);
-    if (directCompanyId) {
-      if (method === "resourceLifecycle" && params.resourceType === "project" && readNonEmptyString(params.resourceId)) {
-        return { companyId: directCompanyId, projectGit: { projectId: params.resourceId as string } };
-      }
-      if (method === "workspaceOperation" && isRecord(params.operation)) {
-        const operation = params.operation;
-        const source = operation.kind === "prepare" ? operation.source : operation.binding;
-        const workspaceId = isRecord(source) ? readNonEmptyString(operation.kind === "prepare" ? source.id : source.projectWorkspaceId) : null;
-        const projectId = readNonEmptyString(params.projectId);
-        if (projectId && workspaceId && (operation.kind === "prepare" || operation.kind === "inspect" || operation.kind === "remove")) {
-          // Only foreground preparation may use a run. Maintenance uses project consent.
-          const runId = operation.kind === "prepare" ? readNonEmptyString(params.runId) : null;
-          const agentId = operation.kind === "prepare" ? readNonEmptyString(params.agentId) : null;
-          if (Boolean(runId) !== Boolean(agentId)) return { companyId: directCompanyId };
-          return { companyId: directCompanyId, projectGit: { projectId, workspaceId, operation: operation.kind,
-            ...(runId && agentId ? { runId, agentId } : {}) } };
-        }
-      }
-      return { companyId: directCompanyId };
+    if (method === "executeTool" && isRecord(params.runContext)) {
+      const companyId = readNonEmptyString(params.runContext.companyId);
+      const agentId = readNonEmptyString(params.runContext.agentId);
+      const runId = readNonEmptyString(params.runContext.runId);
+      if (!companyId) return null;
+      // SECURITY-CRITICAL (fork): thread the outer dispatcher's runId/agentId on the
+      // scope so a worker→host callback that omits them (e.g. an older SDK's
+      // `secrets.resolve(secretRef)`) can be back-filled from the host-validated
+      // active invocation. Values come from the host's own params, never the worker.
+      // `agentOrigin` (upstream) additionally binds nested host operations to the
+      // initiating agent.
+      return {
+        companyId,
+        ...(runId ? { runId } : {}),
+        ...(agentId ? { agentId } : {}),
+        ...(agentId ? { agentOrigin: { agentId, runId } } : {}),
+      };
     }
-
     if (method === "performAction" && isRecord(params.actorContext)) {
       const companyId = readNonEmptyString(params.actorContext.companyId);
       if (!companyId) return null;
-      // SECURITY-CRITICAL: carry runId/agentId on the scope so a worker→host callback
-      // that omits them (e.g. an older SDK's `secrets.resolve(secretRef)`) can be back-
-      // filled from the host-validated active invocation rather than failing
-      // closed. Values come from the host's params, never from the worker.
+      const originAgentId = params.actorContext.type === "agent" ? readNonEmptyString(params.actorContext.agentId) : null;
+      // SECURITY-CRITICAL (fork): same runId/agentId back-fill carriage as executeTool.
       const runId = readNonEmptyString(params.actorContext.runId);
       const agentId = readNonEmptyString(params.actorContext.agentId);
       return {
         companyId,
         ...(runId ? { runId } : {}),
         ...(agentId ? { agentId } : {}),
+        ...(originAgentId ? { agentOrigin: { agentId: originAgentId, runId } } : {}),
       };
     }
 
-    if (method === "executeTool" && isRecord(params.runContext)) {
-      const companyId = readNonEmptyString(params.runContext.companyId);
-      if (!companyId) return null;
-      // SECURITY-CRITICAL: thread the outer dispatcher's runId/agentId so worker→host
-      // callbacks that didn't include them can be reconstructed by the host.
-      // This preserves the security model — the runId is the
-      // host's own, taken from the dispatch the host issued, never trusted to
-      // the worker.
-      const runId = readNonEmptyString(params.runContext.runId);
-      const agentId = readNonEmptyString(params.runContext.agentId);
-      return {
-        companyId,
-        ...(runId ? { runId } : {}),
-        ...(agentId ? { agentId } : {}),
-      };
+    const directCompanyId = readNonEmptyString(params.companyId);
+    if (directCompanyId) {
+      if (method === "resourceLifecycle" && params.resourceType === "project" && readNonEmptyString(params.resourceId)) {
+        return { companyId: directCompanyId, projectGit: { projectId: params.resourceId as string } };
+      }
+      if ((method === "workspaceOperation" || method === "workspacePrepare") && isRecord(params.operation)) {
+        const operation = params.operation;
+        const source = operation.kind === "prepare" ? operation.source : operation.binding;
+        const workspaceId = isRecord(source) ? readNonEmptyString(operation.kind === "prepare" ? source.id : source.projectWorkspaceId) : null;
+        const projectId = readNonEmptyString(params.projectId);
+        if (projectId && workspaceId && (operation.kind === "prepare" || operation.kind === "inspect" || operation.kind === "remove")) {
+          const executionWorkspaceId = readNonEmptyString(params.executionWorkspaceId);
+          // Reconciliation preserves the provider's request identity while Git uses project consent.
+          const foreground = operation.kind === "prepare" && !(executionWorkspaceId && isPluginWorkspaceReplay({
+            pluginId, companyId: directCompanyId, projectId, projectWorkspaceId: workspaceId, executionWorkspaceId,
+          }));
+          const runId = foreground ? readNonEmptyString(params.runId) : null;
+          const agentId = foreground ? readNonEmptyString(params.agentId) : null;
+          if (Boolean(runId) !== Boolean(agentId)) return { companyId: directCompanyId };
+          return { companyId: directCompanyId, projectGit: { projectId, workspaceId, operation: operation.kind,
+            ...(runId && agentId ? { runId, agentId } : {}) } };
+        }
+      }
+      return { companyId: directCompanyId };
     }
 
     if (method === "onEvent" && isRecord(params.event)) {
@@ -1938,7 +1949,9 @@ export function createPluginWorkerHandle(
   type LoginPtyPreBindRecord = LoginPtyPreBindOutputRecord | LoginPtyPreBindExitRecord;
 
   interface LoginPtyRoute {
+    companyId: string;
     hostRouteId: string;
+    closePromise: Promise<void> | null;
     state: LoginPtyRouteState;
     workerSessionId: string | null;
     listener: ((chunk: string) => void) | null;
@@ -2000,11 +2013,11 @@ export function createPluginWorkerHandle(
   // that carries the exact host route identifier. An absent, malformed,
   // mismatched, or timed-out acknowledgement returns false, so the caller fails
   // closed.
-  async function closeLoginPtyTerminal(hostRouteId: string): Promise<boolean> {
+  async function closeLoginPtyTerminal(hostRouteId: string, companyId: string): Promise<boolean> {
     try {
       const ack = await callInternal(
         "loginPtyClose",
-        { hostRouteId },
+        { hostRouteId, companyId },
         loginPtyCloseTimeoutMs,
       );
       return isRecord(ack) && readNonEmptyString(ack.hostRouteId) === hostRouteId;
@@ -2021,6 +2034,9 @@ export function createPluginWorkerHandle(
   // every other route this worker still holds settles through the worker-exit
   // path that follows.
   async function terminalizeLoginPtyRoute(route: LoginPtyRoute): Promise<void> {
+    // A notification may already have started close. Every later disposer must
+    // join that acknowledgement before its owner can release the allocation.
+    if (route.closePromise) return route.closePromise;
     if (route.terminalized) return;
     route.terminalized = true;
     route.state = "closed";
@@ -2034,20 +2050,22 @@ export function createPluginWorkerHandle(
       loginPtyRoutesByWorkerSessionId.delete(route.workerSessionId);
     }
     releaseLoginPtyRouteSlot(route);
-    // A terminalized route reports a null exit code, which the runner treats as a
-    // failure.
+    route.closePromise = (async () => {
+      const confirmed = await closeLoginPtyTerminal(route.hostRouteId, route.companyId);
+      if (!confirmed) {
+        // The worker did not acknowledge the close, so the host cannot prove the
+        // terminal is gone. Retire the worker before any reuse.
+        log.error(
+          { pluginId },
+          "login pseudo-terminal close not acknowledged; retiring worker",
+        );
+        retireWorkerProcess();
+      }
+    })();
+    // Report failure promptly, but retain the shared close barrier so the
+    // runner's following dispose waits for confirmed stop (or worker retirement).
     settleRouteWait(route, { exitCode: null });
-    const confirmed = await closeLoginPtyTerminal(route.hostRouteId);
-    if (!confirmed) {
-      // The worker did not acknowledge the close, so the host cannot prove the
-      // terminal is gone. Fail closed: retire the worker before any reuse. This
-      // also settles and clears every other route the worker still holds.
-      log.error(
-        { pluginId },
-        "login pseudo-terminal close not acknowledged; retiring worker",
-      );
-      retireWorkerProcess();
-    }
+    return route.closePromise;
   }
 
   // Resolve one login pseudo-terminal notification to its route. Return null
@@ -2294,7 +2312,9 @@ export function createPluginWorkerHandle(
       settleWait = resolve;
     });
     const route: LoginPtyRoute = {
+      companyId: input.companyId,
       hostRouteId,
+      closePromise: null,
       state: "reserved",
       workerSessionId: null,
       listener: null,
@@ -2331,6 +2351,7 @@ export function createPluginWorkerHandle(
           providerLeaseId: input.providerLeaseId,
           loginCommandKey: input.loginCommandKey,
           sessionHome: input.sessionHome,
+          ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
         },
         loginPtyOpenTimeoutMs,
       );
@@ -2383,9 +2404,9 @@ export function createPluginWorkerHandle(
         if (route.state !== "open" || !sid) return;
         void callInternal(
           "loginPtyInput",
-          { workerSessionId: sid, data },
+          { companyId: route.companyId, workerSessionId: sid, data, inputId: randomUUID() },
           loginPtyOpenTimeoutMs,
-        ).catch(() => {});
+        ).catch(() => terminalizeLoginPtyRoute(route));
       },
       wait(): Promise<{ exitCode: number | null }> {
         return waitPromise;
@@ -2395,7 +2416,7 @@ export function createPluginWorkerHandle(
         if (!sid) return;
         void callInternal(
           "loginPtyStop",
-          { workerSessionId: sid },
+          { companyId: route.companyId, workerSessionId: sid },
           loginPtyOpenTimeoutMs,
         ).catch(() => {});
       },
@@ -3270,6 +3291,11 @@ export function createPluginWorkerHandle(
         if (pending.invocationId) inFlightInvocationIds.add(pending.invocationId);
       }
       const method = readNonEmptyString((message as { method?: unknown }).method);
+      // Upstream: while an agent-origin dispatch (executeTool / agent performAction) is
+      // active, an id-less call must NOT fall back to a proactive company scope —
+      // that would drop the initiating agent's origin. It stays `invalidInvocationScope`
+      // below (fork: plus the legacy single-in-flight attribution for non-echo workers).
+      const agentOriginActive = Array.from(activeInvocations.values()).some((entry) => entry.scope.agentOrigin);
       // Upstream (LOOA-629/695): a proactive plugin (chat gateway) does company-scoped
       // work from its own timers/loops. An id-less call that references one of the
       // plugin's configured companies resolves to that company's scope. This never
@@ -3286,7 +3312,7 @@ export function createPluginWorkerHandle(
       // dispatch at all and hold a permanently attributed stream for it. Id-less
       // stream traffic fails closed in the stream notification handler instead
       // (invalid_invocation_scope / no_invocation_scope / unpinned_channel).
-      if (!method?.startsWith("streams.")) {
+      if (!agentOriginActive && !method?.startsWith("streams.")) {
         const proactiveCompanyId = referencedCompanyId(
           message.method,
           (message as { params?: unknown }).params,
@@ -3423,13 +3449,16 @@ export function createPluginWorkerHandle(
     try {
       const context = contextForWorkerMessage(request);
       const provenance = provenanceForWorkerRequest(request);
+      // Upstream: bind nested host operations to the initiating agent's interaction origin.
+      const source = context.invocationScope?.agentOrigin;
+      const origin = source && context.invocationScope ? { ...source, companyId: context.invocationScope.companyId } : undefined;
       const result = provenance
-        ? await runWithActorProvenance(provenance, () => handler(request.params, context))
+        ? await runWithActorProvenance(provenance, () => withPluginInteractionOrigin(origin, () => handler(request.params, context)))
         : // No positive evidence: clear any ambient provenance. The stdout
           // listener inherits the async context the worker was spawned in, so
           // a worker started inside a request would otherwise leak that
           // request's credential onto every id-less call.
-          await runWithoutActorProvenance(() => handler(request.params, context));
+          await runWithoutActorProvenance(() => withPluginInteractionOrigin(origin, () => handler(request.params, context)));
       sendMessage({
         jsonrpc: JSONRPC_VERSION,
         id: request.id,
@@ -4143,7 +4172,7 @@ export function createPluginWorkerHandle(
       log.error({ err: msg }, "worker initialize failed");
       await killProcess();
       setStatus("crashed");
-      throw new Error(`Worker initialize failed for "${pluginId}": ${msg}`);
+      throw new Error(`Worker initialize failed for "${pluginId}": ${msg}`, { cause: err });
     }
 
     // Reset crash counter on successful start
@@ -4970,7 +4999,14 @@ export function createPluginWorkerManager(
   const idleWorkerManifests = new WeakMap<PluginWorkerHandle, string>();
   const idleManagerGeneration = randomUUID();
   let nextIdleWorkerIdentity = 0;
+  let activationTimeoutRecovery: ((plugin: { id: string; status: string; lastError: string | null }) => boolean) | null = null;
   return {
+    setActivationTimeoutRecovery(handler) {
+      activationTimeoutRecovery = handler;
+    },
+    requestActivationTimeoutRecovery(plugin) {
+      return activationTimeoutRecovery?.(plugin) ?? false;
+    },
     onConfigApplied(listener) {
       configApplied.add(listener);
       return () => { configApplied.delete(listener); };

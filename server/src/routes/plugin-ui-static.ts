@@ -54,6 +54,7 @@ import { badRequest } from "../errors.js";
  * The hash portion must be at least 8 hex characters to avoid false positives.
  */
 const CONTENT_HASH_PATTERN = /[.-][a-fA-F0-9]{8,}\.\w+$/;
+const UUID_INPUT_PATTERN = /^[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}$/i;
 
 /**
  * Cache-Control header for content-hashed files.
@@ -248,16 +249,21 @@ export function pluginUiStaticRoutes(db: Db, options: PluginUiStaticRouteOptions
 
     // Step 1: Look up the plugin
     let plugin = null;
-    try {
-      plugin = await registry.getById(pluginId);
-    } catch (error) {
-      // drizzle-orm rewraps the driver error as a `DrizzleQueryError` with no
-      // top-level `code`; the postgres.js SQLSTATE lives on `.cause`.
-      // 22P02 (invalid_text_representation) means `pluginId` is not a UUID, so
-      // fall through to the by-key lookup. A top-level `code` check missed this
-      // and surfaced every plugin-key UI request as a 500.
-      if (findPgErrorCode(error) !== "22P02") {
-        throw error;
+    const uuidInput = pluginId.startsWith("{") && pluginId.endsWith("}")
+      ? pluginId.slice(1, -1)
+      : pluginId;
+    if (UUID_INPUT_PATTERN.test(uuidInput)) {
+      try {
+        plugin = await registry.getById(pluginId);
+      } catch (error) {
+        // drizzle-orm rewraps the driver error as a `DrizzleQueryError` with no
+        // top-level `code`; the postgres.js SQLSTATE lives on `.cause`.
+        // 22P02 (invalid_text_representation) means `pluginId` is not a UUID, so
+        // fall through to the by-key lookup. Upstream also pre-checks the shape
+        // (UUID_INPUT_PATTERN) so most non-UUID keys never reach getById.
+        if (findPgErrorCode(error) !== "22P02") {
+          throw error;
+        }
       }
     }
     if (!plugin) {
