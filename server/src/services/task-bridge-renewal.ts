@@ -395,8 +395,47 @@ export interface SweepResult {
 /** Collects the moments at which an enrolled key needs another pass. */
 type DeadlineTracker = (atMs: number) => void;
 
-/** Wait before a failed rotation is tried again. The renewal lead leaves hours of retries. */
+/** First wait before a failed rotation is tried again. The renewal lead leaves hours of retries. */
 export const TASK_BRIDGE_RENEWAL_RETRY_MS = 15 * 60 * 1000;
+
+/**
+ * Cap of the retry backoff. Equal to the old hourly sweep, so a persistent
+ * fault (for example a secret provider that is down for days) costs no more
+ * mint/revoke/audit cycles than before. Far below the 8 h renewal lead, so a
+ * key still gets several attempts inside its window.
+ */
+export const TASK_BRIDGE_RENEWAL_RETRY_MAX_MS = 60 * 60 * 1000;
+
+/**
+ * Wait after the Nth consecutive failed rotation of one binding:
+ * 15 min, 30 min, 60 min, then 60 min (capped).
+ */
+export function taskBridgeRenewalRetryDelayMs(consecutiveFailures: number): number {
+  const n = Math.max(1, Math.floor(consecutiveFailures));
+  // Clamp the exponent first: no overflow for absurd counts.
+  const delay = TASK_BRIDGE_RENEWAL_RETRY_MS * 2 ** Math.min(n - 1, 8);
+  return Math.min(delay, TASK_BRIDGE_RENEWAL_RETRY_MAX_MS);
+}
+
+/**
+ * Per-binding retry state, in process memory. A restart forgets it, which only
+ * means one early retry. Entries are removed on success, when the binding is
+ * healthy or opted out, and when the binding row is gone.
+ */
+const renewalRetryState = new Map<string, { failures: number; notBeforeMs: number }>();
+
+/** Record a failed pass of a binding; returns the epoch ms of its next allowed attempt. */
+function noteRenewalFailure(bindingId: string, nowMs: number): number {
+  const failures = (renewalRetryState.get(bindingId)?.failures ?? 0) + 1;
+  const notBeforeMs = nowMs + taskBridgeRenewalRetryDelayMs(failures);
+  renewalRetryState.set(bindingId, { failures, notBeforeMs });
+  return notBeforeMs;
+}
+
+/** Test hook: forget all retry state. */
+export function resetTaskBridgeRenewalBackoff(): void {
+  renewalRetryState.clear();
+}
 
 interface PolicyBindingRow {
   binding: typeof companySecretBindings.$inferSelect;
@@ -638,8 +677,18 @@ async function renewOneBinding(
     row: PolicyBindingRow,
     input: { trigger: RenewalTrigger; oldKeyId: string | null },
   ) => {
+    const state = renewalRetryState.get(binding.id);
+    if (state && now.getTime() < state.notBeforeMs) {
+      // Backing off after failures: no mint, no audit row. Come back when due.
+      track(state.notBeforeMs);
+      return "deferred" as const;
+    }
     const result = await rotateBindingKey(db, deps, row, { ...input, now, track });
-    if (result === "failed") track(now.getTime() + TASK_BRIDGE_RENEWAL_RETRY_MS);
+    if (result === "failed") {
+      track(noteRenewalFailure(binding.id, now.getTime()));
+    } else {
+      renewalRetryState.delete(binding.id);
+    }
     return result;
   };
 
@@ -665,7 +714,10 @@ async function renewOneBinding(
     return counters;
   }
   const row: PolicyBindingRow = { binding, policy: parsedPolicy.data };
-  if (!row.policy.enabled) return counters; // opted out; snapshot retained
+  if (!row.policy.enabled) {
+    renewalRetryState.delete(binding.id);
+    return counters; // opted out; snapshot retained
+  }
 
   // Binding shape gate: the renewer only understands the sanctioned bridge
   // slot resolved via `latest`.
@@ -719,7 +771,7 @@ async function renewOneBinding(
     if (!liveRow) {
       // Classified ok but row vanished between calls — treat as missing.
       const result = await rotate(row, { trigger: "recovery", oldKeyId: null });
-      counters[result === "success" ? "recovered" : "failed"] += 1;
+      if (result !== "deferred") counters[result === "success" ? "recovered" : "failed"] += 1;
       return counters;
     }
     // Scope pinning: the live key's scope must EXACTLY equal the pinned
@@ -741,6 +793,7 @@ async function renewOneBinding(
     if (remainingMs > TASK_BRIDGE_RENEWAL_LEAD_MS) {
       // Healthy and not yet inside the renewal lead window. Reconcile any
       // strays from an interrupted earlier rotation, then done.
+      renewalRetryState.delete(binding.id);
       counters.reconciled += await reconcileStrayKeys(db, deps, row, value);
       track(liveRow.expiresAt.getTime() - TASK_BRIDGE_RENEWAL_LEAD_MS);
       return counters;
@@ -751,14 +804,14 @@ async function renewOneBinding(
     // This is the steady-state recovery path — the first sweep after an
     // operator opts in typically finds the key already expired.
     const result = await rotate(row, { trigger: "recovery", oldKeyId: null });
-    counters[result === "success" ? "recovered" : "failed"] += 1;
+    if (result !== "deferred") counters[result === "success" ? "recovered" : "failed"] += 1;
     return counters;
   }
 
   const result = await rotate(row, { trigger, oldKeyId });
   if (result === "success") {
     counters[trigger === "recovery" ? "recovered" : "renewed"] += 1;
-  } else {
+  } else if (result === "failed") {
     counters.failed += 1;
   }
   return counters;
@@ -785,6 +838,10 @@ export async function runTaskBridgeRenewalSweep(
     .select()
     .from(companySecretBindings)
     .where(isNotNull(companySecretBindings.autoRenewPolicy));
+  const seen = new Set(rows.map(row => row.id));
+  for (const id of renewalRetryState.keys()) {
+    if (!seen.has(id)) renewalRetryState.delete(id);
+  }
   for (const binding of rows) {
     result.policies += 1;
     try {
@@ -797,7 +854,7 @@ export async function runTaskBridgeRenewalSweep(
     } catch (err) {
       // One bad binding never kills the sweep.
       result.failed += 1;
-      track(now.getTime() + TASK_BRIDGE_RENEWAL_RETRY_MS);
+      track(noteRenewalFailure(binding.id, now.getTime()));
       logger.error({ err, bindingId: binding.id }, "task_bridge renewal pass crashed for a binding");
     }
   }
@@ -820,8 +877,8 @@ export async function runTaskBridgeRenewalSweep(
  * trigger, schedule, or parameterize a renewal.
  *
  * Each pass reports the moment the earliest bound key enters its renewal
- * window (`nextDueAt`), and a failed rotation is retried every
- * `TASK_BRIDGE_RENEWAL_RETRY_MS`. So a key is renewed from its own deadline
+ * window (`nextDueAt`), and a failed rotation is retried with
+ * backoff (15 min, 30 min, then hourly; see `taskBridgeRenewalRetryDelayMs`). So a key is renewed from its own deadline
  * even if the server does nothing else. With no enrolled key there is no
  * deadline and the work is silent. Activity re-runs it at most every `intervalMs`
  * to pick up new enrollments.

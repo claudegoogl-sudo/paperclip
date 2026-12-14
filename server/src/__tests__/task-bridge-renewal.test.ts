@@ -26,10 +26,13 @@ import { secretService } from "../services/secrets.js";
 import { createTaskBridgeKeyClassifier } from "../services/task-bridge-keys.js";
 import {
   TASK_BRIDGE_RENEWAL_LEAD_MS,
+  TASK_BRIDGE_RENEWAL_RETRY_MAX_MS,
   TASK_BRIDGE_RENEWAL_RETRY_MS,
   renewalErrorCode,
+  resetTaskBridgeRenewalBackoff,
   runTaskBridgeRenewalSweep,
   scopeEquals,
+  taskBridgeRenewalRetryDelayMs,
 } from "../services/task-bridge-renewal.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
@@ -107,6 +110,7 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
   });
 
   afterEach(async () => {
+    resetTaskBridgeRenewalBackoff();
     // FK-safe order: audit rows reference agents/companies/secrets, so they
     // go first; agents before companies.
     await db.delete(activityLog);
@@ -658,6 +662,67 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
       expect(activity.some((row) => row.action === "agent.key_auto_renewal_failed")).toBe(true);
     });
 
+    it("backoff: a persistent failure is retried at 15, 30, 60, 60 min, defers inside the delay without a mint, and resets on success", async () => {
+      const fixture = await seedPolicyBinding({ ttlSeconds: 4 * ONE_HOUR_MS / 1000 });
+      // Inside the 8h lead window the whole time (key lives 4h from seed).
+      const t0 = Date.now() + ONE_HOUR_MS;
+      let mints = 0;
+      const failing = {
+        deps: {
+          createKey: async () => {
+            mints += 1;
+            throw new Error("injected mint failure");
+          },
+        },
+      };
+      const min = (n: number) => n * 60 * 1000;
+
+      // Failure 1 -> next attempt in 15 min.
+      let result = await sweep(new Date(t0), failing);
+      expect(result).toMatchObject({ policies: 1, failed: 1 });
+      expect(result.nextDueAt).toBe(t0 + min(15));
+      expect(mints).toBe(1);
+
+      // Early pass (an activity wake): deferred, no mint, no event, same deadline.
+      result = await sweep(new Date(t0 + min(5)), failing);
+      expect(result).toMatchObject({ policies: 1, failed: 0, renewed: 0, recovered: 0 });
+      expect(result.nextDueAt).toBe(t0 + min(15));
+      expect(mints).toBe(1);
+      expect(await renewalEvents(fixture.bindingId)).toHaveLength(1);
+
+      // Failure 2 (at the deadline) -> 30 min.
+      result = await sweep(new Date(t0 + min(15)), failing);
+      expect(result).toMatchObject({ failed: 1 });
+      expect(result.nextDueAt).toBe(t0 + min(15) + min(30));
+      expect(mints).toBe(2);
+
+      // Failure 3 -> 60 min.
+      const t2 = t0 + min(45);
+      result = await sweep(new Date(t2), failing);
+      expect(result).toMatchObject({ failed: 1 });
+      expect(result.nextDueAt).toBe(t2 + min(60));
+
+      // Failure 4 -> still 60 min (cap).
+      const t3 = t2 + min(60);
+      result = await sweep(new Date(t3), failing);
+      expect(result).toMatchObject({ failed: 1 });
+      expect(result.nextDueAt).toBe(t3 + min(60));
+      expect(mints).toBe(4);
+      expect(await renewalEvents(fixture.bindingId)).toHaveLength(4);
+
+      // Success at the next deadline renews and clears the state.
+      const t4 = t3 + min(60);
+      result = await sweep(new Date(t4));
+      expect(result).toMatchObject({ policies: 1, renewed: 1, failed: 0 });
+
+      // After the reset the next failure starts at 15 min again, not at the cap.
+      // 48h later the renewed key has expired (24h ceiling): recovery path, failing mint.
+      const t5 = t4 + 48 * ONE_HOUR_MS;
+      result = await sweep(new Date(t5), failing);
+      expect(result).toMatchObject({ policies: 1, failed: 1 });
+      expect(result.nextDueAt).toBe(t5 + min(15));
+    });
+
     it("fail at append: the stray minted key is revoked, the old key stays live and bound; the next sweep converges", async () => {
       const fixture = await seedPolicyBinding({ ttlSeconds: 2 * ONE_HOUR_MS / 1000 });
       const now = new Date(Date.now() + ONE_HOUR_MS);
@@ -677,8 +742,8 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
       const events1 = await renewalEvents(fixture.bindingId);
       expect(events1.some((e) => e.outcome === "failed:append_version")).toBe(true);
 
-      // Next sweep, no injection: converges to a successful renewal.
-      const converged = await sweep(now);
+      // Next sweep once the retry delay has passed, no injection: converges to a successful renewal.
+      const converged = await sweep(new Date(now.getTime() + TASK_BRIDGE_RENEWAL_RETRY_MS));
       expect(converged).toMatchObject({ policies: 1, renewed: 1, failed: 0 });
       const live = await liveKeyRows(fixture.agentId);
       expect(live).toHaveLength(1);
@@ -904,6 +969,25 @@ describeEmbeddedPostgres("task_bridge auto-renewer sweep", () => {
     // No plaintext or key hashes anywhere in the serialized audit trail.
     const serialized = JSON.stringify(events);
     expect(serialized).not.toContain(fixture.plaintext);
+  });
+});
+
+describe("taskBridgeRenewalRetryDelayMs (failed-rotation backoff steps)", () => {
+  it("steps 15, 30, 60 min and stays capped at 60 min", () => {
+    const min = (n: number) => n * 60 * 1000;
+    expect([1, 2, 3, 4, 5, 50, 10_000].map(taskBridgeRenewalRetryDelayMs)).toEqual([
+      min(15), min(30), min(60), min(60), min(60), min(60), min(60),
+    ]);
+  });
+
+  it("treats a count below 1 as the first failure", () => {
+    expect(taskBridgeRenewalRetryDelayMs(0)).toBe(TASK_BRIDGE_RENEWAL_RETRY_MS);
+    expect(taskBridgeRenewalRetryDelayMs(-3)).toBe(TASK_BRIDGE_RENEWAL_RETRY_MS);
+  });
+
+  it("keeps every retry inside the 8h renewal lead window, with room for several attempts", () => {
+    expect(TASK_BRIDGE_RENEWAL_RETRY_MAX_MS).toBeLessThan(TASK_BRIDGE_RENEWAL_LEAD_MS);
+    expect(TASK_BRIDGE_RENEWAL_LEAD_MS / TASK_BRIDGE_RENEWAL_RETRY_MAX_MS).toBeGreaterThanOrEqual(8);
   });
 });
 
