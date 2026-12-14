@@ -11,6 +11,8 @@
  *   2. GET https://api.github.com/repos/paperclipai/paperclip/releases/latest
  *      with If-None-Match: <state.etag>. On 304 → "no-op: still at <tag>".
  *   3. On 200: if tag_name === state.lastSyncedTag, refresh ETag and exit 0.
+ *   3a. In-flight guard: no-op (exit 0, one line) while an open `sync/*` PR or an
+ *      open sync escalation issue exists (PLA-14540).
  *   3b. Idempotency: before any branch/push/PR work, no-op if a sync
  *      PR for <tag> is already open on the fork. The state file only advances
  *      when a sync PR *merges* (board-gated), so every tick between "opened"
@@ -287,11 +289,10 @@ function pickOpenSyncPr(prs, branch) {
   );
 }
 
-// Query the fork for an already-open sync PR for this branch. Returns the PR
-// object or null. Without a token we can't query, so we return null and let the
-// caller proceed (the PR-create step is itself token-gated). `fetchImpl` is
-// injectable for unit tests.
-async function findOpenSyncPr(branch, { token = process.env.GITHUB_TOKEN, fetchImpl = fetch } = {}) {
+// Fetch the open PRs against the fork base branch. Returns null without a
+// token (we cannot query; the PR-create step is itself token-gated). `fetchImpl`
+// is injectable for unit tests.
+async function fetchOpenPulls({ token, fetchImpl }) {
   if (!token) return null;
   const url =
     `https://api.github.com/repos/${FORK_OWNER}/${FORK_REPO}/pulls` +
@@ -308,7 +309,91 @@ async function findOpenSyncPr(branch, { token = process.env.GITHUB_TOKEN, fetchI
     const body = await res.text();
     throw new Error(`pulls query ${res.status}: ${body.slice(0, 400)}`);
   }
-  return pickOpenSyncPr(await res.json(), branch);
+  return res.json();
+}
+
+// Query the fork for an already-open sync PR for this branch. Returns the PR
+// object or null. Without a token we can't query, so we return null and let the
+// caller proceed.
+async function findOpenSyncPr(branch, { token = process.env.GITHUB_TOKEN, fetchImpl = fetch } = {}) {
+  const prs = await fetchOpenPulls({ token, fetchImpl });
+  return prs ? pickOpenSyncPr(prs, branch) : null;
+}
+
+// Pure selection: any open PR from a `sync/*` head on the fork, whatever the
+// tag. A sync PR in flight (a slice, a staged branch, a cursor fix) means the
+// tick must not start a second sync line on top of it.
+function pickAnyOpenSyncPr(prs) {
+  if (!Array.isArray(prs)) return null;
+  return (
+    prs.find(
+      (pr) =>
+        pr &&
+        pr.state === "open" &&
+        pr.head &&
+        typeof pr.head.ref === "string" &&
+        pr.head.ref.startsWith("sync/") &&
+        (!pr.head.repo || !pr.head.repo.owner || pr.head.repo.owner.login === FORK_OWNER),
+    ) ?? null
+  );
+}
+
+async function findAnyOpenSyncPr({ token = process.env.GITHUB_TOKEN, fetchImpl = fetch } = {}) {
+  const prs = await fetchOpenPulls({ token, fetchImpl });
+  return prs ? pickAnyOpenSyncPr(prs) : null;
+}
+
+const OPEN_ISSUE_STATUSES = "todo,in_progress,in_review,blocked";
+const SYNC_KEY_RE = /upstream-sync:v20\d{2}\.\d+\.\d+/;
+const SYNC_ESCALATION_TITLE_RE = /^upstream sync\b/i;
+
+// Pure selection: an open sync escalation issue. It carries the dedupe key
+// `upstream-sync:<tag>` (title or description) or has a title that starts with
+// "Upstream sync " (the shape of the tag and slice issues). The routine's own
+// tick issue (originKind routine_execution) is never an escalation.
+function pickOpenSyncEscalation(issues) {
+  if (!Array.isArray(issues)) return null;
+  const open = new Set(OPEN_ISSUE_STATUSES.split(","));
+  return (
+    issues.find((issue) => {
+      if (!issue || !open.has(issue.status)) return false;
+      if (issue.originKind === "routine_execution") return false;
+      const title = String(issue.title ?? "");
+      const description = String(issue.description ?? "");
+      return (
+        SYNC_ESCALATION_TITLE_RE.test(title) || SYNC_KEY_RE.test(title) || SYNC_KEY_RE.test(description)
+      );
+    }) ?? null
+  );
+}
+
+// Ask the Paperclip board for an open sync escalation issue. The calling agent
+// has PAPERCLIP_API_URL / PAPERCLIP_API_KEY / PAPERCLIP_COMPANY_ID in its env.
+// Without them (a plain shell) we cannot query and return null.
+async function findOpenSyncEscalation({ env = process.env, fetchImpl = fetch } = {}) {
+  const apiUrl = env.PAPERCLIP_API_URL;
+  const apiKey = env.PAPERCLIP_API_KEY;
+  const companyId = env.PAPERCLIP_COMPANY_ID;
+  if (!apiUrl || !apiKey || !companyId) return null;
+  const url =
+    `${apiUrl.replace(/\/+$/, "")}/companies/${encodeURIComponent(companyId)}/issues` +
+    `?q=${encodeURIComponent("upstream sync")}&status=${OPEN_ISSUE_STATUSES}&limit=100`;
+  const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${apiKey}` } });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`issues query ${res.status}: ${body.slice(0, 400)}`);
+  }
+  return pickOpenSyncEscalation(await res.json());
+}
+
+// The tick no-ops while a sync is already in flight: an open `sync/*` PR or an
+// open sync escalation issue. Returns the reason line, or null to proceed.
+async function syncInFlightReason({ token, env, fetchImpl } = {}) {
+  const pr = await findAnyOpenSyncPr({ token, fetchImpl });
+  if (pr) return `open sync PR ${pr.html_url ?? `#${pr.number}`} (${pr.head.ref})`;
+  const issue = await findOpenSyncEscalation({ env, fetchImpl });
+  if (issue) return `open sync escalation ${issue.identifier ?? issue.id} (${issue.status})`;
+  return null;
 }
 
 function remoteBranchExists(branch) {
@@ -389,10 +474,20 @@ async function main() {
     return 0;
   }
 
+  // No-op while a sync is already in flight (open sync/* PR or open sync
+  // escalation issue): one line, exit 0, no new escalation (PLA-14540).
+  const inFlight = await syncInFlightReason();
+
   if (dryRun) {
     console.log(
-      `dry-run: upstream is at ${tag}, fork last synced ${state.lastSyncedTag}; would create sync/upstream-${tag}`,
+      `dry-run: upstream is at ${tag}, fork last synced ${state.lastSyncedTag}; ` +
+        (inFlight ? `would no-op: ${inFlight}` : `would create sync/upstream-${tag}`),
     );
+    return 0;
+  }
+
+  if (inFlight) {
+    console.log(`no-op: ${inFlight}; upstream is at ${tag}, fork last synced ${state.lastSyncedTag}`);
     return 0;
   }
 
@@ -529,6 +624,11 @@ export {
   newestMergedReleaseTag,
   compareReleaseTags,
   findOpenSyncPr,
+  findAnyOpenSyncPr,
+  findOpenSyncEscalation,
+  pickAnyOpenSyncPr,
+  pickOpenSyncEscalation,
+  syncInFlightReason,
   pickOpenSyncPr,
   remoteBranchExists,
   runActivationSoakGate,

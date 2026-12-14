@@ -10,12 +10,17 @@ import {
   compareReleaseTags,
   loadBaseline,
   findOpenSyncPr,
+  findAnyOpenSyncPr,
+  findOpenSyncEscalation,
   isUnrelatedHistoriesError,
   mergeBaseOrEmpty,
   newestMergedReleaseTag,
+  pickAnyOpenSyncPr,
+  pickOpenSyncEscalation,
   pickOpenSyncPr,
   runActivationSoakGate,
   syncDedupeKey,
+  syncInFlightReason,
   unrelatedHistoriesReport,
 } from "./upstream-sync.mjs";
 
@@ -334,4 +339,97 @@ test("regression: tag on an upstream side branch, merged into the fork, is found
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- in-flight guard (PLA-14540): no-op while a sync PR or escalation is open ---
+
+const ENV = { PAPERCLIP_API_URL: "http://127.0.0.1:3100/api", PAPERCLIP_API_KEY: "k", PAPERCLIP_COMPANY_ID: "c1" };
+
+function issue(extra = {}) {
+  return { identifier: "PLA-1", status: "blocked", title: "Upstream sync v2026.1207.0: 133 unresolved conflicts", description: "", ...extra };
+}
+
+test("pickAnyOpenSyncPr matches any open sync/* head, not only the current tag", () => {
+  assert.ok(pickAnyOpenSyncPr([openPr("sync/PLA-14540-cursor-fix")]));
+  assert.ok(pickAnyOpenSyncPr([openPr("sync/staged-v2026.1012.0")]));
+});
+
+test("pickAnyOpenSyncPr ignores closed PRs, non-sync heads, other forks, bad input", () => {
+  assert.equal(pickAnyOpenSyncPr([openPr("sync/x", { state: "closed" })]), null);
+  assert.equal(pickAnyOpenSyncPr([openPr("feat/PLA-1-x")]), null);
+  assert.equal(pickAnyOpenSyncPr([{ state: "open", head: { ref: "sync/x", repo: { owner: { login: "someone" } } } }]), null);
+  assert.equal(pickAnyOpenSyncPr(null), null);
+  assert.equal(pickAnyOpenSyncPr([]), null);
+});
+
+test("findAnyOpenSyncPr makes no network call without a token", async () => {
+  let called = false;
+  const fetchImpl = async () => { called = true; return { ok: true, json: async () => [] }; };
+  assert.equal(await findAnyOpenSyncPr({ token: "", fetchImpl }), null);
+  assert.equal(called, false);
+});
+
+test("pickOpenSyncEscalation finds open tag and slice issues, by title or dedupe key", () => {
+  assert.ok(pickOpenSyncEscalation([issue()]));
+  assert.ok(pickOpenSyncEscalation([issue({ title: "Upstream sync slice 1: merge v2026.1202.0", status: "in_progress" })]));
+  assert.ok(pickOpenSyncEscalation([issue({ title: "Escalation", description: "dedupeKey: upstream-sync:v2026.1207.0" })]));
+});
+
+test("pickOpenSyncEscalation ignores closed issues, the routine tick issue, unrelated issues", () => {
+  assert.equal(pickOpenSyncEscalation([issue({ status: "done" }), issue({ status: "cancelled" })]), null);
+  assert.equal(
+    pickOpenSyncEscalation([issue({ title: "Upstream sync tick (a -> b)", originKind: "routine_execution" })]),
+    null,
+  );
+  assert.equal(pickOpenSyncEscalation([issue({ title: "Fix upstream-sync cursor", status: "in_progress" })]), null);
+  assert.equal(pickOpenSyncEscalation(null), null);
+});
+
+test("findOpenSyncEscalation queries only open statuses and returns the match", async () => {
+  let requestedUrl = null;
+  let auth = null;
+  const fetchImpl = async (url, init) => {
+    requestedUrl = url;
+    auth = init.headers.Authorization;
+    return { ok: true, json: async () => [issue()] };
+  };
+  const found = await findOpenSyncEscalation({ env: ENV, fetchImpl });
+  assert.equal(found.identifier, "PLA-1");
+  assert.match(requestedUrl, /\/companies\/c1\/issues\?/);
+  assert.match(requestedUrl, /status=todo,in_progress,in_review,blocked/);
+  assert.equal(auth, "Bearer k");
+});
+
+test("findOpenSyncEscalation makes no call without Paperclip env, and throws on a non-ok answer", async () => {
+  let called = false;
+  const fetchImpl = async () => { called = true; return { ok: true, json: async () => [] }; };
+  assert.equal(await findOpenSyncEscalation({ env: {}, fetchImpl }), null);
+  assert.equal(called, false);
+  const bad = async () => ({ ok: false, status: 500, text: async () => "boom" });
+  await assert.rejects(() => findOpenSyncEscalation({ env: ENV, fetchImpl: bad }), /issues query 500/);
+});
+
+test("syncInFlightReason: open sync PR gives a no-op reason (and skips the issue query)", async () => {
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    return { ok: true, json: async () => [openPr("sync/PLA-14540-cursor-fix", { number: 767 })] };
+  };
+  const reason = await syncInFlightReason({ token: "t", env: ENV, fetchImpl });
+  assert.match(reason, /open sync PR .*sync\/PLA-14540-cursor-fix/);
+  assert.equal(urls.length, 1);
+});
+
+test("syncInFlightReason: open sync escalation issue gives a no-op reason when no PR is open", async () => {
+  const fetchImpl = async (url) =>
+    String(url).includes("api.github.com")
+      ? { ok: true, json: async () => [] }
+      : { ok: true, json: async () => [issue({ identifier: "PLA-14537" })] };
+  const reason = await syncInFlightReason({ token: "t", env: ENV, fetchImpl });
+  assert.match(reason, /open sync escalation PLA-14537 \(blocked\)/);
+});
+
+test("syncInFlightReason: nothing in flight returns null (the tick proceeds)", async () => {
+  const fetchImpl = async () => ({ ok: true, json: async () => [] });
+  assert.equal(await syncInFlightReason({ token: "t", env: ENV, fetchImpl }), null);
 });
