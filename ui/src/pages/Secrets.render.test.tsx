@@ -774,6 +774,8 @@ describe("Secrets page layout", () => {
       "Also set in",
       "Details",
       "Activity",
+      // Fork-owned egress bindings, ported into the redesigned detail panel.
+      "Egress",
     ]);
 
     const agents = panel.querySelector('[aria-label="Agents that can use it"]')!;

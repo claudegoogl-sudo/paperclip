@@ -573,7 +573,7 @@ describe("durable sandbox creation through the runtime entry point", () => {
       expect(inspectCalls()).toBe(0);
       await needsReconciliation();
     });
-    it("migration 0475 strips old pins from both tables and marks a pinned operation so recovery fails closed", async () => {
+    it("migration 0723 (fork renumber of 0475) strips old pins from both tables and marks a pinned operation so recovery fails closed", async () => {
       await savedCreationCredential();
       const [operation] = await db.select().from(sandboxCreationOperations);
       const { creationCredentialMacs: _drop, ...rest } = operation!.metadata;
@@ -581,7 +581,7 @@ describe("durable sandbox creation through the runtime entry point", () => {
       const leaseId = randomUUID();
       await db.insert(environmentLeases).values({ id: leaseId, companyId, environmentId, status: "pending_cleanup", leasePolicy: "ephemeral",
         metadata: { creationCredentialHashes: { apiKey: unsaltedHex }, keep: "yes" } });
-      const migration = await readFile(new URL("../../../packages/db/src/migrations/0475_strip_creation_credential_hashes.sql", import.meta.url), "utf8");
+      const migration = await readFile(new URL("../../../packages/db/src/migrations/0723_strip_creation_credential_hashes.sql", import.meta.url), "utf8");
       for (let attempt = 0; attempt < 2; attempt++) {
         for (const statement of migration.split("--> statement-breakpoint").map(value => value.trim()).filter(Boolean)) {
           await db.execute(sql.raw(statement));

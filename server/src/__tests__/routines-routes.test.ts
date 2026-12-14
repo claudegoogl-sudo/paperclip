@@ -916,7 +916,7 @@ describe("routine routes", () => {
         const app = await createApp(grantee);
         const denied = await routeCase.send(app);
         expect(denied.status).toBe(403);
-        expect(denied.body.error).toBe("Agents can only manage routines assigned to themselves");
+        expect(denied.body.error).toBe("Agents can only manage routines assigned to themselves, or routines the person they work for is responsible for");
 
         allowManage();
         const allowed = await routeCase.send(app);
@@ -956,11 +956,11 @@ describe("routine routes", () => {
       mockRoutineService.update.mockClear();
       const toSelf = await request(app).patch(`/api/routines/${routineId}`).send({ assigneeAgentId: otherAgentId });
       expect(toSelf.status).toBe(403);
-      expect(toSelf.body.error).toBe("Agents can only assign routines to themselves");
+      expect(toSelf.body.error).toBe("Agents can change who runs a routine, turn it on or change its schedule only on routines they run, unless the person they act for may assign tasks");
       const third = "99999999-9999-4999-8999-999999999990";
       const toThird = await request(app).patch(`/api/routines/${routineId}`).send({ assigneeAgentId: third });
       expect(toThird.status).toBe(403);
-      expect(toThird.body.error).toBe("Agents can only assign routines to themselves");
+      expect(toThird.body.error).toBe("Agents can change who runs a routine, turn it on or change its schedule only on routines they run, unless the person they act for may assign tasks");
       expect(mockRoutineService.update).not.toHaveBeenCalled();
     });
 
@@ -970,7 +970,7 @@ describe("routine routes", () => {
       const app = await createApp(grantee);
       const denied = await request(app).patch(`/api/routines/${routineId}`).send({ status: "active" });
       expect(denied.status).toBe(403);
-      expect(denied.body.error).toContain("tasks:assign");
+      expect(denied.body.error).toContain("unless the person they act for may assign tasks");
       expect(mockRoutineService.update).not.toHaveBeenCalled();
 
       mockAccessService.decide.mockImplementation(async (input: { action: string }) => ({
@@ -995,7 +995,7 @@ describe("routine routes", () => {
         const app = await createApp(grantee);
         const denied = await c.send(app);
         expect(denied.status).toBe(403);
-        expect(denied.body.error).toContain("tasks:assign");
+        expect(denied.body.error).toContain("unless the person they act for may assign tasks");
         expect(c.svcFn()).not.toHaveBeenCalled();
         expect(mockAccessService.decide).toHaveBeenCalledWith(expect.objectContaining({
           action: "tasks:assign",
@@ -1021,13 +1021,15 @@ describe("routine routes", () => {
       });
     }
 
-    it("PATCH /routine-triggers/:id without enabled=true does not need tasks:assign", async () => {
+    // Upstream #22274 gates every trigger change (enable, schedule) on task-assignment authority, so a
+    // routines:manage grantee can no longer disable another agent's trigger without it either.
+    it("PATCH /routine-triggers/:id enabled=false by a grantee also needs tasks:assign", async () => {
       allowManage();
       const app = await createApp(grantee);
       const res = await request(app).patch(`/api/routine-triggers/${trigger.id}`).send({ enabled: false });
-      expect(res.status).not.toBe(403);
-      expect(res.status).toBeLessThan(500);
-      expect(mockAccessService.decide).not.toHaveBeenCalledWith(expect.objectContaining({ action: "tasks:assign" }));
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain("unless the person they act for may assign tasks");
+      expect(mockRoutineService.updateTrigger).not.toHaveBeenCalled();
     });
 
     it("does not let a grantee create routines for another agent", async () => {
