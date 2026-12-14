@@ -166,6 +166,21 @@ a second one and do not comment again unless the bucket or the file count
 changed; the tick is then a no-op for the board. File a new issue only for a
 new tag, or after the old one is closed.
 
+**In-flight guard (no-op).** Before it does any branch, push or PR work, the
+script checks two things. If either is true it prints one line
+(`no-op: open sync PR ...` or `no-op: open sync escalation ...`), exits 0, and
+files nothing:
+1. An open PR on the fork whose head starts with `sync/` (any tag, slice, staged
+   branch or fix). Needs `GITHUB_TOKEN`.
+2. An open sync escalation issue (status `todo`, `in_progress`, `in_review` or
+   `blocked`): the title starts with `Upstream sync `, or the title or description
+   carries `upstream-sync:v20YY.N.N`. The routine's own tick issue does not count.
+   Needs `PAPERCLIP_API_URL`, `PAPERCLIP_API_KEY`, `PAPERCLIP_COMPANY_ID` (set for
+   an agent run). Without them the check is skipped. `--dry-run` prints
+   `would no-op: <reason>` instead of acting.
+So a sync line in progress is never started twice. Close the sync issue and the
+PR (or merge them) to let the next tick run.
+
 **Cursor.** The tick derives `lastSyncedTag` from git: the newest release tag
 (`v20YY.N.N`, no `-fork`/`-beta`) that is merged into `origin/master`
 (`git tag --merged`). Do not use merge-base with `upstream/master`: upstream
