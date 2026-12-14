@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
   classifyMerge,
-  describeReleaseTag,
+  compareReleaseTags,
   loadBaseline,
   findOpenSyncPr,
   isUnrelatedHistoriesError,
   mergeBaseOrEmpty,
+  newestMergedReleaseTag,
   pickOpenSyncPr,
   runActivationSoakGate,
+  syncDedupeKey,
   unrelatedHistoriesReport,
 } from "./upstream-sync.mjs";
 
@@ -229,51 +235,103 @@ test("pickOpenSyncPr matches open fold-round heads -rN (no-op) but not closed/un
   assert.equal(pickOpenSyncPr([openPr(`${BRANCH}-rx`), openPr(`${BRANCH}-r`), openPr(`${BRANCH}0-r1`)], BRANCH), null);
 });
 
-function fakeGit({ mergeBase = "mb1", describe, state = { etag: "W/x", lastSyncedTag: "stale" } } = {}) {
+function fakeGit({ tags = ["v2026.1106.0"], state = { etag: "W/x", lastSyncedTag: "stale" } } = {}) {
   return (a) => {
     if (a[0] === "rev-parse") return a[1].endsWith("^{commit}") ? "tagsha" : "deadbeef";
-    if (a[0] === "merge-base") {
-      if (!mergeBase) throw new Error("no ancestor");
-      return mergeBase;
-    }
-    if (a[0] === "describe") {
-      if (describe instanceof Error) throw describe;
-      return describe;
+    if (a[0] === "tag") {
+      if (tags instanceof Error) throw tags;
+      return Array.isArray(tags) ? tags.join("\n") : tags;
     }
     if (a[0] === "show") return JSON.stringify(state);
     return "";
   };
 }
 
-test("loadBaseline: merge-base at a tag yields that tag, keeps etag, ignores stale state tag", () => {
-  const r = loadBaseline(fakeGit({ describe: "v2026.1106.0" }));
+test("loadBaseline: newest merged release tag becomes the cursor, keeps etag, ignores stale state tag", () => {
+  const r = loadBaseline(fakeGit({ tags: ["v2026.1023.0", "v2026.1106.0"] }));
   assert.equal(r.baseline.tag, "v2026.1106.0");
-  assert.equal(r.baseline.mergeBase, "mb1");
   assert.equal(r.state.etag, "W/x");
   assert.equal(r.state.lastSyncedTag, "v2026.1106.0");
 });
 
-test("loadBaseline: after a hand merge the cursor follows git (describe on merge-base)", () => {
+test("loadBaseline: asks git which tags are merged into origin/master (not describe/merge-base)", () => {
   const calls = [];
-  const g = fakeGit({ mergeBase: "handmerge", describe: "v2026.1106.0", state: { lastSyncedTag: "v2026.1023.0" } });
+  const g = fakeGit({ tags: ["v2026.1117.0"], state: { lastSyncedTag: "v2026.1106.0" } });
   const r = loadBaseline((a) => (calls.push(a), g(a)));
-  assert.equal(r.baseline.tag, "v2026.1106.0");
-  const d = calls.find((a) => a[0] === "describe");
-  assert.equal(d.at(-1), "handmerge");
-  assert.ok(d.includes("--exclude") && d.includes("*-*"));
+  assert.equal(r.baseline.tag, "v2026.1117.0");
+  assert.equal(r.state.lastSyncedTag, "v2026.1117.0");
+  const t = calls.find((a) => a[0] === "tag");
+  assert.deepEqual(t, ["tag", "--merged", "origin/master", "--list", "v20*"]);
+  assert.ok(!calls.some((a) => a[0] === "describe" || a[0] === "merge-base"));
 });
 
 test("loadBaseline: no release tag found fails loudly", () => {
-  assert.throws(() => loadBaseline(fakeGit({ describe: new Error("fatal: No names found") })), /no upstream release tag/);
-  assert.throws(() => loadBaseline(fakeGit({ describe: "" })), /no upstream release tag/);
+  assert.throws(() => loadBaseline(fakeGit({ tags: new Error("fatal") })), /no upstream release tag/);
+  assert.throws(() => loadBaseline(fakeGit({ tags: [] })), /no upstream release tag/);
 });
 
-test("describeReleaseTag rejects fork and beta tag shapes", () => {
-  assert.throws(() => describeReleaseTag("c", () => "v2026.1112.1-fork.77"), /no upstream release tag/);
-  assert.throws(() => describeReleaseTag("c", () => "v2026.1112.0-beta.1"), /no upstream release tag/);
-  assert.equal(describeReleaseTag("c", () => "v2026.1106.0"), "v2026.1106.0");
+test("newestMergedReleaseTag rejects fork and beta tag shapes", () => {
+  assert.throws(
+    () => newestMergedReleaseTag("r", () => "v2026.1112.1-fork.77\nv2026.1112.0-beta.1"),
+    /no upstream release tag/,
+  );
+  assert.equal(
+    newestMergedReleaseTag("r", () => "v2026.1112.1-fork.77\nv2026.1106.0\nv2026.1112.0-beta.1"),
+    "v2026.1106.0",
+  );
 });
 
-test("loadBaseline: no merge-base fails loudly", () => {
-  assert.throws(() => loadBaseline(fakeGit({ mergeBase: "" })), /no merge-base/);
+test("compareReleaseTags sorts numerically, not as strings (v2026.831.1 < v2026.1023.0)", () => {
+  const sorted = ["v2026.1117.0", "v2026.831.1", "v2026.1023.0", "v2026.1023.1", "v2026.99.0"].sort(compareReleaseTags);
+  assert.deepEqual(sorted, ["v2026.99.0", "v2026.831.1", "v2026.1023.0", "v2026.1023.1", "v2026.1117.0"]);
+  assert.equal(newestMergedReleaseTag("r", () => "v2026.1117.0\nv2026.831.1\nv2026.1023.0"), "v2026.1117.0");
+});
+
+test("syncDedupeKey is one stable key per tag and sits in the escalation report", () => {
+  assert.equal(syncDedupeKey("v2026.1202.0"), "upstream-sync:v2026.1202.0");
+  assert.equal(unrelatedHistoriesReport("v2026.1202.0").dedupeKey, "upstream-sync:v2026.1202.0");
+});
+
+// Regression for PLA-14540. Upstream cuts the release tag on a side branch that
+// never becomes an ancestor of upstream/master. The fork merges the tag. The old
+// derive step (merge-base(fork, upstream/master) -> describe) answered the older
+// tag; asking for tags merged into the fork gets the right one. Real git, temp repo.
+test("regression: tag on an upstream side branch, merged into the fork, is found", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "upstream-sync-"));
+  const g = (...a) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], {
+      cwd: dir,
+      encoding: "utf8",
+    }).trim();
+  try {
+    g("init", "-q", "-b", "master");
+    g("commit", "-q", "--allow-empty", "-m", "c1");
+    g("tag", "v2026.1106.0");
+    g("commit", "-q", "--allow-empty", "-m", "c2 (upstream master)");
+    const mid = g("rev-parse", "HEAD");
+    g("branch", "upstream-master");
+    // side-branch release commit, tagged, not merged back into upstream master
+    g("checkout", "-q", "-b", "release", mid);
+    g("commit", "-q", "--allow-empty", "-m", "release 1117");
+    g("tag", "v2026.1117.0");
+    g("tag", "v2026.1117.1-fork.80");
+    // fork master merges the tag
+    g("checkout", "-q", "-b", "fork-master", "master");
+    g("merge", "-q", "--no-ff", "-m", "merge 1117", "v2026.1117.0");
+
+    // The old method, to prove the test would have caught the bug:
+    const mb = g("merge-base", "fork-master", "upstream-master");
+    const old = g("describe", "--tags", "--abbrev=0", "--match", "v20*", "--exclude", "*-*", mb);
+    assert.equal(old, "v2026.1106.0");
+
+    const gitFn = (a) => g(...a);
+    assert.equal(newestMergedReleaseTag("fork-master", gitFn), "v2026.1117.0");
+    // a tag that is not merged into the fork does not count
+    g("checkout", "-q", "-b", "release2", "release");
+    g("commit", "-q", "--allow-empty", "-m", "release 1202");
+    g("tag", "v2026.1202.0");
+    assert.equal(newestMergedReleaseTag("fork-master", gitFn), "v2026.1117.0");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

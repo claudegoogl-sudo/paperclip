@@ -158,6 +158,24 @@ addressed) should advance `.paperclip/upstream-sync.json`.
 | PR CI failure on `pr.yml` | Treated as P0 per `public_pr_ci_clean_gate`; fix or close before requesting Security review |
 | Upstream API 5xx | Routine exits non-zero with the body; retry on next tick is fine |
 
+**Dedupe (one open escalation per tag).** Every escalation report carries
+`dedupeKey: "upstream-sync:<tag>"`. Put that line in the escalation issue
+description. Before you file a new issue, search the open issues of the company
+for the key (or for the tag in an open sync issue). If one is open, do not file
+a second one and do not comment again unless the bucket or the file count
+changed; the tick is then a no-op for the board. File a new issue only for a
+new tag, or after the old one is closed.
+
+**Cursor.** The tick derives `lastSyncedTag` from git: the newest release tag
+(`v20YY.N.N`, no `-fork`/`-beta`) that is merged into `origin/master`
+(`git tag --merged`). Do not use merge-base with `upstream/master`: upstream
+cuts release tags on side branches, so that merge-base is older than a tag the
+fork already holds (PLA-14540: v2026.1106.0 reported while v2026.1117.0 was
+merged by PR #740). For the conflict list of a later tag use an explicit base:
+`git merge-tree --write-tree --name-only --merge-base=<last synced tag> origin/master <tag>`.
+`git merge` picks the older merge-base and over-reports conflicts.
+
+
 ## 5b. Plugin-activation soak gate
 
 After a clean merge, **before** advancing state or pushing, the tick runs a

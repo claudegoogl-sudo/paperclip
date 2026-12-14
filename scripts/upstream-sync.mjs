@@ -52,47 +52,67 @@ const dryRun = args.has("--dry-run");
 
 const STATE_PATH_IN_REPO = ".paperclip/upstream-sync.json";
 
-/**
- * Newest upstream RELEASE tag that is an ancestor of `commit`. Filter: the tag
- * must match `v20*` and contain no "-" (`--exclude '*-*'`), which drops fork
- * tags (`v2026.1112.1-fork.77`) and prerelease/beta tags (`-beta.1`, `-rc.1`).
- * Throws when none is found, so a sync never runs from a guessed cursor.
- */
-function describeReleaseTag(commit, gitFn = git) {
-  let tag = "";
-  try {
-    tag = gitFn(["describe", "--tags", "--abbrev=0", "--match", "v20*", "--exclude", "*-*", commit]);
-  } catch {
-    tag = "";
+const RELEASE_TAG_RE = /^v20\d{2}\.\d+\.\d+$/;
+
+// Numeric compare of `v<year>.<MMDD>.<patch>`. A plain string sort puts
+// v2026.831.1 after v2026.1023.0, so compare the segments as numbers.
+function compareReleaseTags(a, b) {
+  const pa = a.slice(1).split(".").map(Number);
+  const pb = b.slice(1).split(".").map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
   }
-  if (!/^v20\d{2}\.\d+\.\d+$/.test(tag)) {
-    throw new Error(`no upstream release tag found at or before ${commit}; refusing to sync`);
-  }
-  return tag;
+  return 0;
 }
 
 /**
- * Derive the sync baseline from git, not from the state file:
- * merge-base(origin/master, upstream/master) -> newest release tag at or before
- * it. A hand merge therefore moves the cursor by itself. The state file only
- * supplies the ETag / lastCheckedAt cache. `gitFn` is injectable for tests.
+ * Newest upstream RELEASE tag whose commit is an ancestor of `ref`
+ * (`git tag --merged`). Filter: the name must be `v20YY.N.N`, which drops fork
+ * tags (`v2026.1112.1-fork.77`) and prerelease/beta tags (`-beta.1`, `-rc.1`).
+ * Throws when none is found, so a sync never runs from a guessed cursor.
+ *
+ * Why not `git describe`, and why not merge-base(fork, upstream/master):
+ * upstream cuts release tags on side branches that are not ancestors of
+ * upstream/master. Fork master holds such a tag after a tag merge (PR #740,
+ * v2026.1117.0), but merge-base(fork, upstream/master) is still an older
+ * master commit, and `describe` from it answers v2026.1106.0. Asking "which
+ * tags are merged into the fork" does not depend on upstream/master at all.
+ */
+function newestMergedReleaseTag(ref, gitFn = git) {
+  let out = "";
+  try {
+    out = gitFn(["tag", "--merged", ref, "--list", "v20*"]);
+  } catch {
+    out = "";
+  }
+  const tags = out
+    .split("\n")
+    .map((t) => t.trim())
+    .filter((t) => RELEASE_TAG_RE.test(t))
+    .sort(compareReleaseTags);
+  if (tags.length === 0) {
+    throw new Error(`no upstream release tag merged into ${ref}; refusing to sync`);
+  }
+  return tags[tags.length - 1];
+}
+
+/**
+ * Derive the sync baseline from git, not from the state file: the newest
+ * upstream release tag merged into origin/master. A hand merge therefore moves
+ * the cursor by itself. The state file only supplies the ETag / lastCheckedAt
+ * cache. `gitFn` is injectable for tests.
  */
 function loadBaseline(gitFn = git) {
   const ref = `${FORK_REMOTE}/${FORK_BASE_BRANCH}`;
-  const upstreamRef = `${UPSTREAM_REMOTE}/${FORK_BASE_BRANCH}`;
   gitFn(["fetch", FORK_REMOTE, FORK_BASE_BRANCH]);
   gitFn(["fetch", UPSTREAM_REMOTE, FORK_BASE_BRANCH, "--tags"]);
   const sha = gitFn(["rev-parse", ref]);
-  const mergeBase = mergeBaseOrEmpty(ref, upstreamRef, gitFn);
-  if (!mergeBase) {
-    throw new Error(`no merge-base between ${ref} and ${upstreamRef}; refusing to sync`);
-  }
-  const tag = describeReleaseTag(mergeBase, gitFn);
+  const tag = newestMergedReleaseTag(ref, gitFn);
   const tagSha = gitFn(["rev-parse", `${tag}^{commit}`]);
   const state = JSON.parse(gitFn(["show", `${ref}:${STATE_PATH_IN_REPO}`]));
   return {
     state: { ...state, lastSyncedTag: tag, lastSyncedSha: tagSha },
-    baseline: { tag, sha: tagSha, mergeBase, sourceRef: ref, sourceRefSha: sha },
+    baseline: { tag, sha: tagSha, sourceRef: ref, sourceRefSha: sha },
   };
 }
 
@@ -154,6 +174,13 @@ function unresolvedFiles() {
   return out ? out.split("\n").filter(Boolean) : [];
 }
 
+// Stable key for one escalation per upstream tag. The calling agent puts this
+// line into the escalation issue and, before it files a new one, looks for an
+// open issue that already carries it (skills/upstream-sync/SKILL.md section 5).
+function syncDedupeKey(tag) {
+  return `upstream-sync:${tag}`;
+}
+
 function bucketFor(files) {
   // "reviewable" = small/scoped, e.g. up to 5 files and no infra/.github changes.
   if (files.length === 0) return "clean";
@@ -181,6 +208,7 @@ function unrelatedHistoriesReport(tag) {
     tag,
     bucket: "escalation",
     reason: "unrelated-histories",
+    dedupeKey: syncDedupeKey(tag),
     unresolvedFiles: "N/A (no common ancestor between fork master and upstream tag)",
   };
 }
@@ -420,7 +448,7 @@ async function main() {
     runConflictResolver();
     const remaining = unresolvedFiles();
     if (remaining.length > 0) {
-      const report = { tag, unresolvedFiles: remaining, bucket: bucketFor(remaining) };
+      const report = { tag, unresolvedFiles: remaining, bucket: bucketFor(remaining), dedupeKey: syncDedupeKey(tag) };
       console.log(JSON.stringify(report));
       return 2;
     }
@@ -498,7 +526,8 @@ if (invokedDirectly) {
 
 export {
   loadBaseline,
-  describeReleaseTag,
+  newestMergedReleaseTag,
+  compareReleaseTags,
   findOpenSyncPr,
   pickOpenSyncPr,
   remoteBranchExists,
@@ -506,6 +535,7 @@ export {
   classifyMerge,
   isUnrelatedHistoriesError,
   unrelatedHistoriesReport,
+  syncDedupeKey,
   mergeBaseOrEmpty,
   main,
 };
