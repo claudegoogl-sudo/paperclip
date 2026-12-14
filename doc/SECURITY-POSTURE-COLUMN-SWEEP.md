@@ -301,3 +301,38 @@ external-agent runtime tables (`muse_*`, `dot_*`, `grok_bot_*`, `external_agent_
   timestamps, display and telemetry fields, dedupe and idempotency keys, evidence rows of
   `muse_receiver_contact_buckets`). The `UNREVIEWED` text is gone from these tables.
 - Lint only. No runtime code changed. The other tables of the 400 columns are separate parts of PLA-14194.
+
+
+## Review of the v2026.1207.0 sync columns (PLA-14539)
+
+The v2026.1207.0 merge adds 50 tables and columns that were in neither list (471 pairs). Each was classified by reading its consumers in `server/src`, not by its name.
+
+Registered (58 pairs) in `SECURITY_POSTURE_COLUMNS`, each with its dangerous direction:
+
+| Table | Registered columns |
+| --- | --- |
+| `agent_setup_progress` | `expires_at`, `status`, `token_hash` |
+| `automatic_run_brakes` | `state` |
+| `board_api_keys` | `company_id`, `locked_profile`, `scopes` |
+| `channel_access_members` | `channel_id`, `subject_id`, `subject_type` |
+| `channels` | `visibility` |
+| `cli_auth_challenges` | `approved_agent_id`, `challenge_kind`, `requested_agent_role` |
+| `companies` | `agent_identity_policy` |
+| `company_secrets` | `system_purpose` |
+| `company_workload_identity_keys` | `key_id`, `private_key_material`, `public_jwk`, `status` |
+| `google_pending_revocations` | `give_up_at`, `token_material`, `token_sha256` |
+| `issues` | `channel_id`, `claim_epoch`, `claim_holder_agent_id`, `claim_lease_expires_at`, `claim_token_hash`, `scope` |
+| `link_previews` | `company_id`, `viewer_id` |
+| `responsibilities` | `owner_user_id`, `run_by_agent_id`, `status` |
+| `responsibility_areas` | `owner_user_id` |
+| `responsibility_dashboard_versions` | `owner_user_id` |
+| `tailscale_connections` | `credential_hash`, `credential_version`, `oauth_expires_at`, `oauth_state_hash`, `secret_id`, `status` |
+| `tool_mcp_elicitations` | `expires_at`, `grant_id`, `status` |
+| `tool_mcp_gateway_tokens` | `pending_reveal` |
+| `tool_mcp_skill_files` | `digest` |
+| `tool_mcp_skills` | `allowed_tools_approved`, `approved_manifest_digest`, `manifest_digest`, `status` |
+| `tool_mcp_tasks` | `actor_id`, `endpoint_hash`, `expires_at`, `grant_id`, `provider_task_id_hash`, `request_hash`, `status` |
+
+The other 413 pairs are rejected with a per-table reason in `SECURITY_POSTURE_REJECTIONS`. They are content, bookkeeping queues, attribution, display data or tenant and row keys. The reasons are claims that a missed consumer can falsify; they are the part for the security review to check.
+
+Two schema notes from the same merge: `agent_api_keys.expires_at` is added by both upstream (migration 0512) and the fork (migration 0715); both use `ADD COLUMN IF NOT EXISTS`, and the schema now declares the column once. Fork migrations moved to the 0700+ range.

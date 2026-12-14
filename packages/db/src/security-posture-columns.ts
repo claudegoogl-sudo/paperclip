@@ -1901,6 +1901,297 @@ export const SECURITY_POSTURE_COLUMNS = [
     column: "status",
     reason: "Operation state: inArray(status, unknown/dispatched/pending) blocks settlement and decides hold creation (muse-terminal-settlement.ts:22; muse.ts:114,197); flatten to 'completed' releases holds early.",
   },
+  // --- upstream v2026.1207.0 sync: reviewed (PLA-14539) ---
+  {
+    table: "agent_setup_progress",
+    column: "expires_at",
+    reason: "Bearer-token TTL: the progress read path rejects when expires_at <= now (agent-setup-progress.ts). Dangerous value: a far-future constant, which keeps every setup-progress token valid.",
+  },
+  {
+    table: "agent_setup_progress",
+    column: "status",
+    reason: "Terminal-state gate: reads and updates refuse once status is done or failed (agent-setup-progress.ts). Dangerous value: a non-terminal value, which reopens a finished progress record to token writes.",
+  },
+  {
+    table: "agent_setup_progress",
+    column: "token_hash",
+    reason: "Hash the presented bearer token is compared against (timing-safe compare in agent-setup-progress.ts). A constant written to every row makes one known token match every record.",
+  },
+  {
+    table: "automatic_run_brakes",
+    column: "state",
+    reason: "Circuit-breaker state for automatic runs per company: the dispatcher holds runs while state is open or half_open (automatic-run-brake.ts). Dangerous value: closed, which disarms the brake for every company.",
+  },
+  {
+    table: "board_api_keys",
+    column: "company_id",
+    reason: "Company pin of a board key: when set, auth narrows the key's memberships to that company (middleware/auth.ts). Dangerous value: NULL, which widens the key to every company its user belongs to.",
+  },
+  {
+    table: "board_api_keys",
+    column: "locked_profile",
+    reason: "Profile lock of a board key: headless-common.ts rejects requests whose profile header differs from it. Dangerous value: NULL, which lets the key act as any profile.",
+  },
+  {
+    table: "board_api_keys",
+    column: "scopes",
+    reason: "Action and channel allowlists of a board key, enforced in headless-common.ts. Dangerous value: NULL, which means unrestricted.",
+  },
+  {
+    table: "channel_access_members",
+    column: "channel_id",
+    reason: "Membership grant target: authorization.ts and headless-managed-pool.ts match rows by channel. Rewriting it moves a member into another private channel.",
+  },
+  {
+    table: "channel_access_members",
+    column: "subject_id",
+    reason: "Membership grant principal compared by equality in authorization.ts and headless-managed-pool.ts. Rewriting it hands channel access to another agent or user.",
+  },
+  {
+    table: "channel_access_members",
+    column: "subject_type",
+    reason: "Principal kind (agent or user) compared together with subject_id; flipping it re-binds the grant to a different identity namespace.",
+  },
+  {
+    table: "channels",
+    column: "visibility",
+    reason: "Private/open channel gate: issue visibility and the channel privacy gate in authorization.ts filter on visibility = 'private'. Dangerous value: open, which exposes private channel issues to every company member.",
+  },
+  {
+    table: "cli_auth_challenges",
+    column: "approved_agent_id",
+    reason: "Agent bound to an approved agent_key challenge: board-auth.ts treats the challenge as complete when it is set and mints the agent key for it. Rewriting it mints a key for another agent.",
+  },
+  {
+    table: "cli_auth_challenges",
+    column: "challenge_kind",
+    reason: "Selects the completion path in board-auth.ts (agent_key mints an agent API key, board mints a board key). Flipping it changes which credential an approval produces.",
+  },
+  {
+    table: "cli_auth_challenges",
+    column: "requested_agent_role",
+    reason: "Role given to the agent created when the challenge is approved (normalizeAgentRole in board-auth.ts). Rewriting it to a privileged role escalates the new agent. agents.role is a registered posture column.",
+  },
+  {
+    table: "companies",
+    column: "agent_identity_policy",
+    reason: "Company policy for headless agent identities, resolved by resolveCompanyAgentIdentityPolicy in headless-identity.ts. Dangerous value: the permissive policy, or NULL where it falls back to the instance default.",
+  },
+  {
+    table: "company_secrets",
+    column: "system_purpose",
+    reason: "Marks system-owned secrets: user-facing list, resolve and bind paths filter isNull(system_purpose) and secrets.ts refuses to bind a system secret to an agent or environment. Dangerous value: NULL, which turns a system secret into an ordinary bindable one.",
+  },
+  {
+    table: "company_workload_identity_keys",
+    column: "key_id",
+    reason: "Key id that must equal the thumbprint of the stored private key (workload-identity.ts) and is published in the JWKS. Rewriting it breaks that binding or aliases one key to another.",
+  },
+  {
+    table: "company_workload_identity_keys",
+    column: "private_key_material",
+    reason: "Private signing key of a company workload identity (workload-identity.ts, agent-identity.ts). Overwriting it with a known key lets the holder mint company identity tokens.",
+  },
+  {
+    table: "company_workload_identity_keys",
+    column: "public_jwk",
+    reason: "Public key that relying parties verify company identity tokens against. Replacing it with an attacker key makes forged tokens verify.",
+  },
+  {
+    table: "company_workload_identity_keys",
+    column: "status",
+    reason: "Signing-key lifecycle: workload-identity.ts signs with the single active key and publishes next, active and retiring keys. Dangerous value: active or next on a retired key, which resurrects it.",
+  },
+  {
+    table: "google_pending_revocations",
+    column: "give_up_at",
+    reason: "Deadline after which the revocation retry loop stops (google-pending-revocation.ts finishes the row as gave_up). Dangerous value: a past timestamp, which abandons revocation and leaves the Google token live.",
+  },
+  {
+    table: "google_pending_revocations",
+    column: "token_material",
+    reason: "The credential the retry loop presents to Google to revoke. Blanking or replacing it makes revocation fail permanently and leaves the grant live.",
+  },
+  {
+    table: "google_pending_revocations",
+    column: "token_sha256",
+    reason: "Digest used to decide whether the token is still in live use before revocation is skipped (tokenInLiveUse). Rewriting it makes a live token look unused or an unused one look live.",
+  },
+  {
+    table: "issues",
+    column: "channel_id",
+    reason: "Channel link of an issue: the channel privacy gate in authorization.ts joins issues to private channels by channel_id. Dangerous value: NULL, which removes the issue from private-channel access control.",
+  },
+  {
+    table: "issues",
+    column: "claim_epoch",
+    reason: "Fencing epoch that rejects writes from a stale claim holder; it is incremented when the claim is dropped. Resetting it lets an old holder write again.",
+  },
+  {
+    table: "issues",
+    column: "claim_holder_agent_id",
+    reason: "Claim holder compared with the next assignee before the claim is kept (headless-channels-schemas.ts). Rewriting it lets a different agent keep or release the fence.",
+  },
+  {
+    table: "issues",
+    column: "claim_lease_expires_at",
+    reason: "Claim lease: tasks with isNull(claim_lease_expires_at) are offered to claimers and a lapsed lease is reclaimable. Dangerous value: NULL, which releases every active claim to a second worker.",
+  },
+  {
+    table: "issues",
+    column: "claim_token_hash",
+    reason: "Fencing token of a claimed task: routes/headless-channels-schemas.ts verifies the presented claim token against it before status or assignee changes. Dangerous value: NULL, which skips the check and lets any writer change a claimed task.",
+  },
+  {
+    table: "issues",
+    column: "scope",
+    reason: "Board or chat scope of an issue: board listings filter scope = 'board' and chat creation branches on it (services/issues.ts). Rewriting it moves issues between the board and private chat surfaces.",
+  },
+  {
+    table: "link_previews",
+    column: "company_id",
+    reason: "Tenant key of the preview cache, matched with viewer_id on every read. Rewriting it leaks previews across companies.",
+  },
+  {
+    table: "link_previews",
+    column: "viewer_id",
+    reason: "Per-viewer cache key: link-preview-store.ts reads rows for (company_id, viewer_id) only. Flattening it makes one viewer's preview, which was fetched with that viewer's access, readable by every viewer.",
+  },
+  {
+    table: "responsibilities",
+    column: "owner_user_id",
+    reason: "Owner of a responsibility: boardCanManageOwner and agentActsForResponsibilityOwner in routes/responsibilities.ts authorize writes by comparing it to the actor. Rewriting it hands the record to another user.",
+  },
+  {
+    table: "responsibilities",
+    column: "run_by_agent_id",
+    reason: "Agent that runs the responsibility: responsibility-status-reporter.ts allows that agent to report for it. Rewriting it lets another agent file status for the owner.",
+  },
+  {
+    table: "responsibilities",
+    column: "status",
+    reason: "Lifecycle gate: agents may report or link only while status is active or an agent-linkable status (routes/responsibilities.ts). Dangerous value: active on a proposed or archived record.",
+  },
+  {
+    table: "responsibility_areas",
+    column: "owner_user_id",
+    reason: "Dashboard ownership of an area: responsibility-dashboard.ts reads and writes only areas whose owner_user_id equals the acting owner. Rewriting it moves an area into another user's dashboard.",
+  },
+  {
+    table: "responsibility_dashboard_versions",
+    column: "owner_user_id",
+    reason: "Owner of a saved dashboard version: restore and history reads are scoped to this user. Rewriting it exposes or restores another user's dashboard snapshot.",
+  },
+  {
+    table: "tailscale_connections",
+    column: "credential_hash",
+    reason: "Pins the credential version used by a connection (compared with credential_version in connections.ts and device-login.ts). Rewriting it makes a stale credential pass the pin.",
+  },
+  {
+    table: "tailscale_connections",
+    column: "credential_version",
+    reason: "Credential version pin compared by equality with credential_hash before a connection uses its secret. Rewriting it re-accepts a rotated-out credential.",
+  },
+  {
+    table: "tailscale_connections",
+    column: "oauth_expires_at",
+    reason: "Device-login deadline: completion requires oauth_expires_at > now (device-login.ts). Dangerous value: far-future or a value that outlives the code.",
+  },
+  {
+    table: "tailscale_connections",
+    column: "oauth_state_hash",
+    reason: "State binding of the device login: the stored hash must start with 'device:' and match the secret being completed (device-login.ts). Rewriting it lets another login complete this connection.",
+  },
+  {
+    table: "tailscale_connections",
+    column: "secret_id",
+    reason: "Secret that holds the connection credential; device-login.ts and connections.ts act on it and compare it with the row. Rewriting it points a connection at another secret.",
+  },
+  {
+    table: "tailscale_connections",
+    column: "status",
+    reason: "Connection state: device-login.ts only completes login while status = 'authorizing' and writes expired or error otherwise. Dangerous value: authorizing on a finished connection, which reopens the login.",
+  },
+  {
+    table: "tool_mcp_elicitations",
+    column: "expires_at",
+    reason: "Elicitation TTL: waiting rows are matched only while expires_at > now. Dangerous value: far-future.",
+  },
+  {
+    table: "tool_mcp_elicitations",
+    column: "grant_id",
+    reason: "Grant the elicitation belongs to; matched together with connection_id before a reply is accepted. Rewriting it lets another grant answer.",
+  },
+  {
+    table: "tool_mcp_elicitations",
+    column: "status",
+    reason: "Elicitation state: only status = 'waiting' rows are answered (tool-gateway.ts). Dangerous value: waiting on a finished elicitation, which lets it be answered again.",
+  },
+  {
+    table: "tool_mcp_gateway_tokens",
+    column: "pending_reveal",
+    reason: "Show-once gate: the token value is returned only while pending_reveal is true (tool-gateway.ts). Dangerous value: true, which lets a token value be revealed a second time.",
+  },
+  {
+    table: "tool_mcp_skill_files",
+    column: "digest",
+    reason: "Content address of a cached skill file: mcp-skills.ts serves cached bytes only where digest matches the manifest entry. Rewriting it lets different bytes pass for an approved file.",
+  },
+  {
+    table: "tool_mcp_skills",
+    column: "allowed_tools_approved",
+    reason: "Records that a reviewer approved the skill's allowed-tools list: mcp-skill-runtime.ts writes allowed-tools into the served frontmatter only while it is true. Dangerous value: true on an unreviewed skill.",
+  },
+  {
+    table: "tool_mcp_skills",
+    column: "approved_manifest_digest",
+    reason: "Digest of the manifest a reviewer approved; the skill is only usable while it matches manifest_digest. Overwriting it approves unreviewed content.",
+  },
+  {
+    table: "tool_mcp_skills",
+    column: "manifest_digest",
+    reason: "Digest of the manifest currently served; mcp-skills.ts compares it with the caller's digest and with the approved one. Rewriting it hides a changed manifest from re-review.",
+  },
+  {
+    table: "tool_mcp_skills",
+    column: "status",
+    reason: "Review state of an MCP skill (pending_review, approved, declined, unavailable) read by mcp-skills.ts. Dangerous value: approved.",
+  },
+  {
+    table: "tool_mcp_tasks",
+    column: "actor_id",
+    reason: "Actor that created the task, matched in the lookup (tool-gateway.ts). Rewriting it lets another actor poll and read the task.",
+  },
+  {
+    table: "tool_mcp_tasks",
+    column: "endpoint_hash",
+    reason: "Binds the task to the provider endpoint; a changed endpoint closes the task as endpoint_changed. Rewriting it sends the sealed task state to another endpoint.",
+  },
+  {
+    table: "tool_mcp_tasks",
+    column: "expires_at",
+    reason: "Task TTL: tool-gateway.ts closes a task whose expires_at has passed. Dangerous value: far-future, which keeps a task and its sealed provider state alive.",
+  },
+  {
+    table: "tool_mcp_tasks",
+    column: "grant_id",
+    reason: "Grant the task was created under; the gateway compares it with the caller's grant (tool-gateway.ts). Rewriting it lets another grant read the task.",
+  },
+  {
+    table: "tool_mcp_tasks",
+    column: "provider_task_id_hash",
+    reason: "Lookup key of the provider task id; rewriting it maps one provider task onto another caller's row.",
+  },
+  {
+    table: "tool_mcp_tasks",
+    column: "request_hash",
+    reason: "Binds the task to the exact request that created it; compared before reuse (tool-gateway.ts). Rewriting it lets a different request attach to the task.",
+  },
+  {
+    table: "tool_mcp_tasks",
+    column: "status",
+    reason: "State of a remote MCP task read by tool-gateway.ts before results are returned or polling continues. Dangerous value: a live state on a closed task.",
+  },
 ] as const satisfies readonly (SecurityPostureColumn & RegisteredPostureColumn)[];
 
 const POSTURE_COLUMNS_BY_TABLE = new Map<string, Set<string>>();
