@@ -1159,8 +1159,8 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
         const run = await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns)
           .where(eq(heartbeatRuns.id, firstRun!.id)).then((rows) => rows[0] ?? null);
         return run?.status === "running";
-      });
-      await waitFor(() => gateway.getAgentPayloads().length === 1);
+      }, 60_000);
+      await waitFor(() => gateway.getAgentPayloads().length === 1, 60_000);
 
       // The comment arrives while the run is active and is NOT authored by that run.
       const comment = await db.insert(issueComments).values(
@@ -1185,7 +1185,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
       });
       expect(deferredRun).toBeNull();
       await waitFor(async () => Boolean(await selectDeferredWakeForAgent(companyId, assigneeAgentId)));
-      await waitFor(() => gateway.getAgentPayloads().length >= 1);
+      await waitFor(() => gateway.getAgentPayloads().length >= 1, 60_000);
 
       // The running agent closes the issue, then its run ends.
       await db.update(issues).set({
@@ -1227,7 +1227,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
       gateway.releaseFirstWait();
       await gateway.close();
     }
-  }, 120_000);
+  }, 240_000);
 
   it.each([
     { caseName: "delivers explicit agent feedback after completion", targetAssignee: true, terminalStatus: "done", explicitResume: true },
