@@ -10,6 +10,7 @@
 //       (default origin/master, then master) is `unknown` or `requires_staging`
 //       without an override
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,7 @@ import {
   summarizeMigrationCompatibility,
   type MigrationCompatInput,
 } from "../src/migration-compatibility.js";
+import { SYNC_MIGRATION_COMPAT_OVERRIDES } from "../src/migration-compat-sync-overrides.js";
 
 const migrationsDir = fileURLToPath(new URL("../src/migrations", import.meta.url));
 const executorPath = fileURLToPath(new URL("../src/client.ts", import.meta.url));
@@ -52,11 +54,27 @@ function migrationsAddedSince(requestedBase: string | null): { base: string; pri
     const base = git(["merge-base", "HEAD", ref])?.trim();
     if (!base) continue;
     // ls-tree lists the current directory (the migrations folder) of the base.
-    const listed = git(["ls-tree", "--name-only", base]);
+    const listed = git(["ls-tree", base]);
     if (!listed?.includes(".sql")) continue;
-    const existing = new Set(listed.split("\n"));
+    const existing = new Set<string>();
+    const baseBlobs = new Set<string>();
+    for (const line of listed.split("\n")) {
+      const match = /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(line);
+      if (!match) continue;
+      baseBlobs.add(match[1]);
+      existing.add(match[2]);
+    }
     const journal = journalFiles();
-    return { base, prior: journal.filter((file) => existing.has(file)), files: journal.filter((file) => !existing.has(file)) };
+    // A file the merge base already holds under another name (a fork migration
+    // renumbered by an upstream sync) is not a new migration: its bytes, and so
+    // its compatibility, are unchanged. Compare git blob ids, which cover the content.
+    const renamedFromBase = (file: string) => {
+      const bytes = readFileSync(path.join(migrationsDir, file));
+      const blobId = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      return baseBlobs.has(blobId);
+    };
+    const isPrior = (file: string) => existing.has(file) || renamedFromBase(file);
+    return { base, prior: journal.filter(isPrior), files: journal.filter((file) => !isPrior(file)) };
   }
   return null;
 }
@@ -74,7 +92,14 @@ function check(requestedBase: string | null): number {
     console.error("error: MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS was not found in packages/db/src/client.ts.");
     return 1;
   }
-  const result = checkNewMigrationCompatibility(added.files.map((file) => read(path.join(migrationsDir, file))), {
+  const result = checkNewMigrationCompatibility(added.files.map((file) => {
+    const input = read(path.join(migrationsDir, file));
+    // Upstream-origin migrations are not edited, because the migrator identifies an applied
+    // file by its content hash. Their reviewed classification lives in the sidecar and is
+    // applied as if it were the first line of the file.
+    const sidecar = SYNC_MIGRATION_COMPAT_OVERRIDES[file];
+    return sidecar ? { ...input, sql: `-- paperclip:migration-compat ${sidecar.compatibility}: ${sidecar.justification}\n${input.sql}` } : input;
+  }), {
     priorMigrationSql: added.prior.map((file) => read(path.join(migrationsDir, file)).sql),
     nonTransactionalMigrations,
   });
