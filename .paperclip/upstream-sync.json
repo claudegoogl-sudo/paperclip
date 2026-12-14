@@ -1,7 +1,7 @@
 {
-  "lastSyncedTag": "v2026.1106.0",
-  "lastSyncedSha": "d69631b01b9c658f80bf8bed389863dce82643e1",
-  "lastSyncedAt": "2026-11-11T08:49:00Z",
+  "lastSyncedTag": "v2026.1117.0",
+  "lastSyncedSha": "c0f132898d2a2677312d8c72096187b27a3d9a38",
+  "lastSyncedAt": "2026-12-12T06:05:59Z",
   "lastCheckedAt": "2026-11-12T20:55:00Z",
   "pendingPrUrl": null,
   "lastConflictBuckets": {
@@ -9,5 +9,5 @@
     "reviewable": 0,
     "escalation": 0
   },
-  "_syncNote": "v2026.1106.0 cursor reconcile. Release reached fork master via PR #716 (merge 1c8925aead). No content change, pure bookkeeping. lastSyncedSha is the upstream tag commit. etag dropped so the next tick refreshes it."
+  "_syncNote": "v2026.1117.0 cursor reconcile (PLA-14540). Release reached fork master via PR #740 (merge aae5197bc2). No content change, pure bookkeeping. lastSyncedSha is the upstream tag commit. The tick derives the tag from git (newest release tag merged into origin/master); this file only keeps the etag cache."
 }

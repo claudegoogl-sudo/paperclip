@@ -11,6 +11,8 @@
  *   2. GET https://api.github.com/repos/paperclipai/paperclip/releases/latest
  *      with If-None-Match: <state.etag>. On 304 → "no-op: still at <tag>".
  *   3. On 200: if tag_name === state.lastSyncedTag, refresh ETag and exit 0.
+ *   3a. In-flight guard: no-op (exit 0, one line) while an open `sync/*` PR or an
+ *      open sync escalation issue exists (PLA-14540).
  *   3b. Idempotency: before any branch/push/PR work, no-op if a sync
  *      PR for <tag> is already open on the fork. The state file only advances
  *      when a sync PR *merges* (board-gated), so every tick between "opened"
@@ -52,47 +54,67 @@ const dryRun = args.has("--dry-run");
 
 const STATE_PATH_IN_REPO = ".paperclip/upstream-sync.json";
 
-/**
- * Newest upstream RELEASE tag that is an ancestor of `commit`. Filter: the tag
- * must match `v20*` and contain no "-" (`--exclude '*-*'`), which drops fork
- * tags (`v2026.1112.1-fork.77`) and prerelease/beta tags (`-beta.1`, `-rc.1`).
- * Throws when none is found, so a sync never runs from a guessed cursor.
- */
-function describeReleaseTag(commit, gitFn = git) {
-  let tag = "";
-  try {
-    tag = gitFn(["describe", "--tags", "--abbrev=0", "--match", "v20*", "--exclude", "*-*", commit]);
-  } catch {
-    tag = "";
+const RELEASE_TAG_RE = /^v20\d{2}\.\d+\.\d+$/;
+
+// Numeric compare of `v<year>.<MMDD>.<patch>`. A plain string sort puts
+// v2026.831.1 after v2026.1023.0, so compare the segments as numbers.
+function compareReleaseTags(a, b) {
+  const pa = a.slice(1).split(".").map(Number);
+  const pb = b.slice(1).split(".").map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
   }
-  if (!/^v20\d{2}\.\d+\.\d+$/.test(tag)) {
-    throw new Error(`no upstream release tag found at or before ${commit}; refusing to sync`);
-  }
-  return tag;
+  return 0;
 }
 
 /**
- * Derive the sync baseline from git, not from the state file:
- * merge-base(origin/master, upstream/master) -> newest release tag at or before
- * it. A hand merge therefore moves the cursor by itself. The state file only
- * supplies the ETag / lastCheckedAt cache. `gitFn` is injectable for tests.
+ * Newest upstream RELEASE tag whose commit is an ancestor of `ref`
+ * (`git tag --merged`). Filter: the name must be `v20YY.N.N`, which drops fork
+ * tags (`v2026.1112.1-fork.77`) and prerelease/beta tags (`-beta.1`, `-rc.1`).
+ * Throws when none is found, so a sync never runs from a guessed cursor.
+ *
+ * Why not `git describe`, and why not merge-base(fork, upstream/master):
+ * upstream cuts release tags on side branches that are not ancestors of
+ * upstream/master. Fork master holds such a tag after a tag merge (PR #740,
+ * v2026.1117.0), but merge-base(fork, upstream/master) is still an older
+ * master commit, and `describe` from it answers v2026.1106.0. Asking "which
+ * tags are merged into the fork" does not depend on upstream/master at all.
+ */
+function newestMergedReleaseTag(ref, gitFn = git) {
+  let out = "";
+  try {
+    out = gitFn(["tag", "--merged", ref, "--list", "v20*"]);
+  } catch {
+    out = "";
+  }
+  const tags = out
+    .split("\n")
+    .map((t) => t.trim())
+    .filter((t) => RELEASE_TAG_RE.test(t))
+    .sort(compareReleaseTags);
+  if (tags.length === 0) {
+    throw new Error(`no upstream release tag merged into ${ref}; refusing to sync`);
+  }
+  return tags[tags.length - 1];
+}
+
+/**
+ * Derive the sync baseline from git, not from the state file: the newest
+ * upstream release tag merged into origin/master. A hand merge therefore moves
+ * the cursor by itself. The state file only supplies the ETag / lastCheckedAt
+ * cache. `gitFn` is injectable for tests.
  */
 function loadBaseline(gitFn = git) {
   const ref = `${FORK_REMOTE}/${FORK_BASE_BRANCH}`;
-  const upstreamRef = `${UPSTREAM_REMOTE}/${FORK_BASE_BRANCH}`;
   gitFn(["fetch", FORK_REMOTE, FORK_BASE_BRANCH]);
   gitFn(["fetch", UPSTREAM_REMOTE, FORK_BASE_BRANCH, "--tags"]);
   const sha = gitFn(["rev-parse", ref]);
-  const mergeBase = mergeBaseOrEmpty(ref, upstreamRef, gitFn);
-  if (!mergeBase) {
-    throw new Error(`no merge-base between ${ref} and ${upstreamRef}; refusing to sync`);
-  }
-  const tag = describeReleaseTag(mergeBase, gitFn);
+  const tag = newestMergedReleaseTag(ref, gitFn);
   const tagSha = gitFn(["rev-parse", `${tag}^{commit}`]);
   const state = JSON.parse(gitFn(["show", `${ref}:${STATE_PATH_IN_REPO}`]));
   return {
     state: { ...state, lastSyncedTag: tag, lastSyncedSha: tagSha },
-    baseline: { tag, sha: tagSha, mergeBase, sourceRef: ref, sourceRefSha: sha },
+    baseline: { tag, sha: tagSha, sourceRef: ref, sourceRefSha: sha },
   };
 }
 
@@ -154,6 +176,13 @@ function unresolvedFiles() {
   return out ? out.split("\n").filter(Boolean) : [];
 }
 
+// Stable key for one escalation per upstream tag. The calling agent puts this
+// line into the escalation issue and, before it files a new one, looks for an
+// open issue that already carries it (skills/upstream-sync/SKILL.md section 5).
+function syncDedupeKey(tag) {
+  return `upstream-sync:${tag}`;
+}
+
 function bucketFor(files) {
   // "reviewable" = small/scoped, e.g. up to 5 files and no infra/.github changes.
   if (files.length === 0) return "clean";
@@ -181,6 +210,7 @@ function unrelatedHistoriesReport(tag) {
     tag,
     bucket: "escalation",
     reason: "unrelated-histories",
+    dedupeKey: syncDedupeKey(tag),
     unresolvedFiles: "N/A (no common ancestor between fork master and upstream tag)",
   };
 }
@@ -259,11 +289,10 @@ function pickOpenSyncPr(prs, branch) {
   );
 }
 
-// Query the fork for an already-open sync PR for this branch. Returns the PR
-// object or null. Without a token we can't query, so we return null and let the
-// caller proceed (the PR-create step is itself token-gated). `fetchImpl` is
-// injectable for unit tests.
-async function findOpenSyncPr(branch, { token = process.env.GITHUB_TOKEN, fetchImpl = fetch } = {}) {
+// Fetch the open PRs against the fork base branch. Returns null without a
+// token (we cannot query; the PR-create step is itself token-gated). `fetchImpl`
+// is injectable for unit tests.
+async function fetchOpenPulls({ token, fetchImpl }) {
   if (!token) return null;
   const url =
     `https://api.github.com/repos/${FORK_OWNER}/${FORK_REPO}/pulls` +
@@ -280,7 +309,91 @@ async function findOpenSyncPr(branch, { token = process.env.GITHUB_TOKEN, fetchI
     const body = await res.text();
     throw new Error(`pulls query ${res.status}: ${body.slice(0, 400)}`);
   }
-  return pickOpenSyncPr(await res.json(), branch);
+  return res.json();
+}
+
+// Query the fork for an already-open sync PR for this branch. Returns the PR
+// object or null. Without a token we can't query, so we return null and let the
+// caller proceed.
+async function findOpenSyncPr(branch, { token = process.env.GITHUB_TOKEN, fetchImpl = fetch } = {}) {
+  const prs = await fetchOpenPulls({ token, fetchImpl });
+  return prs ? pickOpenSyncPr(prs, branch) : null;
+}
+
+// Pure selection: any open PR from a `sync/*` head on the fork, whatever the
+// tag. A sync PR in flight (a slice, a staged branch, a cursor fix) means the
+// tick must not start a second sync line on top of it.
+function pickAnyOpenSyncPr(prs) {
+  if (!Array.isArray(prs)) return null;
+  return (
+    prs.find(
+      (pr) =>
+        pr &&
+        pr.state === "open" &&
+        pr.head &&
+        typeof pr.head.ref === "string" &&
+        pr.head.ref.startsWith("sync/") &&
+        (!pr.head.repo || !pr.head.repo.owner || pr.head.repo.owner.login === FORK_OWNER),
+    ) ?? null
+  );
+}
+
+async function findAnyOpenSyncPr({ token = process.env.GITHUB_TOKEN, fetchImpl = fetch } = {}) {
+  const prs = await fetchOpenPulls({ token, fetchImpl });
+  return prs ? pickAnyOpenSyncPr(prs) : null;
+}
+
+const OPEN_ISSUE_STATUSES = "todo,in_progress,in_review,blocked";
+const SYNC_KEY_RE = /upstream-sync:v20\d{2}\.\d+\.\d+/;
+const SYNC_ESCALATION_TITLE_RE = /^upstream sync\b/i;
+
+// Pure selection: an open sync escalation issue. It carries the dedupe key
+// `upstream-sync:<tag>` (title or description) or has a title that starts with
+// "Upstream sync " (the shape of the tag and slice issues). The routine's own
+// tick issue (originKind routine_execution) is never an escalation.
+function pickOpenSyncEscalation(issues) {
+  if (!Array.isArray(issues)) return null;
+  const open = new Set(OPEN_ISSUE_STATUSES.split(","));
+  return (
+    issues.find((issue) => {
+      if (!issue || !open.has(issue.status)) return false;
+      if (issue.originKind === "routine_execution") return false;
+      const title = String(issue.title ?? "");
+      const description = String(issue.description ?? "");
+      return (
+        SYNC_ESCALATION_TITLE_RE.test(title) || SYNC_KEY_RE.test(title) || SYNC_KEY_RE.test(description)
+      );
+    }) ?? null
+  );
+}
+
+// Ask the Paperclip board for an open sync escalation issue. The calling agent
+// has PAPERCLIP_API_URL / PAPERCLIP_API_KEY / PAPERCLIP_COMPANY_ID in its env.
+// Without them (a plain shell) we cannot query and return null.
+async function findOpenSyncEscalation({ env = process.env, fetchImpl = fetch } = {}) {
+  const apiUrl = env.PAPERCLIP_API_URL;
+  const apiKey = env.PAPERCLIP_API_KEY;
+  const companyId = env.PAPERCLIP_COMPANY_ID;
+  if (!apiUrl || !apiKey || !companyId) return null;
+  const url =
+    `${apiUrl.replace(/\/+$/, "")}/companies/${encodeURIComponent(companyId)}/issues` +
+    `?q=${encodeURIComponent("upstream sync")}&status=${OPEN_ISSUE_STATUSES}&limit=100`;
+  const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${apiKey}` } });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`issues query ${res.status}: ${body.slice(0, 400)}`);
+  }
+  return pickOpenSyncEscalation(await res.json());
+}
+
+// The tick no-ops while a sync is already in flight: an open `sync/*` PR or an
+// open sync escalation issue. Returns the reason line, or null to proceed.
+async function syncInFlightReason({ token, env, fetchImpl } = {}) {
+  const pr = await findAnyOpenSyncPr({ token, fetchImpl });
+  if (pr) return `open sync PR ${pr.html_url ?? `#${pr.number}`} (${pr.head.ref})`;
+  const issue = await findOpenSyncEscalation({ env, fetchImpl });
+  if (issue) return `open sync escalation ${issue.identifier ?? issue.id} (${issue.status})`;
+  return null;
 }
 
 function remoteBranchExists(branch) {
@@ -361,10 +474,20 @@ async function main() {
     return 0;
   }
 
+  // No-op while a sync is already in flight (open sync/* PR or open sync
+  // escalation issue): one line, exit 0, no new escalation (PLA-14540).
+  const inFlight = await syncInFlightReason();
+
   if (dryRun) {
     console.log(
-      `dry-run: upstream is at ${tag}, fork last synced ${state.lastSyncedTag}; would create sync/upstream-${tag}`,
+      `dry-run: upstream is at ${tag}, fork last synced ${state.lastSyncedTag}; ` +
+        (inFlight ? `would no-op: ${inFlight}` : `would create sync/upstream-${tag}`),
     );
+    return 0;
+  }
+
+  if (inFlight) {
+    console.log(`no-op: ${inFlight}; upstream is at ${tag}, fork last synced ${state.lastSyncedTag}`);
     return 0;
   }
 
@@ -420,7 +543,7 @@ async function main() {
     runConflictResolver();
     const remaining = unresolvedFiles();
     if (remaining.length > 0) {
-      const report = { tag, unresolvedFiles: remaining, bucket: bucketFor(remaining) };
+      const report = { tag, unresolvedFiles: remaining, bucket: bucketFor(remaining), dedupeKey: syncDedupeKey(tag) };
       console.log(JSON.stringify(report));
       return 2;
     }
@@ -498,14 +621,21 @@ if (invokedDirectly) {
 
 export {
   loadBaseline,
-  describeReleaseTag,
+  newestMergedReleaseTag,
+  compareReleaseTags,
   findOpenSyncPr,
+  findAnyOpenSyncPr,
+  findOpenSyncEscalation,
+  pickAnyOpenSyncPr,
+  pickOpenSyncEscalation,
+  syncInFlightReason,
   pickOpenSyncPr,
   remoteBranchExists,
   runActivationSoakGate,
   classifyMerge,
   isUnrelatedHistoriesError,
   unrelatedHistoriesReport,
+  syncDedupeKey,
   mergeBaseOrEmpty,
   main,
 };
