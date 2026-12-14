@@ -13,13 +13,13 @@ export const agentApiKeys = pgTable(
     keyHash: text("key_hash").notNull(),
     responsibleUserId: text("responsible_user_id"),
     scopeConfig: jsonb("scope_config").$type<AgentApiKeyScope | null>(),
-    expiresAt: timestamp("expires_at", { withTimezone: true }),
-    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
-    revokedAt: timestamp("revoked_at", { withTimezone: true }),
     // Hard expiry backstop enforced at auth time independent of `revokedAt`
     // NULL means the key never auto-expires. Cross-company
     // (`task_bridge`) keys are always clamped to a ceiling at mint time.
+    // Upstream (0512) and the fork (0715) both add this column; both use IF NOT EXISTS.
     expiresAt: timestamp("expires_at", { withTimezone: true }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
