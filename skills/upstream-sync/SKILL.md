@@ -10,8 +10,8 @@ description: >
 # Upstream Sync
 
 Pulls upstream `paperclipai/paperclip` releases into the
-`claudegoogl-sudo/paperclip` fork. The weekly cron registration is owned by the
-sibling task and lives outside this skill.
+`claudegoogl-sudo/paperclip` fork. The cron registration (1st and 3rd Monday,
+routine b6161951) lives outside this skill.
 
 > **Direction matters.** This is the inverse of `release_via_fork_install_request`:
 > we pull upstream changes inward, then merge them on the fork after Security
@@ -62,9 +62,19 @@ A successful dry-run against an unchanged upstream prints:
 no-op: still at <tag>
 ```
 
-The scheduled cron (sibling task) invokes the non-dry-run form on a quiet
-cadence (weekly is fine; the ETag on `releases/latest` means quiet ticks cost
-one 304 round trip).
+The scheduled cron invokes the non-dry-run form on the 1st and 3rd Monday
+(`17 5 1-7,15-21 * 1` UTC; Paperclip cron needs day-of-month AND day-of-week to
+match). Upstream ships a stable tag about every 12 days, and a sync takes
+several days, so a weekly tick often fired while a sync was still in flight.
+A tick is a no-op while a sync PR (branch `sync/v*` or `sync/upstream-*`) is open on the fork or a sync
+escalation issue is open. For an urgent upstream security fix, run the routine
+by hand.
+
+Upstream stable tags are snapshots of upstream master plus a few side commits
+(release notes, test tweaks); a newer tag does not contain the older one. Use a
+plain `git merge <tag>` (git's own merge base is correct). Count conflicts with
+`git merge-tree --write-tree --name-only origin/master <tag>`. If more than one
+tag is new, merge the newest one.
 
 ## 3. Conflict buckets
 
