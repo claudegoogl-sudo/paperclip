@@ -903,12 +903,18 @@ describe("routine routes", () => {
         explanation: "test",
       }));
 
-    const routeCases: Array<{ name: string; send: (app: express.Express) => request.Test }> = [
+    // Upstream #22274: restore and trigger delete change when a routine runs, so a grantee on another
+    // agent's routine also needs tasks:assign there (`needsAssign`).
+    const allowManageAndAssign = () =>
+      mockAccessService.decide.mockImplementation(async (input: { action: string }) => ({
+        allowed: true, action: input.action, reason: "allow_explicit_grant", explanation: "test",
+      }));
+    const routeCases: Array<{ name: string; needsAssign?: boolean; send: (app: express.Express) => request.Test }> = [
       { name: "PATCH /routines/:id", send: (app) => request(app).patch(`/api/routines/${routineId}`).send({ title: "Renamed" }) },
       { name: "GET /routines/:id/revisions", send: (app) => request(app).get(`/api/routines/${routineId}/revisions`) },
       { name: "GET /routines/:id/description/annotations", send: (app) => request(app).get(`/api/routines/${routineId}/description/annotations`) },
-      { name: "POST /routines/:id/revisions/:revisionId/restore", send: (app) => request(app).post(`/api/routines/${routineId}/revisions/${revisionId}/restore`).send({}) },
-      { name: "DELETE /routine-triggers/:id", send: (app) => request(app).delete(`/api/routine-triggers/${trigger.id}`) },
+      { name: "POST /routines/:id/revisions/:revisionId/restore", needsAssign: true, send: (app) => request(app).post(`/api/routines/${routineId}/revisions/${revisionId}/restore`).send({}) },
+      { name: "DELETE /routine-triggers/:id", needsAssign: true, send: (app) => request(app).delete(`/api/routine-triggers/${trigger.id}`) },
     ];
 
     for (const routeCase of routeCases) {
@@ -918,7 +924,7 @@ describe("routine routes", () => {
         expect(denied.status).toBe(403);
         expect(denied.body.error).toBe("Agents can only manage routines assigned to themselves, or routines the person they work for is responsible for");
 
-        allowManage();
+        if (routeCase.needsAssign) allowManageAndAssign(); else allowManage();
         const allowed = await routeCase.send(app);
         expect(allowed.status).not.toBe(403);
         expect(allowed.status).toBeLessThan(500);
@@ -995,7 +1001,8 @@ describe("routine routes", () => {
         const app = await createApp(grantee);
         const denied = await c.send(app);
         expect(denied.status).toBe(403);
-        expect(denied.body.error).toContain("unless the person they act for may assign tasks");
+        // rotate-secret keeps the fork's own gate (assertAgentMayStartWorkFor) and its message.
+        expect(denied.body.error).toMatch(/unless the person they act for may assign tasks|Missing permission: tasks:assign/);
         expect(c.svcFn()).not.toHaveBeenCalled();
         expect(mockAccessService.decide).toHaveBeenCalledWith(expect.objectContaining({
           action: "tasks:assign",
