@@ -99,7 +99,8 @@ describe("connection management gateway tokens, AI accounts, and grant scopes", 
     expect(value).toMatchObject({ id: created.data.id, pendingReveal: false, token: expect.stringMatching(new RegExp(`^pcgw_${created.data.id}\\.`)) });
     expect(await reveal()).toMatchObject({ status: 409 });
     expect(await server.db.select().from(activityLog).where(and(eq(activityLog.companyId, f.companyId), eq(activityLog.action, "tool_gateway.token_revealed"))))
-      .toEqual([expect.objectContaining({ actorType: "user", actorId: f.userId, entityId: gateway.body.id, details: { tokenId: created.data.id } })]);
+      .toEqual([expect.objectContaining({ actorType: "user", actorId: f.userId, entityId: gateway.body.id, // Fork redaction masks every field whose name contains "token", including ids.
+        details: { tokenId: "***REDACTED***" } })]);
     const use = () => f.request("POST", `/mcp/gateways/${gateway.body.gatewayPublicId}`, { jsonrpc: "2.0", id: 1, method: "tools/list" }, value.token);
     expect(await use()).toMatchObject({ status: 200 });
 
