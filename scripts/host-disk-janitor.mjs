@@ -74,6 +74,7 @@ import {
   unlinkSync,
   mkdirSync,
   writeFileSync,
+  statfsSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -96,7 +97,7 @@ export const CONFIG = {
     process.env.PLA_JANITOR_BACKUPS_DIR ||
     path.join(HOME, ".paperclip/instances/default/data/backups"),
   BACKUPS_FILENAME_PATTERN: /^paperclip-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.sql(\.gz)?$/,
-  BACKUPS_KEEP_HOURLY: 24,
+  BACKUPS_KEEP_HOURLY: 6,   // was 24: a dump is 1 GB now (operator 2026-11-11)
   BACKUPS_KEEP_DAILY: 7,
   BACKUPS_KEEP_WEEKLY: 4,
 
@@ -123,6 +124,21 @@ export const CONFIG = {
   // TMP_SCRATCH_PATTERNS.
   WORKTREE_HOME_GLOB_PATTERNS: [/^pla\d/],
   WORKTREE_MAX_AGE_DAYS: 30,
+  // -- agent checkouts (PLA-10159): cop*_wt / pla* git checkouts under
+  // instances/default/workspaces/* and ~/.paperclip-worktrees/*. Stricter than
+  // the category above: ANY dirty file (untracked included) or unpushed commit
+  // keeps the checkout. Per-run deletion cap bounds a bug's blast radius.
+  AGENT_CHECKOUT_ROOTS: process.env.PLA_JANITOR_AGENT_CHECKOUT_ROOTS
+    ? process.env.PLA_JANITOR_AGENT_CHECKOUT_ROOTS.split(path.delimiter)
+    : [
+        path.join(HOME, ".paperclip/instances/default/workspaces"),
+        path.join(HOME, ".paperclip-worktrees"),
+      ],
+  AGENT_CHECKOUT_PATTERNS: [/^cop\d+_wt$/, /^pla\d/],
+  AGENT_CHECKOUT_MAX_AGE_DAYS: 14,
+  AGENT_CHECKOUT_MAX_DELETE_BYTES: 5 * 1024 ** 3,
+  // gear-camera-app: only stale children of test-builds/ and .cache/.
+  GEAR_CAMERA_DIR: process.env.PLA_JANITOR_GEAR_CAMERA_DIR || path.join(HOME, "work/gear-camera-app"),
   // The shared object store all `~/work/*` / `~/pla*` worktrees register
   // against. After deleting eligible worktree directories, `git worktree
   // prune` here clears their now-dangling registrations so re-adding a
@@ -231,11 +247,12 @@ export const CONFIG = {
   // companyId is not a secret (it is a UUID identifying the operator
   // company, not a credential) so it is safe to keep as a plain config
   // default. The bearer token itself is never stored here -- see
-  // readApiToken() below, which reads it from the operator's existing
-  // ~/.paperclip/auth.json at run time.
+  // readApiCredential() below, which reads it from the scoped key file
+  // (PAPERCLIP_KEY_FILE_PATH) at run time.
   DISK_ALARM_COMPANY_ID: process.env.PAPERCLIP_COMPANY_ID || "d49b266c-50dc-42c5-b45e-308c7f3ffc1f",
-  PAPERCLIP_AUTH_JSON_PATH:
-    process.env.PLA_JANITOR_AUTH_JSON || path.join(HOME, ".paperclip/auth.json"),
+  // PLA-11601: scoped per-caller key file (raw token). NO fallback to auth.json.
+  PAPERCLIP_KEY_FILE_PATH:
+    process.env.PLA_JANITOR_KEY_FILE || path.join(HOME, ".paperclip/keys/janitor.key"),
   PAPERCLIP_API_BASE_FALLBACK: "http://localhost:3100",
 
   // -- observability --
@@ -1383,24 +1400,21 @@ export function checkDiskUsage(diskPath = CONFIG.DISK_ALARM_PATH) {
   return { usePercent, raw: output.trim() };
 }
 
-/** Reads the bearer token from the operator's existing auth.json. Never
- * embeds a credential in this script or any committed file. */
+/** Reads the bearer token from the scoped janitor key file
+ * (~/.paperclip/keys/janitor.key, raw token). Fail-closed: a missing,
+ * empty, or malformed file returns null; there is no fallback to auth.json.
+ * Never embeds a credential in this script or any committed file. */
 export function readApiCredential(config = CONFIG) {
-  if (!existsSync(config.PAPERCLIP_AUTH_JSON_PATH)) return null;
-  let parsed;
+  let raw;
   try {
-    parsed = JSON.parse(readFileSync(config.PAPERCLIP_AUTH_JSON_PATH, "utf8"));
+    raw = readFileSync(config.PAPERCLIP_KEY_FILE_PATH, "utf8");
   } catch {
     return null;
   }
-  const credentials = parsed?.credentials || {};
-  const preferredBase = process.env.PAPERCLIP_RUNTIME_API_URL || config.PAPERCLIP_API_BASE_FALLBACK;
-  if (credentials[preferredBase]) {
-    return { apiBase: preferredBase, token: credentials[preferredBase].token };
-  }
-  const firstKey = Object.keys(credentials)[0];
-  if (firstKey) return { apiBase: firstKey, token: credentials[firstKey].token };
-  return null;
+  const token = raw.trim();
+  if (!token || /\s/.test(token) || token.startsWith("{")) return null;
+  const apiBase = process.env.PAPERCLIP_RUNTIME_API_URL || config.PAPERCLIP_API_BASE_FALLBACK;
+  return { apiBase, token };
 }
 
 // Statuses that count as "still open" for alarm dedup -- everything except
@@ -1520,6 +1534,60 @@ export async function fileDiskAlarmIssue({
 }
 
 // ---------------------------------------------------------------------------
+// Real-freed accounting (df delta + link-count aware sizes)
+// ---------------------------------------------------------------------------
+
+/** Filesystem free bytes (available to unprivileged users) via statvfs, or null. */
+export function fsFreeBytes(p, statfs = statfsSync) {
+  try {
+    const st = statfs(p);
+    return Number(st.bavail) * Number(st.bsize);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Bytes that deleting `files` would actually return to the filesystem.
+ * `files` is `[{ ino, dev, nlink, sizeBytes }]` (lstat fields). An inode is
+ * counted only when every one of its links is inside the deletion set, i.e.
+ * its link count drops to 0. Hardlinks shared with surviving paths (pnpm
+ * stores, cp -al trees) contribute nothing. Open-but-deleted files still pin
+ * space; only the df delta can see that.
+ */
+export function releasableBytes(files) {
+  const seen = new Map();
+  for (const f of files) {
+    const key = `${f.dev}:${f.ino}`;
+    const cur = seen.get(key) || { count: 0, nlink: f.nlink, sizeBytes: f.sizeBytes };
+    cur.count += 1;
+    seen.set(key, cur);
+  }
+  let total = 0;
+  for (const v of seen.values()) if (v.count >= v.nlink) total += v.sizeBytes;
+  return total;
+}
+
+/** lstat-based inode records for releasableBytes(); missing paths skipped. */
+export function inodeRecords(paths, lstat = lstatSync) {
+  const out = [];
+  for (const p of paths) {
+    try {
+      const st = lstat(p);
+      out.push({ dev: st.dev, ino: st.ino, nlink: st.nlink, sizeBytes: st.size });
+    } catch {
+      // gone -- contributes nothing
+    }
+  }
+  return out;
+}
+
+export function formatDfDelta(before, after) {
+  if (before === null || after === null) return "df delta: unavailable (statvfs failed)";
+  return `df delta: free ${bytesToHuman(before)} -> ${bytesToHuman(after)} (${after - before >= 0 ? "+" : "-"}${bytesToHuman(Math.abs(after - before))} real)`;
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -1527,11 +1595,12 @@ function parseArgs(argv) {
   return {
     apply: argv.includes("--apply"),
     json: argv.includes("--json"),
+    only: (argv.find((a) => a.startsWith("--only=")) || "").slice("--only=".length) || null,
   };
 }
 
 function bytesToHuman(bytes) {
-  if (bytes === 0) return "0B";
+  if (!bytes || bytes <= 0) return "0B";
   const units = ["B", "KB", "MB", "GB", "TB"];
   const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   return `${(bytes / 1024 ** exp).toFixed(2)}${units[exp]}`;
@@ -1547,6 +1616,58 @@ function statSize(p) {
 
 function dirSizeBytes(p) {
   return collectFiles(p).reduce((sum, f) => sum + f.sizeBytes, 0) + statSize(p);
+}
+
+/** Backup retention rule (shared by full runs and --only=backups). */
+function runBackups(summary, { apply, config }) {
+  {
+    const dirExists = existsSync(config.BACKUPS_DIR);
+    const rawEntries = dirExists
+      ? readdirSync(config.BACKUPS_DIR, { withFileTypes: true })
+          .filter((e) => e.isFile())
+          .map((e) => {
+            const fullPath = path.join(config.BACKUPS_DIR, e.name);
+            return { name: e.name, sizeBytes: statSize(fullPath), fullPath };
+          })
+      : [];
+    // Populate `verified` from disk so classifyBackups stays pure. .sql.gz is
+    // the only shape we treat as a backup candidate; only those need an ISIZE
+    // probe (cheap: 4 bytes per file).
+    const entries = rawEntries.map((e) =>
+      e.name.endsWith(".sql.gz") && !e.name.endsWith(".partial")
+        ? { ...e, verified: isArchiveVerified(e.fullPath) }
+        : e,
+    );
+    const { keep, prune, unrecognized, unverified } = classifyBackups(entries, config);
+    // Link-count aware: only inodes whose last link is in the delete set free space.
+    const releasable = releasableBytes(
+      inodeRecords([...unverified, ...prune].map((e) => e.fullPath || path.join(config.BACKUPS_DIR, e.name))),
+    );
+    if (apply) {
+      // Delete unverified and pruned files
+      for (const e of [...unverified, ...prune]) {
+        try {
+          unlinkSync(path.join(config.BACKUPS_DIR, e.name));
+        } catch {
+          // already gone -- idempotent
+        }
+      }
+    }
+    summary.categories.backups = {
+      totalFiles: entries.length,
+      keptFiles: keep.length,
+      prunedFiles: prune.length,
+      unrecognizedFiles: unrecognized.length,
+      unverifiedFiles: unverified.length,
+      reclaimedBytes: releasable,
+      summedBytes: [...unverified, ...prune].reduce((sum, e) => sum + e.sizeBytes, 0),
+      prunedNames: prune.map((e) => e.name),
+      unverifiedNames: unverified.map((e) => e.name),
+      // Full paths, so the log alone attributes every deletion (so the log alone attributes every deletion).
+      prunedPaths: [...unverified, ...prune].map((e) => e.fullPath || path.join(config.BACKUPS_DIR, e.name)),
+      unverifiedPaths: unverified.map((e) => e.fullPath || path.join(config.BACKUPS_DIR, e.name)),
+    };
+  }
 }
 
 
@@ -1591,10 +1712,157 @@ export function listProcs(procDir = "/proc") {
   return out;
 }
 
-export function dfUsedBytes(diskPath) {
-  const out = execFileSync("df", ["-kP", diskPath], { encoding: "utf8" }).trim().split("\n");
-  const f = out[out.length - 1].trim().split(/\s+/);
-  return Number(f[2]) * 1024;
+// ---------------------------------------------------------------------------
+// Agent checkouts (PLA-10159)
+// ---------------------------------------------------------------------------
+
+export function scanAgentCheckouts(config = CONFIG) {
+  const out = [];
+  for (const root of config.AGENT_CHECKOUT_ROOTS) {
+    const level1 = listSubdirs(root);
+    // ~/.paperclip-worktrees/<name> is depth 1; workspaces/<uuid>/<name> is depth 2.
+    for (const d1 of level1) {
+      if (config.AGENT_CHECKOUT_PATTERNS.some((r) => r.test(path.basename(d1)))) out.push(d1);
+      for (const d2 of listGlobDirs(d1, config.AGENT_CHECKOUT_PATTERNS)) out.push(d2);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/** Strict: clean incl. untracked, HEAD on a remote branch. Returns {state, dirtyCount}. */
+export function classifyAgentCheckout(dirPath) {
+  if (!existsSync(path.join(dirPath, ".git"))) return { state: "not-a-repo", dirtyCount: 0 };
+  const status = runGit(["status", "--porcelain"], dirPath);
+  if (status === null) return { state: "review", dirtyCount: -1 };
+  const dirtyCount = status.split("\n").filter(Boolean).length;
+  if (dirtyCount > 0) return { state: "dirty", dirtyCount };
+  const head = runGit(["rev-parse", "HEAD"], dirPath);
+  if (head === null) return { state: "review", dirtyCount: -1 };
+  const containing = runGit(["branch", "-r", "--contains", head.trim()], dirPath);
+  if (containing === null || containing.trim().length === 0) return { state: "unpushed", dirtyCount: 0 };
+  // Full clones (.git is a directory) may hold other local branches or a stash.
+  // Linked worktrees (.git is a file) share them with the main repo: removal is safe.
+  if (statSync(path.join(dirPath, ".git")).isDirectory()) {
+    const extra = runGit(["rev-list", "--branches", "--not", "--remotes", "-n", "1"], dirPath);
+    if (extra === null) return { state: "review", dirtyCount: -1 };
+    if (extra.trim().length > 0) return { state: "unpushed", dirtyCount: 0 };
+    const stash = runGit(["rev-parse", "-q", "--verify", "refs/stash"], dirPath);
+    if (stash !== null && stash.trim().length > 0) return { state: "unpushed", dirtyCount: 0 };
+  }
+  return { state: "safe", dirtyCount: 0 };
+}
+
+function newestMtimeMs(p, skip = [".git"]) {
+  let newest = 0;
+  const stack = [p];
+  while (stack.length) {
+    const d = stack.pop();
+    let kids;
+    try { kids = readdirSync(d, { withFileTypes: true }); } catch { continue; }
+    for (const k of kids) {
+      if (skip.includes(k.name)) continue;
+      const fp = path.join(d, k.name);
+      try {
+        const st = lstatSync(fp);
+        if (st.mtimeMs > newest) newest = st.mtimeMs;
+        if (k.isDirectory()) stack.push(fp);
+      } catch { /* gone */ }
+    }
+  }
+  return newest;
+}
+
+function removeAgentCheckout(dirPath) {
+  const gitEntry = path.join(dirPath, ".git");
+  let isWorktree = false;
+  try { isWorktree = lstatSync(gitEntry).isFile(); } catch { /* none */ }
+  if (isWorktree) {
+    const common = runGit(["rev-parse", "--git-common-dir"], dirPath);
+    if (common) {
+      const commonAbs = path.resolve(dirPath, common.trim());
+      const r = runGit(["worktree", "remove", "--force", dirPath], path.dirname(commonAbs));
+      if (r !== null && !existsSync(dirPath)) {
+        runGit(["worktree", "prune"], path.dirname(commonAbs));
+        return;
+      }
+    }
+  }
+  rmSync(dirPath, { recursive: true, force: true });
+}
+
+export function runAgentCheckouts(summary, { apply, nowMs, config, registeredPaths, guardsActive, referencedPaths }) {
+  const cutoffMs = nowMs - config.AGENT_CHECKOUT_MAX_AGE_DAYS * DAY_MS;
+  const candidates = scanAgentCheckouts(config);
+  const eligible = [];
+  const review = [];
+  let tooNew = 0;
+  for (const dir of candidates) {
+    const newest = newestMtimeMs(dir);
+    if (newest > cutoffMs) { tooNew++; continue; }
+    const cls = classifyAgentCheckout(dir);
+    const ageDays = Math.floor((nowMs - newest) / DAY_MS);
+    const registered = findRegisteredOverlap(dir, registeredPaths);
+    const reference = findReferenceOverlap(dir, referencedPaths, config.AGENT_CHECKOUT_ROOTS);
+    const guarded = registered !== null || reference !== null || hasKeepMarker(dir, config) || isPathAncestorOf(dir, config.SELF_SCRIPT_PATH);
+    const sizeBytes = dirSizeBytes(dir);
+    if (cls.state === "dirty" || cls.state === "unpushed" || cls.state === "review" || cls.state === "not-a-repo") {
+      // not-a-repo => "not-git": kept, never deletable (may be sole copy of evidence).
+      review.push({ path: dir, sizeBytes, ageDays, state: cls.state === "not-a-repo" ? "not-git" : cls.state, dirtyCount: cls.dirtyCount });
+    } else if (!guarded) {
+      eligible.push({ path: dir, sizeBytes, ageDays });
+    }
+  }
+  eligible.sort((a, b) => b.ageDays - a.ageDays);
+  const deleted = [];
+  let budget = config.AGENT_CHECKOUT_MAX_DELETE_BYTES;
+  const wouldDelete = [];
+  for (const e of eligible) {
+    if (e.sizeBytes > budget) continue;
+    budget -= e.sizeBytes;
+    wouldDelete.push(e);
+  }
+  // budget is shared with the gear-camera pass below.
+  const enabled = existsSync(path.join(HOME, ".config/host-disk-janitor/agent-checkouts.enabled"));
+  if (apply && guardsActive && enabled) {
+    for (const e of wouldDelete) {
+      try { removeAgentCheckout(e.path); deleted.push(e); console.log(`agent-checkout deleted: ${e.path} (${bytesToHuman(e.sizeBytes)}, ${e.ageDays}d idle)`); } catch { /* idempotent */ }
+    }
+  }
+  const acted = apply && guardsActive && enabled ? deleted : guardsActive ? wouldDelete : [];
+  summary.categories.agentCheckouts = {
+    totalScanned: candidates.length,
+    tooNew,
+    eligible: acted.length,
+    eligibleBeforeCap: eligible.length,
+    eligibleBeforeCapBytes: eligible.reduce((a, e) => a + e.sizeBytes, 0),
+    reviewBytes: review.reduce((a, e) => a + e.sizeBytes, 0),
+    reclaimedBytes: acted.reduce((a, e) => a + e.sizeBytes, 0),
+    eligiblePaths: acted.map((e) => e.path),
+    review,
+  };
+
+  // gear-camera-app: stale children of test-builds/ and .cache/ only.
+  const gear = [];
+  for (const sub of ["test-builds", ".cache"]) {
+    const base = path.join(config.GEAR_CAMERA_DIR, sub);
+    let kids = [];
+    try { kids = readdirSync(base, { withFileTypes: true }); } catch { /* absent */ }
+    for (const k of kids) {
+      if (k.name === "README.md" || k.name.startsWith(".")) continue;
+      const fp = path.join(base, k.name);
+      if (newestMtimeMs(fp, []) > cutoffMs) continue;
+      const gReg = findRegisteredOverlap(fp, registeredPaths);
+      const gRef = findReferenceOverlap(fp, referencedPaths, config.AGENT_CHECKOUT_ROOTS);
+      if (gReg !== null || gRef !== null || hasKeepMarker(fp, config)) continue;
+      gear.push({ path: fp, sizeBytes: dirSizeBytes(fp) });
+    }
+  }
+  // Gear-camera shares the per-run byte budget with the checkout pass.
+  const gearDel = [];
+  for (const g of gear) { if (g.sizeBytes > budget) continue; budget -= g.sizeBytes; gearDel.push(g); }
+  if (apply && guardsActive && enabled) for (const g of gearDel) { try { rmSync(g.path, { recursive: true, force: true }); console.log(`gear-camera deleted: ${g.path} (${bytesToHuman(g.sizeBytes)})`); } catch { /* idempotent */ } }
+  const gearActed = guardsActive ? gearDel : [];
+  summary.categories.gearCamera = { eligible: gearActed.length, reclaimedBytes: gearActed.reduce((a, g) => a + g.sizeBytes, 0), eligiblePaths: gearActed.map((g) => g.path) };
 }
 
 function resolvePnpmStore(config) {
@@ -1612,8 +1880,23 @@ export async function run({
   config = CONFIG,
   loadRegistered = loadRegisteredPackagePaths,
   loadReferences = loadReferencedPaths,
+  only = null,
+  statfs = statfsSync,
 } = {}) {
-  const summary = { mode: apply ? "apply" : "dry-run", timestamp: new Date(nowMs).toISOString(), categories: {} };
+  if (only !== null && only !== "backups") throw new Error(`unsupported --only=${only} (supported: backups)`);
+  const summary = { mode: apply ? "apply" : "dry-run", only, timestamp: new Date(nowMs).toISOString(), categories: {} };
+  const dfPath = config.DISK_ALARM_PATH || "/";
+  summary.df = { path: dfPath, freeBefore: fsFreeBytes(dfPath, statfs) };
+  const finishDf = () => {
+    summary.df.freeAfter = fsFreeBytes(dfPath, statfs);
+    summary.df.deltaBytes =
+      summary.df.freeBefore === null || summary.df.freeAfter === null ? null : summary.df.freeAfter - summary.df.freeBefore;
+  };
+  if (only === "backups") {
+    runBackups(summary, { apply, config });
+    finishDf();
+    return summary;
+  }
 
   // -- DB-registered plugin install roots (the 2026-09-09 live-deploy reap fix) --
   // Loaded once, up front: the worktree AND /tmp categories both consult it.
@@ -1641,49 +1924,7 @@ export async function run({
   };
 
   // -- backups --
-  {
-    const dirExists = existsSync(config.BACKUPS_DIR);
-    const rawEntries = dirExists
-      ? readdirSync(config.BACKUPS_DIR, { withFileTypes: true })
-          .filter((e) => e.isFile())
-          .map((e) => {
-            const fullPath = path.join(config.BACKUPS_DIR, e.name);
-            return { name: e.name, sizeBytes: statSize(fullPath), fullPath };
-          })
-      : [];
-    // Populate `verified` from disk so classifyBackups stays pure. .sql.gz is
-    // the only shape we treat as a backup candidate; only those need an ISIZE
-    // probe (cheap: 4 bytes per file).
-    const entries = rawEntries.map((e) =>
-      e.name.endsWith(".sql.gz") && !e.name.endsWith(".partial")
-        ? { ...e, verified: isArchiveVerified(e.fullPath) }
-        : e,
-    );
-    const { keep, prune, unrecognized, unverified } = classifyBackups(entries, config);
-    if (apply) {
-      // Delete unverified and pruned files
-      for (const e of [...unverified, ...prune]) {
-        try {
-          unlinkSync(path.join(config.BACKUPS_DIR, e.name));
-        } catch {
-          // already gone -- idempotent
-        }
-      }
-    }
-    summary.categories.backups = {
-      totalFiles: entries.length,
-      keptFiles: keep.length,
-      prunedFiles: prune.length,
-      unrecognizedFiles: unrecognized.length,
-      unverifiedFiles: unverified.length,
-      reclaimedBytes: [...unverified, ...prune].reduce((sum, e) => sum + e.sizeBytes, 0),
-      prunedNames: prune.map((e) => e.name),
-      unverifiedNames: unverified.map((e) => e.name),
-      // Full paths, so the log alone attributes every deletion (so the log alone attributes every deletion).
-      prunedPaths: [...unverified, ...prune].map((e) => e.fullPath || path.join(config.BACKUPS_DIR, e.name)),
-      unverifiedPaths: unverified.map((e) => e.fullPath || path.join(config.BACKUPS_DIR, e.name)),
-    };
-  }
+  runBackups(summary, { apply, config });
 
   // -- run-logs --
   {
@@ -1756,6 +1997,9 @@ export async function run({
       registrationPrune,
     };
   }
+
+  // -- agent checkouts + gear-camera caches (PLA-10159) --
+  runAgentCheckouts(summary, { apply, nowMs, config, registeredPaths, guardsActive: registeredGuardActive && referenceGuardActive, referencedPaths: refLookup.refs });
 
   // -- /tmp scratch --
   {
@@ -1884,7 +2128,7 @@ export async function run({
     };
     if (apply && decision.prune && !busy) {
       let before = null;
-      try { before = dfUsedBytes(config.DISK_ALARM_PATH); } catch { /* best effort */ }
+      before = fsFreeBytes(config.DISK_ALARM_PATH);
       for (const [cmd, args] of [["npm", ["cache", "clean", "--force"]], ["pnpm", ["store", "prune"]]]) {
         try {
           execFileSync(cmd, args, { stdio: "pipe", timeout: 15 * 60 * 1000 });
@@ -1893,7 +2137,7 @@ export async function run({
         }
       }
       pc.applied = true;
-      try { if (before !== null) pc.dfFreedBytes = before - dfUsedBytes(config.DISK_ALARM_PATH); } catch { /* best effort */ }
+      { const after = fsFreeBytes(config.DISK_ALARM_PATH); if (before !== null && after !== null) pc.dfFreedBytes = after - before; }
     }
     summary.categories.pkgCaches = pc;
   }
@@ -1918,7 +2162,7 @@ export async function run({
     if (alarmed && apply) {
       const credential = readApiCredential(config);
       if (!credential) {
-        alarmResult = { created: false, reason: "no API credential found in auth.json" };
+        alarmResult = { created: false, reason: "no API credential found in scoped key file" };
       } else {
         alarmResult = await fileDiskAlarmIssue({
           usePercent: disk.usePercent,
@@ -1939,10 +2183,34 @@ export async function run({
     };
   }
 
+  finishDf();
   return summary;
 }
 
+function printDf(summary) {
+  if (!summary.df) return;
+  console.log(formatDfDelta(summary.df.freeBefore, summary.df.freeAfter) + ` on ${summary.df.path}`);
+}
+
+function printBackups(summary) {
+  const c = summary.categories;
+  const verb = summary.mode === "apply" ? "deleted" : "would delete";
+  console.log(
+    `backups:     ${c.backups.prunedFiles}/${c.backups.totalFiles} files ${verb}, ` +
+      `${bytesToHuman(c.backups.reclaimedBytes)} ${summary.mode === "apply" ? "freed" : "reclaimable"} ` +
+      `(summed ${bytesToHuman(c.backups.summedBytes)}; kept ${c.backups.keptFiles}, unrecognized ${c.backups.unrecognizedFiles}, unverified ${c.backups.unverifiedFiles})`,
+  );
+  for (const p of c.backups.prunedPaths || []) console.log(`  ${verb}: ${p}`);
+  for (const p of c.backups.unverifiedPaths || []) console.log(`  ${verb} (failed content verification): ${p}`);
+}
+
 function printSummary(summary) {
+  if (summary.only === "backups") {
+    console.log(`host-disk-janitor: mode=${summary.mode} only=backups at ${summary.timestamp}`);
+    printBackups(summary);
+    printDf(summary);
+    return;
+  }
   const c = summary.categories;
   const reg = summary.registeredPackagePaths || { status: "unknown", paths: [], count: 0 };
   const verb = summary.mode === "apply" ? "deleted" : "would delete";
@@ -1967,12 +2235,7 @@ function printSummary(summary) {
     for (const e of refs.errors || []) console.log(`  reason: ${e}`);
   }
   console.log("");
-  console.log(
-    `backups:     ${c.backups.prunedFiles}/${c.backups.totalFiles} files ${summary.mode === "apply" ? "deleted" : "would delete"}, ` +
-      `${bytesToHuman(c.backups.reclaimedBytes)} ${summary.mode === "apply" ? "freed" : "reclaimable"} (kept ${c.backups.keptFiles}, unrecognized ${c.backups.unrecognizedFiles}, unverified ${c.backups.unverifiedFiles})`,
-  );
-  for (const p of c.backups.prunedPaths || []) console.log(`  ${verb}: ${p}`);
-  for (const p of c.backups.unverifiedPaths || []) console.log(`  ${verb} (failed content verification): ${p}`);
+  printBackups(summary);
   console.log(
     `run-logs:    ${c.runLogs.prunedFiles}/${c.runLogs.totalFiles} files ${summary.mode === "apply" ? "deleted" : "would delete"}, ` +
       `${bytesToHuman(c.runLogs.reclaimedBytes)} ${summary.mode === "apply" ? "freed" : "reclaimable"} (kept ${c.runLogs.keptFiles})`,
@@ -1987,6 +2250,15 @@ function printSummary(summary) {
       `excluded by keep marker: ${(c.worktrees.excludedKeepMarker || []).length})`,
   );
   for (const p of c.worktrees.eligiblePaths) console.log(`  ${verb}: ${p}`);
+  if (c.agentCheckouts) {
+    const a = c.agentCheckouts;
+    console.log(`agent-checkouts: ${a.eligible}/${a.totalScanned} ${summary.mode === "apply" ? "deleted" : "would delete"}, ${bytesToHuman(a.reclaimedBytes)} (eligible before cap: ${a.eligibleBeforeCap} = ${bytesToHuman(a.eligibleBeforeCapBytes)}, kept size ${bytesToHuman(a.reviewBytes)}, too new: ${a.tooNew}, kept dirty/unpushed: ${a.review.length})`);
+    for (const p of a.eligiblePaths) console.log(`  ${verb}: ${p}`);
+    for (const r of a.review) console.log(`  KEPT ${r.state} dirty=${r.dirtyCount} ${bytesToHuman(r.sizeBytes)} ${r.ageDays}d: ${r.path}`);
+    const g = c.gearCamera;
+    console.log(`gear-camera: ${g.eligible} stale entries, ${bytesToHuman(g.reclaimedBytes)}`);
+    for (const p of g.eligiblePaths) console.log(`  ${verb}: ${p}`);
+  }
   for (const e of c.worktrees.excludedRegistered || []) {
     console.log(`  excluded (registered package path root: ${e.registeredRoot}): ${e.path}`);
   }
@@ -2081,6 +2353,7 @@ function printSummary(summary) {
   } else {
     console.log(`disk alarm:  OK -- ${d.usePercent}% used (threshold ${d.threshold}%)`);
   }
+  printDf(summary);
   if (summary.mode !== "apply") {
     console.log("");
     console.log("Dry-run only. Re-run with --apply to delete/act.");
@@ -2092,8 +2365,8 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
-  const { apply, json } = parseArgs(process.argv.slice(2));
-  const summary = await run({ apply });
+  const { apply, json, only } = parseArgs(process.argv.slice(2));
+  const summary = await run({ apply, only });
   if (json) {
     console.log(JSON.stringify(summary, null, 2));
   } else {
@@ -2101,7 +2374,9 @@ if (isMainModule()) {
   }
   try {
     mkdirSync(CONFIG.STATE_DIR, { recursive: true });
-    writeFileSync(path.join(CONFIG.STATE_DIR, "last-run.json"), JSON.stringify(summary, null, 2));
+    // --only runs write their own state file so the liveness watchdog keeps
+    // tracking the full daily run via last-run.json.
+    writeFileSync(path.join(CONFIG.STATE_DIR, only ? `last-run-${only}.json` : "last-run.json"), JSON.stringify(summary, null, 2));
   } catch {
     // Observability is best-effort; never fail the run over a state-file write.
   }
