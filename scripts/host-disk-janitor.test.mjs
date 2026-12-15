@@ -83,8 +83,17 @@ function testRegistered(paths = []) {
 function testReferences(refs = []) {
   return async () => ({ status: "ok", refs, errors: [] });
 }
+// PLA-14639: run() also walks the agent-checkout roots and gear-camera dir under the
+// REAL $HOME (slow, and an --apply sandbox run could delete a real checkout when
+// ~/.config/host-disk-janitor/agent-checkouts.enabled exists). Every run() in this
+// file is therefore forced onto empty roots; agent-checkout rules are tested by
+// calling runAgentCheckouts() directly with a sandbox config.
+const NO_AGENT_ROOTS = { AGENT_CHECKOUT_ROOTS: [], GEAR_CAMERA_DIR: "/nonexistent/gear-camera-app" };
+function hermeticRun(opts = {}) {
+  return { ...opts, config: { ...(opts.config || CONFIG), ...NO_AGENT_ROOTS } };
+}
 function run(opts = {}) {
-  return runRaw({ loadReferences: testReferences(), ...opts });
+  return runRaw({ loadReferences: testReferences(), ...hermeticRun(opts) });
 }
 
 function touch(filePath, { mtime } = {}) {
@@ -113,6 +122,14 @@ test("parseBackupTimestamp accepts uncompressed .sql and rejects unrecognized na
   assert.equal(parseBackupTimestamp("paperclip-bad-name.sql"), null);
 });
 
+// The live default is BACKUPS_KEEP_HOURLY 6 (a dump is about 1 GB). The retention
+// math tests below pin 24 so they keep checking the tier logic, not the default.
+const RETENTION_24H = { ...CONFIG, BACKUPS_KEEP_HOURLY: 24 };
+
+test("default config keeps 6 hourly backups (operator 2026-11-11)", () => {
+  assert.equal(CONFIG.BACKUPS_KEEP_HOURLY, 6);
+});
+
 test("classifyBackups keeps at most 24 hourly + 7 daily + 4 weekly, prunes the rest", () => {
   // Build 74 hourly dumps counting back from now, matching the real
   // data/backups shape (74 files, no retention) described in the ticket.
@@ -127,7 +144,7 @@ test("classifyBackups keeps at most 24 hourly + 7 daily + 4 weekly, prunes the r
     entries.push({ name, sizeBytes: 280_000_000 });
   }
 
-  const { keep, prune, unrecognized } = classifyBackups(entries, CONFIG);
+  const { keep, prune, unrecognized } = classifyBackups(entries, RETENTION_24H);
   assert.equal(unrecognized.length, 0);
   // 24 hourly are always kept. Since the fixture is hourly for 74 hours
   // (~3 days), the daily bucket picks up at most a handful of additional
@@ -150,7 +167,7 @@ test("classifyBackups spans hourly/daily/weekly across a long history", () => {
     const name = `paperclip-${t.toISOString().slice(0, 10).replace(/-/g, "")}-000000.sql.gz`;
     entries.push({ name, sizeBytes: 1000 });
   }
-  const { keep, prune } = classifyBackups(entries, CONFIG);
+  const { keep, prune } = classifyBackups(entries, RETENTION_24H);
   // 1/day means "hourly" bucket just grabs the newest 24 distinct days,
   // daily grabs the next 7 distinct days, weekly grabs up to 4 more distinct
   // ISO weeks beyond that -- so keep count is bounded well under the full
@@ -164,7 +181,7 @@ test("classifyBackups never drops unrecognized filenames (conservative default)"
     { name: "paperclip-20260731-210804.sql.gz", sizeBytes: 100 },
     { name: "some-other-file.txt", sizeBytes: 50 },
   ];
-  const { prune, unrecognized } = classifyBackups(entries, CONFIG);
+  const { prune, unrecognized } = classifyBackups(entries, RETENTION_24H);
   assert.equal(unrecognized.length, 1);
   assert.equal(unrecognized[0].name, "some-other-file.txt");
   assert.ok(!prune.some((e) => e.name === "some-other-file.txt"));
@@ -184,7 +201,7 @@ test("classifyBackups excludes unverified archives from keep slots (AC7)", () =>
       .replace(/:/g, "")}.sql.gz`;
     entries.push({ name, sizeBytes: 280_000_000, verified: i !== 0 });
   }
-  const { keep, unverified } = classifyBackups(entries, CONFIG);
+  const { keep, unverified } = classifyBackups(entries, RETENTION_24H);
   // The newest entry is unverified, so it must not occupy a keep slot.
   const newestName = entries[0].name;
   assert.ok(!keep.some((e) => e.name === newestName), "unverified archive must not be in keep");
@@ -205,7 +222,7 @@ test("classifyBackups treats undefined `verified` as verified (purity default)",
     { name: "paperclip-20260730-210804.sql.gz", sizeBytes: 100, verified: true },
     { name: "paperclip-20260729-210804.sql.gz", sizeBytes: 100, verified: false },
   ];
-  const { keep, unverified } = classifyBackups(entries, CONFIG);
+  const { keep, unverified } = classifyBackups(entries, RETENTION_24H);
   const keepNames = new Set(keep.map((e) => e.name));
   assert.ok(keepNames.has("paperclip-20260731-210804.sql.gz"), "undefined verified keeps slot");
   assert.ok(keepNames.has("paperclip-20260730-210804.sql.gz"), "verified:true keeps slot");
@@ -728,6 +745,7 @@ function buildSandbox() {
   const config = {
     ...CONFIG,
     BACKUPS_DIR: backupsDir,
+    BACKUPS_KEEP_HOURLY: 24, // fixture math below assumes 24 (live default is 6)
     RUN_LOGS_DIR: runLogsDir,
     WORKTREE_SCAN_DIRS: [workDir],
     WORKTREE_HOME_GLOB_ROOT: home,
@@ -1400,7 +1418,7 @@ function refSandbox({ crontab = "", units = {}, db = { routines: [], agents: [] 
 }
 
 async function refRun(sb, apply = true) {
-  return runRaw({ apply, config: sb.config, loadRegistered: testRegistered(), loadReferences: sb.loadReferences });
+  return runRaw({ ...hermeticRun({ apply, config: sb.config }), loadRegistered: testRegistered(), loadReferences: sb.loadReferences });
 }
 
 test("extractPathsFromText expands ~ / $HOME / %h and ignores URL fragments", () => {
