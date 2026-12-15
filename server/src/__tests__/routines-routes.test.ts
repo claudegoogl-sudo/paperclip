@@ -1,6 +1,6 @@
 import express from "express";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Production middleware always stamps `source`; fixtures that hand-build an
 // actor without one must get the provenance the middleware would have set,
@@ -233,6 +233,12 @@ describe("routine routes", () => {
       firefliesSignatureHeader: "sha256=fixture", rawBody: Buffer.from(raw), payload: JSON.parse(raw),
     }));
   });
+
+  // The cold import of the routes and error handler pulls most of the server module graph. On a
+  // loaded runner it can exceed the 30 s default hook timeout, so do it once, with a long timeout.
+  beforeAll(async () => {
+    await loadRouteModules();
+  }, 180_000);
 
   beforeEach(async () => {
     vi.clearAllMocks();
