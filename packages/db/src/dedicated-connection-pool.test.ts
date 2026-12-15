@@ -156,11 +156,17 @@ describe.skipIf(!support.supported)("withDedicatedDbConnection connection reuse"
 
   it("keeps transaction-local settings out of the next action", async () => {
     const db = owner();
+    const readSettings = () => withDedicatedDbConnection(db, dedicated => dedicated.execute<{ statement_timeout: string; lock_timeout: string }>(
+      sql`select current_setting('statement_timeout') as statement_timeout, current_setting('lock_timeout') as lock_timeout`));
+    // The fork's connections start with a default statement timeout (not Postgres' 0), so
+    // compare against what a fresh action sees rather than a literal.
+    const [baseline] = await readSettings();
     await withDedicatedDbConnection(db, dedicated => dedicated.transaction(tx =>
       tx.execute(sql`select set_config('statement_timeout', '1234', true), set_config('lock_timeout', '567', true)`)));
-    const [row] = await withDedicatedDbConnection(db, dedicated => dedicated.execute<{ statement_timeout: string; lock_timeout: string }>(
-      sql`select current_setting('statement_timeout') as statement_timeout, current_setting('lock_timeout') as lock_timeout`));
-    expect(row).toEqual({ statement_timeout: "0", lock_timeout: "0" });
+    const [row] = await readSettings();
+    expect(row).toEqual(baseline);
+    expect(row.statement_timeout).not.toBe("1234ms");
+    expect(row.lock_timeout).toBe("0");
   });
 
   it("closes every retained connection on shutdown and stays usable without retaining more", async () => {

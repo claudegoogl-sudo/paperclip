@@ -811,7 +811,9 @@ describe("plugin task side-panel declarations", () => {
 
 describe("agent environment slot requirements", () => {
   const slot = { type: "detailTab", id: "view", displayName: "View", exportName: "View", entityTypes: ["agent"], agentEnvironmentDriver: "tasks" };
-  it("preserves the optional driver requirement", () => {
+  // Fork v1 slot floor rejects `detailTab` (see "gated by fork v1 floor" above), so the
+  // upstream acceptance case cannot pass until the floor is widened (product decision).
+  it.skip("preserves the optional driver requirement", () => {
     expect(pluginUiSlotDeclarationSchema.parse(slot).agentEnvironmentDriver).toBe("tasks");
   });
   it.each([{ agentEnvironmentDriver: "" }, { entityTypes: ["issue"] }, { entityTypes: ["agent", "issue"] }, { type: "page" }])("rejects unsupported requirements %j", patch => {

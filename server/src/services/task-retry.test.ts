@@ -16,6 +16,7 @@ import { settleUnrecoverableExecutions } from "./execution-recovery-resolution.j
 import { createSystemRecovery, failSystemRecovery, readSystemRecovery, SystemRecoveryFailure } from "./system-recovery-state.js";
 import { instanceSettingsService } from "./instance-settings.js";
 import { heartbeatService } from "./heartbeat.js";
+import { BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS } from "./heartbeat/retries.js";
 import { taskChatRetryCanAwaitRecovery, taskChatRetryExecutionStopped } from "./chat-channels/task-retry-authority.js";
 import { admitExplicitNativeContinuation } from "./explicit-native-continuation.js";
 import { buildExecutionContinuation } from "./execution-continuation.js";
@@ -526,7 +527,8 @@ describe("durable task Retry admission", () => {
   it("still escalates a failed Retry run's transient preparation failure once its bounded retries are spent", async () => {
     const f = await seedFailedRetryAdmittedRun();
     await db.update(heartbeatRuns).set({ errorCode: "reusable_sandbox_resume_failed",
-      scheduledRetryReason: "transient_failure", scheduledRetryAttempt: 2,
+      // The fork allows more bounded retries than upstream: "spent" is the configured bound.
+      scheduledRetryReason: "transient_failure", scheduledRetryAttempt: BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS,
       resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } },
     }).where(eq(heartbeatRuns.id, f.parent.id));
     await heartbeatService(db).reconcileStrandedAssignedIssues({ companyId: f.input.companyId });

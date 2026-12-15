@@ -22,6 +22,10 @@ import {
 
 const NOW = new Date("2026-11-13T12:00:00.000Z");
 const HOUR = 60 * 60 * 1000;
+// The fork keeps longer output-silence thresholds than upstream (1 h / 4 h), so the
+// "critical" and "suspicious" fixtures are aged relative to the configured thresholds.
+const CRITICAL_SILENCE_MS = ACTIVE_RUN_OUTPUT_CRITICAL_THRESHOLD_MS + HOUR;
+const SUSPICIOUS_SILENCE_MS = ACTIVE_RUN_OUTPUT_SUSPICION_THRESHOLD_MS + 10 * 60 * 1000;
 
 type RunBinding = { id: string; companyId: string; scopeKind: "company" | "issue"; issueId: string | null };
 
@@ -43,8 +47,8 @@ describeEmbeddedPostgres("live runs read in a bounded number of statements", () 
     const scopeKind = input.scopeKind ?? (input.issueId ? "issue" : "company");
     await ctx.db.insert(heartbeatRuns).values({
       id, companyId: input.companyId, agentId: input.agentId, scopeKind, issueId: input.issueId ?? null,
-      status: input.status ?? "running", startedAt: new Date(NOW.getTime() - 3 * HOUR),
-      createdAt: new Date(NOW.getTime() - 3 * HOUR - order * 1000), lastOutputAt: input.lastOutputAt ?? null,
+      status: input.status ?? "running", startedAt: new Date(NOW.getTime() - CRITICAL_SILENCE_MS),
+      createdAt: new Date(NOW.getTime() - CRITICAL_SILENCE_MS - order * 1000), lastOutputAt: input.lastOutputAt ?? null,
       lastOutputSeq: input.lastOutputSeq ?? 0, lastOutputStream: input.lastOutputStream ?? null,
       usageJson: { inputTokens: 11, cachedInputTokens: 2, outputTokens: 7 }, resultJson: { costUsd: 0.42, summary: "secret summary" },
       contextSnapshot: input.issueId ? { issueId: input.issueId } : {},
@@ -86,9 +90,9 @@ describeEmbeddedPostgres("live runs read in a bounded number of statements", () 
     silenceRunIds = {
       noOutput: (await silenceRun({})).id,
       snoozed: (await silenceRun({ lastOutputAt: new Date(NOW.getTime() - 2 * HOUR), lastOutputSeq: 4, lastOutputStream: "stdout" })).id,
-      expiredSnooze: (await silenceRun({ lastOutputAt: new Date(NOW.getTime() - 2 * HOUR), lastOutputSeq: 2, lastOutputStream: "stderr" })).id,
+      expiredSnooze: (await silenceRun({ lastOutputAt: new Date(NOW.getTime() - CRITICAL_SILENCE_MS), lastOutputSeq: 2, lastOutputStream: "stderr" })).id,
       dismissed: (await silenceRun({ lastOutputAt: new Date(NOW.getTime() - 5 * HOUR), lastOutputSeq: 9, lastOutputStream: "other" })).id,
-      recent: (await silenceRun({ lastOutputAt: new Date(NOW.getTime() - 10 * 60 * 1000), lastOutputSeq: 1, lastOutputStream: "stdout" })).id,
+      recent: (await silenceRun({ lastOutputAt: new Date(NOW.getTime() - SUSPICIOUS_SILENCE_MS), lastOutputSeq: 1, lastOutputStream: "stdout" })).id,
       evaluated: (await silenceRun({})).id,
       doneEvaluation: (await silenceRun({})).id,
       queued: (await silenceRun({ status: "queued" })).id,
@@ -201,7 +205,7 @@ describeEmbeddedPostgres("live runs read in a bounded number of statements", () 
     const silenceOf = (id: string) => single.get(id) as Record<string, unknown>;
     expect(silenceOf(silenceRunIds.noOutput)).toEqual({
       lastOutputAt: null, lastOutputSeq: 0, lastOutputStream: null,
-      silenceStartedAt: new Date(NOW.getTime() - 3 * HOUR).toISOString(), silenceAgeMs: 3 * HOUR, level: "critical", ...thresholds,
+      silenceStartedAt: new Date(NOW.getTime() - CRITICAL_SILENCE_MS).toISOString(), silenceAgeMs: CRITICAL_SILENCE_MS, level: "critical", ...thresholds,
       snoozedUntil: null, evaluationIssueId: null, evaluationIssueIdentifier: null, evaluationIssueAssigneeAgentId: null,
     });
     expect(silenceOf(silenceRunIds.snoozed)).toMatchObject({
@@ -209,7 +213,7 @@ describeEmbeddedPostgres("live runs read in a bounded number of statements", () 
     });
     expect(silenceOf(silenceRunIds.expiredSnooze)).toMatchObject({ lastOutputStream: "stderr", level: "critical", snoozedUntil: null });
     expect(silenceOf(silenceRunIds.dismissed)).toMatchObject({ lastOutputStream: null, level: "not_applicable", snoozedUntil: null });
-    expect(silenceOf(silenceRunIds.recent)).toMatchObject({ level: "suspicious", silenceAgeMs: 10 * 60 * 1000 });
+    expect(silenceOf(silenceRunIds.recent)).toMatchObject({ level: "suspicious", silenceAgeMs: SUSPICIOUS_SILENCE_MS });
     expect(silenceOf(silenceRunIds.evaluated)).toMatchObject({ evaluationIssueIdentifier: "EVAL-1", evaluationIssueAssigneeAgentId: f.assigneeAgentId });
     expect(silenceOf(silenceRunIds.doneEvaluation)).toMatchObject({ evaluationIssueId: null });
     expect(silenceOf(silenceRunIds.queued)).toMatchObject({ level: "not_applicable", silenceAgeMs: null });

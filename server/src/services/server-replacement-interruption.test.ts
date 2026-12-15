@@ -4,7 +4,7 @@ import {
   accountingForScheduledRetry, executionFailureRetryCount, SERVER_RESTART_RETRY_MAX_ATTEMPTS, SERVER_RESTART_RETRY_REASON,
   SERVER_RESTART_RETRY_WINDOW_MS, serverRestartAttemptCount, serverRestartBudgetSpent,
 } from "./execution-recovery-attempt.js";
-import { failedRunRetryBudgetSpent, usesServerRestartLane } from "./heartbeat/retries.js";
+import { BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS, failedRunRetryBudgetSpent, usesServerRestartLane } from "./heartbeat/retries.js";
 
 const thisBoot = "boot-current";
 const run = (patch: Record<string, unknown>) => ({ runtimeMode: "legacy", status: "failed", errorCode: "process_lost",
@@ -54,7 +54,8 @@ describe("server-restart retry accounting", () => {
   });
 
   it("charges only the restart bound to a restart, and the failure budget to a failure", () => {
-    const spentFailures = { executionRetryAccounting: { version: 1, failureRetries: 2, maxTurnContinuations: 0 } };
+    // The fork allows more transient failure retries than upstream, so "spent" is the configured bound.
+    const spentFailures = { executionRetryAccounting: { version: 1, failureRetries: BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS, maxTurnContinuations: 0 } };
     const interrupted = { ...run({ status: "interrupted", errorCode: "server_shutdown_interrupted" }), contextSnapshot: spentFailures };
     expect(usesServerRestartLane(interrupted)).toBe(true);
     expect(failedRunRetryBudgetSpent(interrupted, now)).toBe(false);
