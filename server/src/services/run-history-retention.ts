@@ -14,16 +14,19 @@ export const DEFAULT_RUN_HISTORY_RETENTION_DAYS = 14;
 /**
  * Rows deleted per statement. Small enough that each batch is a short
  * transaction holding few row locks, so a concurrent run-checkout never waits
- * long and WAL stays bounded.
+ * long and WAL stays bounded. Each deleted run also cascades into
+ * heartbeat_run_events and probes ~70 child tables for foreign keys; on a
+ * restored copy of the live database (PLA-14631) 1,000 runs took 2-10 s (limit
+ * 15 s), so 500 keeps a 3x margin for a loaded host.
  */
-export const RUN_HISTORY_PRUNE_BATCH_SIZE = 1_000;
+export const RUN_HISTORY_PRUNE_BATCH_SIZE = 500;
 
 /**
  * Ceiling on batches per table per tick, so one sweep can never delete more
  * than BATCH_SIZE * MAX_BATCHES rows however large the backlog is. A backlog
  * drains over successive ticks instead of in one burst.
  */
-export const RUN_HISTORY_PRUNE_MAX_BATCHES = 20;
+export const RUN_HISTORY_PRUNE_MAX_BATCHES = 40;
 
 export type PruneOptions = {
   readonly retentionDays?: number;
@@ -194,7 +197,8 @@ export function registerRunHistoryRetentionWork(
       // A backlog beyond the per-pass batch ceiling drains in follow-up passes.
       return { again: result.heartbeatRuns.reachedBatchCeiling || result.agentWakeupRequests.reachedBatchCeiling };
     },
-    onError: (err) => logger.warn({ err }, "run history retention sweep failed"),
+    // A failing sweep backs off (5 minutes, doubling, at most `intervalMs`); the log shows where it is.
+    onError: (err, retry) => logger.warn({ err, ...retry }, "run history retention sweep failed"),
   });
 }
 

@@ -20,6 +20,11 @@ export type ActivityGatedRunResult = {
  *    inside the interval, or while a run is in progress, is kept and the run
  *    happens at that deadline. It is never dropped.
  *  - the run failed: it is retried after `failureRetryMs`, until it succeeds.
+ *    The wait doubles with every failure in a row (`failureRetryMs`, twice that,
+ *    four times that, ...) up to `failureRetryMaxMs`, and starts again at
+ *    `failureRetryMs` after the first run that succeeds. A statement that fails
+ *    every time (a database timeout, for example) therefore runs a few times an
+ *    hour at most instead of every few minutes.
  *  - the run reports `again`: it is repeated after `continuationMs`, until the
  *    backlog is gone.
  *  - the run reports `nextDueAt`: a deadline that exists in the data.
@@ -40,10 +45,12 @@ export function registerActivityGatedWork(
   task: {
     intervalMs: number;
     run: (signal: AbortSignal) => Promise<ActivityGatedRunResult>;
-    /** Called when `run` throws. The failed run is retried after `failureRetryMs`. */
-    onError?: (error: unknown) => void;
+    /** Called when `run` throws. The failed run is retried after `failureRetryMs`, doubling per failure in a row. */
+    onError?: (error: unknown, info: { consecutiveFailures: number; retryInMs: number }) => void;
     /** Wait before a failed run is retried. Default: 5 minutes, at most `intervalMs`. */
     failureRetryMs?: number;
+    /** Longest wait between retries of a run that keeps failing. Default: 60 minutes, at most `intervalMs`, at least `failureRetryMs`. */
+    failureRetryMaxMs?: number;
     /** Wait before a run that reported `again` is repeated. Default: 30 seconds, at most `intervalMs`. */
     continuationMs?: number;
     now?: () => number;
@@ -51,6 +58,7 @@ export function registerActivityGatedWork(
 ) {
   const now = task.now ?? Date.now;
   const failureRetryMs = Math.min(task.failureRetryMs ?? 5 * 60_000, task.intervalMs);
+  const failureRetryCapMs = Math.max(failureRetryMs, Math.min(task.failureRetryMaxMs ?? 60 * 60_000, task.intervalMs));
   const continuationMs = Math.min(task.continuationMs ?? 30_000, task.intervalMs);
   const retryMs = 30_000;
   let lastRunAt = Number.NEGATIVE_INFINITY;
@@ -58,6 +66,8 @@ export function registerActivityGatedWork(
   // the startup run.
   let dueAt: number | null = now();
   let running = false, stopped = false;
+  // Failures in a row since the last run that succeeded. Drives the retry backoff.
+  let consecutiveFailures = 0;
   const wanted = (at: number) => { dueAt = dueAt === null ? at : Math.min(dueAt, at); };
   const worker = coordinator.register(queue, {
     retryMs,
@@ -76,11 +86,15 @@ export function registerActivityGatedWork(
       lastRunAt = now();
       try {
         const result = await task.run(signal);
+        consecutiveFailures = 0;
         if (result && result.again) wanted(now() + continuationMs);
         if (result && result.nextDueAt != null) wanted(Math.max(result.nextDueAt, now() + continuationMs));
       } catch (error) {
-        wanted(now() + failureRetryMs);
-        try { task.onError?.(error); } catch { /* reporting must not fail the worker */ }
+        consecutiveFailures += 1;
+        // Doubling per failure in a row; the exponent is bounded so it cannot overflow to Infinity.
+        const backoffMs = Math.min(failureRetryMs * 2 ** Math.min(consecutiveFailures - 1, 20), failureRetryCapMs);
+        wanted(now() + backoffMs);
+        try { task.onError?.(error, { consecutiveFailures, retryInMs: backoffMs }); } catch { /* reporting must not fail the worker */ }
       } finally {
         running = false;
       }
