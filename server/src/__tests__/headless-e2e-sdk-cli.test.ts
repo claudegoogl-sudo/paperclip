@@ -60,7 +60,7 @@ databaseSuite("Headless Paperclip full-stack E2E (createApp + SDK + pc CLI)", ()
       db = createDb(temporary.connectionString);
     }
 
-    const app = await createApp(db, {
+    const { app } = await createApp(db, {
       uiMode: "none",
       serverPort: 0,
       storageService: noopStorage,

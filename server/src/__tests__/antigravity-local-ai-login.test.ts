@@ -7,7 +7,7 @@ import type { LocalBrowserLoginState } from "../services/local-ai-browser-login.
 import { PgDialect } from "drizzle-orm/pg-core";
 
 const mocks = vi.hoisted(() => ({ root: vi.fn(), browser: vi.fn(), credential: vi.fn(), save: vi.fn(), notify: vi.fn(), activity: vi.fn() }));
-vi.mock("../home-paths.js", () => ({ resolvePaperclipInstanceRoot: mocks.root }));
+vi.mock("../home-paths.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../home-paths.js")>()), resolvePaperclipInstanceRoot: mocks.root }));
 vi.mock("../services/local-ai-browser-login.js", () => ({ startLocalBrowserLogin: mocks.browser }));
 vi.mock("../services/local-ai-credentials.js", () => ({ readVerifiedLocalAiCredentialDetails: mocks.credential }));
 vi.mock("../services/ai-connections.js", () => ({ aiConnectionService: () => ({ save: mocks.save }) }));

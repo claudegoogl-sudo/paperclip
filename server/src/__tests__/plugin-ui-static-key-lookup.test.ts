@@ -98,9 +98,10 @@ describe("plugin-ui-static key lookup", () => {
     dbDown.code = "08006";
     mockRegistry.getById.mockRejectedValue(dbDown);
 
+    // The by-id lookup only runs for UUID-shaped ids (upstream pre-check).
     const app = await createApp();
     const res = await request(app).get(
-      "/_plugins/paperclip-messenger/ui/index.js",
+      "/_plugins/11111111-1111-1111-1111-111111111111/ui/index.js",
     );
 
     expect(res.status).toBe(500);

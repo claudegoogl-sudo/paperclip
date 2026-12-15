@@ -53,6 +53,9 @@ describe("logger translateTime respects TZ environment variable", () => {
     vi.resetModules();
     vi.unstubAllEnvs();
     vi.clearAllMocks();
+    // The logger caches its one transport on globalThis so module-registry
+    // resets do not leak workers; each case here needs a fresh construction.
+    delete (globalThis as Record<string, unknown>).__paperclipPinoPrettyTransport;
   });
 
   it("configures pino-pretty with SYS:HH:MM:ss so timestamps honour the TZ env var", async () => {

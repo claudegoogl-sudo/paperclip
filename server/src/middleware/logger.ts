@@ -101,14 +101,14 @@ const LOG_REDACT_PATHS = [...new Set([...HTTP_LOG_REDACT_PATHS, "req.url", "req.
 // The cache lives on `globalThis` on purpose: a module-scoped variable is
 // discarded by the very module-registry reset this guards against. The fork's
 // transport (stdout pretty + server.log file target) is cached as one unit.
-const SERVER_LOG_TRANSPORT_KEY = "__paperclipPinoServerLogTransport";
-type ServerLogTransportCache = {
-  [SERVER_LOG_TRANSPORT_KEY]?: ReturnType<typeof pino.transport>;
+const PRETTY_TRANSPORT_KEY = "__paperclipPinoPrettyTransport";
+type PrettyTransportCache = {
+  [PRETTY_TRANSPORT_KEY]?: ReturnType<typeof pino.transport>;
 };
 
 function serverLogTransport() {
-  const cache = globalThis as typeof globalThis & ServerLogTransportCache;
-  cache[SERVER_LOG_TRANSPORT_KEY] ??= pino.transport({
+  const cache = globalThis as typeof globalThis & PrettyTransportCache;
+  cache[PRETTY_TRANSPORT_KEY] ??= pino.transport({
     targets: [
       {
         target: "pino-pretty",
@@ -122,7 +122,7 @@ function serverLogTransport() {
       },
     ],
   });
-  return cache[SERVER_LOG_TRANSPORT_KEY];
+  return cache[PRETTY_TRANSPORT_KEY];
 }
 
 export const logger = pino({

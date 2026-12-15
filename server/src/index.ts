@@ -1831,14 +1831,17 @@ async function startServerWithDatabaseTeardown(
   // by a prior crash or watchdog kill. Runs regardless of heartbeat scheduling
   // so leaked strays never accumulate across restarts. Safe matching only:
   // MCP command + ppid==1.
-  try {
-    const reaped = await reapOrphanedMcpProcessesOnStartup();
-    if (reaped.length > 0) {
-      logger.warn({ reapedPids: reaped }, "startup swept orphaned MCP child processes");
-    }
-  } catch (err) {
-    logger.error({ err }, "startup MCP orphan sweep failed");
-  }
+  // Runs in the background: the sweep waits for a grace period and must not
+  // hold readiness (only named startupTimeline preconditions may).
+  void trackIdleWork(reapOrphanedMcpProcessesOnStartup()
+    .then((reaped) => {
+      if (reaped.length > 0) {
+        logger.warn({ reapedPids: reaped }, "startup swept orphaned MCP child processes");
+      }
+    })
+    .catch((err) => {
+      logger.error({ err }, "startup MCP orphan sweep failed");
+    }));
 
   // A queue's first pass scales with saved backlog and can wait on outside
   // services, so none of them holds readiness: on a busy instance these passes

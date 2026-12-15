@@ -303,7 +303,7 @@ describe("company workload identity issuer", () => {
   it("answers the public paths anonymously in the assembled app", async () => {
     const companyId = await company();
     await service().ensureActiveKey(companyId);
-    const app = await createApp(db, {
+    const { app } = await createApp(db, {
       uiMode: "none", serverPort: 0, bindHost: "127.0.0.1", allowedHostnames: ["127.0.0.1"],
       deploymentMode: "authenticated", deploymentExposure: "private", authReady: true, companyDeletionEnabled: false,
       managedPluginAutoInstall: [], storageService: createStorageService(createLocalDiskStorageProvider(join(directory, "storage"))),

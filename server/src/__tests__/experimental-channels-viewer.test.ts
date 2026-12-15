@@ -199,7 +199,7 @@ databaseSuite("Experimental Channels Viewer full-stack E2E (Express + SDK + SSE)
       db = createDb(temporary.connectionString);
     }
 
-    const app = await createApp(db, {
+    const { app } = await createApp(db, {
       uiMode: "none",
       serverPort: 0,
       storageService: noopStorage,

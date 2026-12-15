@@ -34,6 +34,11 @@ import { issueRoutes } from "../routes/issues.js";
 import { authorizationService, issueReadSqlCondition } from "../services/authorization.js";
 import { enforceHeadlessScopes, resolveHeadlessActor } from "../services/headless-common.js";
 
+// Fork board-API-key policy: scope and expiresAt are required, a "standard"
+// (full board authority) key lives at most 24 hours. One fixed instant keeps a
+// child key from outliving the key that minted it.
+const KEY_EXPIRES = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+
 const external = process.env.PAPERCLIP_TEST_DATABASE_URL;
 const support = external ? { supported: true } : await getEmbeddedPostgresTestSupport();
 const databaseSuite = support.supported ? describe : describe.skip;
@@ -347,7 +352,7 @@ databaseSuite("Headless identity, auth & default company (real PostgreSQL)", () 
           channels: ["eng/*"],
           actions: ["issue.read", "issue.comment"],
         },
-        expiresAt: "2099-01-01T00:00:00.000Z",
+        scope: { kind: "standard" }, expiresAt: KEY_EXPIRES,
       });
     expect(keyRes.status).toBe(201);
     const scopedBoardToken = keyRes.body.token as string;
@@ -549,7 +554,7 @@ databaseSuite("Headless identity, auth & default company (real PostgreSQL)", () 
           channels: ["eng/backend"],
           actions: ["issue.read", "issue.comment", "board_keys.create"],
         },
-        expiresAt: "2099-01-01T00:00:00.000Z",
+        scope: { kind: "standard" }, expiresAt: KEY_EXPIRES,
       })
       .expect(201);
     const scopedToken = scopedKeyRes.body.token as string;
@@ -571,7 +576,7 @@ databaseSuite("Headless identity, auth & default company (real PostgreSQL)", () 
     await request(app)
       .post("/api/board-api-keys")
       .set("Authorization", `Bearer ${scopedToken}`)
-      .send({ name: "Wildcard Key", companyId })
+      .send({ name: "Wildcard Key", companyId, scope: { kind: "standard" }, expiresAt: KEY_EXPIRES })
       .expect(403);
 
     // Header attempting to widen ['eng/backend'] to ['eng/*'] is rejected for out-of-scope channel 'eng/frontend'
@@ -735,7 +740,7 @@ databaseSuite("Headless identity, auth & default company (real PostgreSQL)", () 
       .send({
         name: "Scopes-Only Key",
         scopes: { actions: ["*"] },
-        expiresAt: "2099-01-01T00:00:00.000Z",
+        scope: { kind: "standard" }, expiresAt: KEY_EXPIRES,
       })
       .expect(201);
 
@@ -805,7 +810,7 @@ databaseSuite("Headless identity, auth & default company (real PostgreSQL)", () 
         name: "Build Channel Only",
         companyId,
         scopes: { channels: ["build/*"] },
-        expiresAt: "2099-01-01T00:00:00.000Z",
+        scope: { kind: "standard" }, expiresAt: KEY_EXPIRES,
       })
       .expect(201);
     const scopedToken = scopedKeyRes.body.token as string;
@@ -919,22 +924,22 @@ databaseSuite("Headless identity, auth & default company (real PostgreSQL)", () 
     const targetKeyRes = await request(app)
       .post("/api/board-api-keys")
       .set("X-Test-Session", adminId)
-      .send({ name: "Target Unrestricted", expiresAt: "2099-01-01T00:00:00.000Z" })
+      .send({ name: "Target Unrestricted", scope: { kind: "standard" }, expiresAt: KEY_EXPIRES })
       .expect(201);
     const companyKeyRes = await request(app)
       .post("/api/board-api-keys")
       .set("X-Test-Session", adminId)
-      .send({ name: "Company A Only", companyId: companyAId, expiresAt: "2099-01-01T00:00:00.000Z" })
+      .send({ name: "Company A Only", companyId: companyAId, scope: { kind: "standard" }, expiresAt: KEY_EXPIRES })
       .expect(201);
     const profileKeyRes = await request(app)
       .post("/api/board-api-keys")
       .set("X-Test-Session", adminId)
-      .send({ name: "Profile Locked", lockedProfile: "scanner", expiresAt: "2099-01-01T00:00:00.000Z" })
+      .send({ name: "Profile Locked", lockedProfile: "scanner", scope: { kind: "standard" }, expiresAt: KEY_EXPIRES })
       .expect(201);
     const channelKeyRes = await request(app)
       .post("/api/board-api-keys")
       .set("X-Test-Session", adminId)
-      .send({ name: "Channel Scoped", scopes: { channels: ["build/*"] }, expiresAt: "2099-01-01T00:00:00.000Z" })
+      .send({ name: "Channel Scoped", scopes: { channels: ["build/*"] }, scope: { kind: "standard" }, expiresAt: KEY_EXPIRES })
       .expect(201);
 
     const challenge = await request(app)

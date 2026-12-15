@@ -21,7 +21,7 @@ const FIELDS = [
 ].sort();
 
 type Db = ReturnType<typeof createDb>;
-type App = Awaited<ReturnType<typeof createApp>>;
+type App = Awaited<ReturnType<typeof createApp>>["app"];
 
 describePostgres("instance server metrics route", () => {
   let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
@@ -60,7 +60,7 @@ describePostgres("instance server metrics route", () => {
   });
 
   async function serve<T>(serverMetricsEnabled: boolean, body: (call: (path: string, token?: string) => Promise<{ status: number; body: any; text: string }>) => Promise<T>) {
-    const app: App = await createApp(db, {
+    const { app } = await createApp(db, {
       uiMode: "none", serverPort: 0, bindHost: "127.0.0.1", allowedHostnames: ["127.0.0.1"],
       deploymentMode: "authenticated", deploymentExposure: "private", authReady: true, companyDeletionEnabled: false,
       managedPluginAutoInstall: [], storageService: createStorageService(createLocalDiskStorageProvider(directory)),

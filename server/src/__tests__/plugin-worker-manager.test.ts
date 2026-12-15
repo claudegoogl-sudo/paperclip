@@ -479,8 +479,15 @@ describe("plugin-worker-manager stderr failure context", () => {
   });
 
   it("binds nested host operations to the initiating agent and refuses proactive fallback during its invocation", async () => {
-    const companiesGet = vi.fn(async () => {
+    // Fork: the manager hands the call context to the host handler and the
+    // handler (host-client-factory in production) is what denies an invalid
+    // scope, so the legacy single-in-flight attribution stays possible. This
+    // stand-in handler denies the same way.
+    const companiesGet = vi.fn(async (_params: unknown, context?: { invalidInvocationScope?: boolean }) => {
       await Promise.resolve();
+      if (context?.invalidInvocationScope) {
+        throw Object.assign(new Error("Missing or unknown invocation scope"), { code: PLUGIN_RPC_ERROR_CODES.INVOCATION_SCOPE_DENIED });
+      }
       return currentPluginInteractionOrigin();
     });
     const handle = createPluginWorkerHandle("test.plugin", {
@@ -501,7 +508,14 @@ describe("plugin-worker-manager stderr failure context", () => {
         .rejects.toMatchObject({ code: PLUGIN_RPC_ERROR_CODES.INVOCATION_SCOPE_DENIED });
       await expect(handle.call("executeTool", { ...input, parameters: { ...input.parameters, mode: "unknown" } } as HostToWorkerMethods["executeTool"][0]))
         .rejects.toMatchObject({ code: PLUGIN_RPC_ERROR_CODES.INVOCATION_SCOPE_DENIED });
-      expect(companiesGet).toHaveBeenCalledTimes(calls);
+      // Both refused calls reached the handler flagged invalid, with no proactive
+      // company scope attached (the proactive fallback is refused).
+      const refused = companiesGet.mock.calls.slice(calls);
+      expect(refused).toHaveLength(2);
+      for (const [, context] of refused) {
+        expect(context).toMatchObject({ invalidInvocationScope: true });
+        expect((context as { invocationScope?: unknown }).invocationScope).toBeUndefined();
+      }
     } finally { await handle.stop().catch(() => undefined); }
   });
 
