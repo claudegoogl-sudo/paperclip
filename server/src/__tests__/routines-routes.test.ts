@@ -178,6 +178,17 @@ vi.mock("../services/routines.js", () => ({
   routineService: () => mockRoutineService,
 }));
 
+// The route imports these for the experiment gate and the env-key warnings. Neither runs in these
+// tests, and the real instance-settings graph (every notifier in the server) takes longer than the
+// beforeEach hook timeout to import on a loaded runner. The real code is covered by its own tests.
+vi.mock("../services/instance-settings.js", () => ({
+  instanceSettingsService: () => ({ getExperimental: async () => ({}) }),
+}));
+vi.mock("../services/protected-environment-keys.js", () => ({
+  listProtectedEnvironmentKeyHolders: async () => [],
+  protectedEnvironmentKeyWarnings: () => [],
+}));
+
 vi.mock("../services/activity-log.js", () => ({
   logActivity: mockLogActivity,
 }));
