@@ -17,6 +17,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { realpathSync as fs_realpath } from "node:fs";
 
 import {
   shouldPrunePkgCaches,
@@ -54,6 +55,14 @@ import {
   extractPathsFromUnit,
   parseKeepList,
   findReferenceOverlap,
+  findDenylistOverlap,
+  parseDenylistText,
+  parseAdapterPluginsJson,
+  loadDenylist,
+  loadAllowlist,
+  loadWorktreeRegistry,
+  parseWorktreeListPorcelain,
+  printSummary,
 } from "./host-disk-janitor.mjs";
 
 function tmpdir(prefix) {
@@ -75,8 +84,31 @@ function testRegistered(paths = []) {
 function testReferences(refs = []) {
   return async () => ({ status: "ok", refs, errors: [] });
 }
+
+// 2026-12-15 default-deny fix: run() also needs the live-runtime denylist, the
+// explicit allowlist and the registered-git-worktree registry. Same
+// hermeticity rule: default to empty "ok" stubs (empty allowlist + empty
+// registry = nothing is deletable); tests that need a deletable dir pass one.
+function testDenylist(paths = [], status = "ok") {
+  return () => ({
+    status,
+    entries: paths.map((p) => ({ path: p, source: "test" })),
+    errors: status === "ok" ? [] : ["injected denylist read failure"],
+  });
+}
+function testAllowlist(paths = []) {
+  return () => ({ status: "ok", paths, errors: [] });
+}
+function testRegistry(paths = []) {
+  return () => ({ status: "ok", worktrees: paths.map((p) => ({ path: p, store: "test-store" })), errors: [] });
+}
+const GUARD_STUBS = () => ({
+  loadDenylistFn: testDenylist(),
+  loadAllowlistFn: testAllowlist(),
+  loadRegistryFn: testRegistry(),
+});
 function run(opts = {}) {
-  return runRaw({ loadReferences: testReferences(), ...opts });
+  return runRaw({ loadReferences: testReferences(), ...GUARD_STUBS(), ...opts });
 }
 
 function touch(filePath, { mtime } = {}) {
@@ -379,8 +411,15 @@ test("evaluateWorktree requires both safety AND age", () => {
 
   // Same repo, evaluated as if 40 days had passed -> now eligible.
   const future = now + 40 * 24 * 60 * 60 * 1000;
-  const aged = evaluateWorktree(dir, future, CONFIG);
+  // Old + clean + pushed is still NOT enough: default-deny needs a rule.
+  const unruled = evaluateWorktree(dir, future, CONFIG);
+  assert.equal(unruled.classification, "safe");
+  assert.equal(unruled.isOldEnough, true);
+  assert.equal(unruled.eligible, false);
+  assert.equal(unruled.skipReason, "unregistered-clone");
+  const aged = evaluateWorktree(dir, future, CONFIG, [], [], { allowlist: [dir] });
   assert.equal(aged.eligible, true);
+  assert.equal(aged.allowRule, "allowlist");
 
   rmSync(dir, { recursive: true, force: true });
   rmSync(remote, { recursive: true, force: true });
@@ -630,6 +669,304 @@ test("run() pv-* sandbox: dry-run lists old pv- under tmp scratch, apply deletes
 });
 
 // ---------------------------------------------------------------------------
+// Default-deny worktree deletion (2026-12-15: the janitor deleted the live
+// prime_local adapter, a `not-a-repo` dir under ~/work, and every agent run
+// was empty for ~75 minutes)
+// ---------------------------------------------------------------------------
+
+const OLD_40D = () => new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+
+// A sandbox ~/work with: an old not-a-repo dir, an old clean plain clone
+// (unregistered), an old registered worktree, and an old registered worktree
+// that the denylist names (the live adapter).
+function ddSandbox() {
+  const home = tmpdir("janitor-dd-");
+  const main = path.join(home, "main-repo");
+  mkdirSync(main);
+  git(["init", "-q", "-b", "main"], main);
+  git(["config", "user.email", "test@example.com"], main);
+  git(["config", "user.name", "Test"], main);
+  writeFileSync(path.join(main, "f.txt"), "x");
+  git(["add", "."], main);
+  git(["commit", "-q", "-m", "c"], main);
+  const remote = path.join(home, "remote.git");
+  mkdirSync(remote);
+  git(["init", "--bare", "-q", "-b", "main"], remote);
+  git(["remote", "add", "origin", remote], main);
+  git(["push", "-q", "origin", "main"], main);
+
+  const workDir = path.join(home, "work");
+  mkdirSync(workDir, { recursive: true });
+  const old = OLD_40D();
+  const age = (dir, file) => utimesSync(path.join(dir, file), old, old);
+
+  // 1. old not-a-repo dir (the live adapter's shape: no .git, nothing new)
+  touch(path.join(workDir, "paperclip-adapter-prime-local", "index.js"), { mtime: old });
+  touch(path.join(workDir, "old-extract", "data.txt"), { mtime: old });
+  // 2. old clean clone that is NOT a registered worktree
+  git(["clone", "-q", remote, path.join(workDir, "plain-clone")]);
+  age(path.join(workDir, "plain-clone"), "f.txt");
+  // 3. old registered worktree
+  const wt = path.join(workDir, "old-worktree");
+  git(["worktree", "add", "-q", "-b", "old-branch", wt], main);
+  git(["push", "-q", "origin", "old-branch"], wt);
+  age(wt, "f.txt");
+  // 4. old registered worktree on the denylist (live runtime that happens to be a worktree)
+  const live = path.join(workDir, "prime-agent-patched");
+  git(["worktree", "add", "-q", "-b", "live-branch", live], main);
+  git(["push", "-q", "origin", "live-branch"], live);
+  age(live, "f.txt");
+
+  const denylistFile = path.join(home, "denylist.txt");
+  writeFileSync(denylistFile, "# live runtime\n" + path.join(workDir, "extra-live") + "\n");
+  const adapterFile = path.join(home, "adapter-plugins.json");
+  writeFileSync(adapterFile, JSON.stringify([{ packageName: "x", localPath: path.join(workDir, "paperclip-adapter-prime-local"), type: "prime_local" }]));
+
+  const config = {
+    ...CONFIG,
+    BACKUPS_DIR: path.join(home, "backups-unused"),
+    RUN_LOGS_DIR: path.join(home, "run-logs-unused"),
+    WORKTREE_SCAN_DIRS: [workDir],
+    WORKTREE_HOME_GLOB_ROOT: home,
+    WORKTREE_HOME_GLOB_PATTERNS: [],
+    WORKTREE_OBJECT_STORE_DIR: main,
+    TMP_DIR: path.join(home, "tmp-unused"),
+    TMP_SCRATCH_PATTERNS: [],
+    STATE_DIR: path.join(home, "state"),
+    PAPERCLIP_AUTH_JSON_PATH: path.join(home, "no-such-auth.json"),
+    SELF_SCRIPT_PATH: path.join(home, "__self_not_under_any_candidate__", "host-disk-janitor.mjs"),
+    OWNER_DECISION_GLOBS: [],
+    OWNER_DECISION_PATHS: [],
+    BUILTIN_DENYLIST: [path.join(workDir, "prime-agent-patched"), path.join(workDir, "paperclip-adapter-prime-local")],
+    DENYLIST_FILE: denylistFile,
+    ADAPTER_PLUGINS_FILE: adapterFile,
+    ALLOWLIST_FILE: path.join(home, "no-such-allowlist.txt"),
+    // Hermetic: a sandbox --apply run must never reach real host state
+    // (disk alarm credential, package caches, agent checkouts, tmp, docker).
+    DISK_ALARM_THRESHOLD_PCT: 101,
+    PAPERCLIP_KEY_FILE_PATH: path.join(home, "no-such-key"),
+    PKG_CACHE_DISK_PCT: 101,
+    PKG_CACHE_MAX_BYTES: Number.POSITIVE_INFINITY,
+    NPM_CACHE_DIR: path.join(home, "no-npm-cache"),
+    PNPM_STORE_DIR: path.join(home, "no-pnpm-store"),
+    AGENT_CHECKOUT_ROOTS: [],
+    GEAR_CAMERA_DIR: path.join(home, "no-gear-camera"),
+    TMP_UNMATCHED_DELETE: false,
+    TMP_AGE_LSTAT: leafOnlyLstat,
+    DOCKER_MOUNTS: () => ({ ok: true, paths: new Set() }),
+  };
+  return { home, workDir, config, names: () => readdirSync(workDir).sort() };
+}
+
+// The real loaders (denylist file + adapter-plugins.json + `git worktree list`
+// + allowlist file), nothing stubbed except the DB lookups.
+function ddRun(sb, { apply = true, ...over } = {}) {
+  return runRaw({
+    apply,
+    config: sb.config,
+    loadRegistered: testRegistered(),
+    loadReferences: testReferences(),
+    loadDenylistFn: loadDenylist,
+    loadAllowlistFn: loadAllowlist,
+    loadRegistryFn: loadWorktreeRegistry,
+    ...over,
+  });
+}
+
+test("default-deny: only the registered, non-denylisted old worktree is deleted; the rest of ~/work survives --apply", async () => {
+  const sb = ddSandbox();
+  const s = await ddRun(sb);
+  assert.deepEqual(sb.names(), ["old-extract", "paperclip-adapter-prime-local", "plain-clone", "prime-agent-patched"]);
+  const w = s.categories.worktrees;
+  assert.deepEqual(w.eligiblePaths.map((p) => path.basename(p)), ["old-worktree"]);
+  assert.match(w.eligibleRules[0].rule, /^registered-git-worktree/);
+  const reasons = Object.fromEntries(w.skipped.map((x) => [path.basename(x.path), x.reason]));
+  assert.equal(reasons["old-extract"], "not-a-repo");
+  assert.equal(reasons["paperclip-adapter-prime-local"], "not-a-repo");
+  assert.equal(reasons["plain-clone"], "unregistered-clone");
+  assert.match(reasons["prime-agent-patched"], /^denylist \(builtin: /);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("AC1: an old not-a-repo dir is never deletion-eligible, even if allowlisted, registered or unreferenced", async () => {
+  const sb = ddSandbox();
+  const dir = path.join(sb.workDir, "old-extract");
+  const ev = evaluateWorktree(dir, Date.now(), sb.config, [], [], { allowlist: [dir], gitWorktrees: [{ path: dir, store: "s" }] });
+  assert.equal(ev.classification, "not-a-repo");
+  assert.equal(ev.isOldEnough, true);
+  assert.equal(ev.eligible, false);
+  assert.equal(ev.skipReason, "not-a-repo");
+  await ddRun(sb, { loadAllowlistFn: testAllowlist([dir]) });
+  assert.ok(existsSync(dir));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("AC2: an old clean clone that is not a registered worktree is kept; allowlisting it makes it deletable", async () => {
+  const sb = ddSandbox();
+  const dir = path.join(sb.workDir, "plain-clone");
+  await ddRun(sb);
+  assert.ok(existsSync(dir), "unregistered clean clone must be kept");
+  const s = await ddRun(sb, { loadAllowlistFn: testAllowlist([dir]) });
+  assert.ok(!existsSync(dir), "explicitly allowlisted clone is deleted");
+  assert.deepEqual(s.categories.worktrees.eligibleRules.filter((r) => r.path === dir), [{ path: dir, rule: "allowlist" }]);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("AC3: an old live-runtime dir is kept (builtin denylist, denylist file, adapter-plugins.json localPath)", async () => {
+  const sb = ddSandbox();
+  // (a) builtin: prime-agent-patched is an otherwise-eligible registered worktree
+  const live = path.join(sb.workDir, "prime-agent-patched");
+  assert.equal(evaluateWorktree(live, Date.now(), sb.config, [], [], { gitWorktrees: loadWorktreeRegistry({ config: sb.config }).worktrees }).eligible, true, "sanity: only the denylist protects it");
+  // (b) denylist file + (c) adapter-plugins.json localPath
+  const dl = loadDenylist({ config: sb.config });
+  assert.equal(dl.status, "ok");
+  const srcs = dl.entries.map((e) => `${path.basename(e.path)}:${e.source.split(" ")[0]}`).sort();
+  assert.deepEqual(srcs, [
+    "extra-live:denylist-file",
+    "paperclip-adapter-prime-local:adapter-plugins",
+    "paperclip-adapter-prime-local:builtin",
+    "prime-agent-patched:builtin",
+  ]);
+  // a denylist entry INSIDE a candidate (nested live path) protects the whole candidate
+  const nested = findDenylistOverlap(path.join(sb.workDir, "x"), [{ path: path.join(sb.workDir, "x", "deep", "bin"), source: "t" }]);
+  assert.equal(nested.source, "t");
+  // symlink aliasing a denylisted path is still denied
+  symlinkSync(live, path.join(sb.home, "alias"));
+  assert.ok(findDenylistOverlap(path.join(sb.home, "alias"), [{ path: live, source: "t" }]));
+  await ddRun(sb);
+  assert.ok(existsSync(live));
+  // the adapter dir named ONLY by adapter-plugins.json (builtin list emptied) is still kept
+  const sb2 = ddSandbox();
+  sb2.config.BUILTIN_DENYLIST = [];
+  await ddRun(sb2);
+  assert.ok(existsSync(path.join(sb2.workDir, "paperclip-adapter-prime-local")));
+  rmSync(sb.home, { recursive: true, force: true });
+  rmSync(sb2.home, { recursive: true, force: true });
+});
+
+test("AC3: denylist read failure => nothing is deleted (fail closed), for every failure shape", async () => {
+  const shapes = {
+    "injected lookup failure": (sb) => ({ loadDenylistFn: testDenylist([], "unavailable") }),
+    "denylist file missing": (sb) => { rmSync(sb.config.DENYLIST_FILE); return {}; },
+    "denylist file unreadable path (a directory)": (sb) => { rmSync(sb.config.DENYLIST_FILE); mkdirSync(sb.config.DENYLIST_FILE); return {}; },
+    "denylist file has a relative path": (sb) => { writeFileSync(sb.config.DENYLIST_FILE, "work/relative\n"); return {}; },
+    "adapter-plugins.json missing": (sb) => { rmSync(sb.config.ADAPTER_PLUGINS_FILE); return {}; },
+    "adapter-plugins.json is not JSON": (sb) => { writeFileSync(sb.config.ADAPTER_PLUGINS_FILE, "{oops"); return {}; },
+    "adapter-plugins.json is not an array": (sb) => { writeFileSync(sb.config.ADAPTER_PLUGINS_FILE, "{}"); return {}; },
+    "adapter-plugins.json entry has a relative localPath": (sb) => { writeFileSync(sb.config.ADAPTER_PLUGINS_FILE, JSON.stringify([{ localPath: "work/x" }])); return {}; },
+  };
+  for (const [label, breakIt] of Object.entries(shapes)) {
+    const sb = ddSandbox();
+    const over = breakIt(sb);
+    const before = sb.names();
+    const s = await ddRun(sb, over);
+    assert.equal(s.worktreeGuards.denylist.status, "unavailable", label);
+    assert.equal(s.categories.worktrees.eligible, 0, label);
+    assert.deepEqual(s.categories.worktrees.eligiblePaths, [], label);
+    assert.ok(s.categories.worktrees.denylistGuardFailureExcludedPaths.length >= 1, `${label}: the would-be victim is reported`);
+    assert.deepEqual(sb.names(), before, `${label}: nothing deleted`);
+    rmSync(sb.home, { recursive: true, force: true });
+  }
+});
+
+test("AC4: dry-run (the default) deletes nothing; --apply names the rule on every deleted-path log line", async () => {
+  const sb = ddSandbox();
+  const lines = [];
+  const orig = console.log;
+  const capture = (summary) => {
+    console.log = (...a) => lines.push(a.join(" "));
+    try {
+      printSummary(summary);
+    } finally {
+      console.log = orig;
+    }
+  };
+  const before = sb.names();
+  const dry = await ddRun(sb, { apply: false });
+  assert.deepEqual(sb.names(), before, "dry-run deletes nothing");
+  capture(dry);
+  assert.ok(lines.some((l) => /would delete: .*old-worktree {2}\[rule: registered-git-worktree \(store .*\)\]/.test(l)), lines.join("\n"));
+  lines.length = 0;
+  const applied = await ddRun(sb, { apply: true });
+  capture(applied);
+  const deletedLines = lines.filter((l) => /^ {2}deleted: /.test(l));
+  assert.equal(deletedLines.length, 1);
+  assert.match(deletedLines[0], /old-worktree {2}\[rule: registered-git-worktree/);
+  assert.ok(lines.some((l) => /skipped: not-a-repo: .*old-extract$/.test(l)));
+  assert.ok(lines.some((l) => /skipped: unregistered-clone: .*plain-clone$/.test(l)));
+  assert.ok(lines.some((l) => /skipped: denylist \(builtin: .*prime-agent-patched$/.test(l)));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("AC4/idempotent: parseArgs default is dry-run; a second --apply deletes nothing more", async () => {
+  const sb = ddSandbox();
+  const first = await ddRun(sb);
+  assert.equal(first.categories.worktrees.eligible, 1);
+  const second = await ddRun(sb);
+  assert.equal(second.categories.worktrees.eligible, 0);
+  assert.deepEqual(sb.names(), ["old-extract", "paperclip-adapter-prime-local", "plain-clone", "prime-agent-patched"]);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("re-check right before delete: a dir that gains a keep marker after the scan is not deleted", async () => {
+  const sb = ddSandbox();
+  const wt = path.join(sb.workDir, "old-worktree");
+  // evaluateWorktree reads WORKTREE_MAX_AGE_DAYS once per call: 4 candidates in
+  // the scan pass, so read #5 is the re-check of the single eligible dir. Drop a
+  // keep marker at that moment (stands in for "state changed while sizing ran").
+  let reads = 0;
+  const config = { ...sb.config };
+  Object.defineProperty(config, "WORKTREE_MAX_AGE_DAYS", {
+    get() {
+      reads += 1;
+      if (reads === 5) writeFileSync(path.join(wt, ".janitor-keep"), "");
+      return 30;
+    },
+  });
+  const s = await ddRun({ ...sb, config });
+  assert.ok(existsSync(wt));
+  assert.ok(reads >= 5, "the re-check pass ran");
+  assert.deepEqual(s.categories.worktrees.skippedAtDelete.map((x) => [path.basename(x.path), x.reason]), [["old-worktree", "keep-marker"]]);
+  assert.equal(s.categories.worktrees.eligible, 0);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("registry: main worktree of the store is never a registered (deletable) worktree; a missing store adds an error and no entries", () => {
+  const sb = ddSandbox();
+  const reg = loadWorktreeRegistry({ config: sb.config });
+  assert.equal(reg.status, "ok");
+  const names = reg.worktrees.map((w) => path.basename(w.path)).sort();
+  assert.deepEqual(names, ["old-worktree", "prime-agent-patched"]);
+  const missing = loadWorktreeRegistry({ config: { ...sb.config, WORKTREE_OBJECT_STORE_DIR: path.join(sb.home, "nope") } });
+  assert.equal(missing.status, "partial");
+  assert.deepEqual(missing.worktrees, []);
+  assert.deepEqual(parseWorktreeListPorcelain("worktree /a\nHEAD x\nbranch y\n\nworktree /b\nHEAD z\ndetached\n\n"), ["/b"]);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("allowlist: missing file = empty (default-deny); entries match the candidate path exactly", () => {
+  const sb = ddSandbox();
+  assert.deepEqual(loadAllowlist({ config: sb.config }), { status: "ok", paths: [], errors: [] });
+  writeFileSync(sb.config.ALLOWLIST_FILE, `# c\n${sb.workDir}/plain-clone\n`);
+  assert.deepEqual(loadAllowlist({ config: sb.config }).paths, [path.join(sb.workDir, "plain-clone")]);
+  const dir = path.join(sb.workDir, "plain-clone");
+  // allowlisting a PARENT does not allow its children
+  assert.equal(evaluateWorktree(dir, Date.now(), sb.config, [], [], { allowlist: [sb.workDir] }).eligible, false);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("parsers: denylist text is strict; adapter-plugins.json reads localPath and absolute packageName only", () => {
+  assert.deepEqual(parseDenylistText("# c\n\n~/work/a # tail\n/abs/b\n", "/h"), ["/h/work/a", "/abs/b"]);
+  assert.throws(() => parseDenylistText("relative/x\n"), /not an absolute path/);
+  assert.deepEqual(
+    parseAdapterPluginsJson(JSON.stringify([{ packageName: "/p/x", localPath: "/l/x" }, { packageName: "@scope/npm-adapter" }, { type: "t" }]), "/h").sort(),
+    ["/l/x", "/p/x"],
+  );
+  assert.deepEqual(parseAdapterPluginsJson("[]"), []);
+  assert.throws(() => parseAdapterPluginsJson('["x"]'), /not an object/);
+});
+
+// ---------------------------------------------------------------------------
 // df parsing
 // ---------------------------------------------------------------------------
 
@@ -758,7 +1095,7 @@ test("run() dry-run reports correct candidates without touching disk", async () 
     worktrees: readdirSync(path.join(home, "work")).length,
   };
 
-  const summary = await run({ apply: false, config, loadRegistered: testRegistered() });
+  const summary = await run({ apply: false, config, loadRegistered: testRegistered(), loadAllowlistFn: testAllowlist([path.join(home, "work", "stale-safe-repo")]) });
 
   assert.equal(summary.categories.backups.totalFiles, 30);
   // 24 kept by the hourly bucket, +1 by daily (newest of the single
@@ -766,7 +1103,11 @@ test("run() dry-run reports correct candidates without touching disk", async () 
   // ISO week not already covered) = 26 kept, 4 pruned.
   assert.equal(summary.categories.backups.prunedFiles, 4);
   assert.equal(summary.categories.runLogs.prunedFiles, 1);
-  assert.equal(summary.categories.worktrees.eligible, 2); // derived-extract + stale-safe-repo
+  // Only stale-safe-repo (allowlisted, clean, pushed, old). derived-extract is
+  // an old not-a-repo dir: never eligible.
+  assert.equal(summary.categories.worktrees.eligible, 1);
+  assert.deepEqual(summary.categories.worktrees.eligiblePaths.map((p) => path.basename(p)), ["stale-safe-repo"]);
+  assert.deepEqual(summary.categories.worktrees.skipped, [{ path: path.join(home, "work", "derived-extract"), reason: "not-a-repo" }]);
   assert.ok(!summary.categories.worktrees.eligiblePaths.some((p) => p.includes("live-2026-07-31-repo")));
   assert.equal(summary.categories.tmpScratch.eligible, 1);
 
@@ -780,13 +1121,14 @@ test("run() dry-run reports correct candidates without touching disk", async () 
 
 test("run() --apply deletes eligible items and excludes live/dirty ones (AC3 regression guard)", async () => {
   const { home, remotes, config } = buildSandbox();
-  const summary = await run({ apply: true, config, loadRegistered: testRegistered() });
+  const summary = await run({ apply: true, config, loadRegistered: testRegistered(), loadAllowlistFn: testAllowlist([path.join(home, "work", "stale-safe-repo")]) });
 
   assert.equal(summary.categories.backups.prunedFiles, 4);
   assert.equal(readdirSync(config.BACKUPS_DIR).length, 26);
 
   const remainingWork = readdirSync(path.join(home, "work"));
-  assert.ok(!remainingWork.includes("derived-extract"));
+  assert.ok(remainingWork.includes("derived-extract"), "an old not-a-repo dir is never deleted");
+  assert.deepEqual(summary.categories.worktrees.eligibleRules, [{ path: path.join(home, "work", "stale-safe-repo"), rule: "allowlist" }]);
   assert.ok(!remainingWork.includes("stale-safe-repo"));
   assert.ok(remainingWork.includes("live-2026-07-31-repo"), "must not delete a fresh, live worktree");
 
@@ -799,10 +1141,11 @@ test("run() --apply deletes eligible items and excludes live/dirty ones (AC3 reg
 
 test("run() --apply twice in a row is a no-op the second time (AC4 idempotency)", async () => {
   const { home, remotes, config } = buildSandbox();
-  const first = await run({ apply: true, config, loadRegistered: testRegistered() });
+  const allow = { loadAllowlistFn: testAllowlist([path.join(home, "work", "stale-safe-repo")]) };
+  const first = await run({ apply: true, config, loadRegistered: testRegistered(), ...allow });
   assert.ok(first.categories.backups.prunedFiles > 0);
 
-  const second = await run({ apply: true, config, loadRegistered: testRegistered() });
+  const second = await run({ apply: true, config, loadRegistered: testRegistered(), ...allow });
   assert.equal(second.categories.backups.prunedFiles, 0);
   assert.equal(second.categories.runLogs.prunedFiles, 0);
   assert.equal(second.categories.worktrees.eligible, 0);
@@ -851,9 +1194,16 @@ test("run() --apply prunes stale git-worktree registrations after deleting eligi
     SELF_SCRIPT_PATH: path.join(home, "__self_not_under_any_candidate__", "host-disk-janitor.mjs"),
   };
 
-  assert.equal(evaluateWorktree(wtPath, Date.now(), config).eligible, true, "sanity: stale worktree is eligible");
+  // Real `git worktree list` of the real (sandbox) object store: no stubs.
+  const registry = loadWorktreeRegistry({ config });
+  assert.equal(registry.status, "ok");
+  assert.deepEqual(registry.worktrees.map((w) => w.path), [fs_realpath(wtPath)]);
+  assert.equal(evaluateWorktree(wtPath, Date.now(), config).eligible, false, "without the registry the stale worktree is NOT eligible");
+  const ev = evaluateWorktree(wtPath, Date.now(), config, [], [], { gitWorktrees: registry.worktrees });
+  assert.equal(ev.eligible, true, "sanity: stale REGISTERED worktree is eligible");
+  assert.match(ev.allowRule, /^registered-git-worktree/);
 
-  const summary = await run({ apply: true, config, loadRegistered: testRegistered() });
+  const summary = await run({ apply: true, config, loadRegistered: testRegistered(), loadRegistryFn: loadWorktreeRegistry });
 
   assert.ok(!existsSync(wtPath), "stale worktree directory must be deleted");
   assert.ok(
@@ -938,8 +1288,11 @@ test("evaluateWorktree never makes a registered plain-copy install eligible (202
     SELF_SCRIPT_PATH: path.join(home, "elsewhere", "host-disk-janitor.mjs"),
   };
 
-  const withoutDb = evaluateWorktree(deployTree, Date.now(), config, []);
-  assert.equal(withoutDb.eligible, true, "sanity: without the registry the old not-a-repo dir is eligible");
+  // Since 2026-12-15 a not-a-repo dir is never eligible, registered or not
+  // (the registry guard is now defense in depth behind the default-deny rule).
+  const withoutDb = evaluateWorktree(deployTree, Date.now(), config, [], [], { allowlist: [deployTree] });
+  assert.equal(withoutDb.eligible, false, "not-a-repo is never eligible, even when allowlisted");
+  assert.equal(withoutDb.skipReason, "not-a-repo");
 
   const withDb = evaluateWorktree(deployTree, Date.now(), config, [deployTree]);
   assert.equal(withDb.eligible, false, "registered root must never be eligible");
@@ -984,11 +1337,12 @@ test("run() fails CLOSED when the registered-path lookup is unavailable (registr
     apply: false,
     config,
     loadRegistered: async () => ({ status: "unavailable", paths: [], source: "db", error: "injected outage" }),
+    loadAllowlistFn: testAllowlist([path.join(home, "work", "stale-safe-repo")]),
   });
   assert.equal(summary.registeredPackagePaths.status, "unavailable");
   assert.equal(summary.categories.worktrees.eligible, 0, "no worktree may be deleted while the registry is unreachable");
-  assert.equal(summary.categories.worktrees.eligibleBeforeRegisteredGuard, 2);
-  assert.equal(summary.categories.worktrees.guardFailureExcludedPaths.length, 2);
+  assert.equal(summary.categories.worktrees.eligibleBeforeRegisteredGuard, 1);
+  assert.equal(summary.categories.worktrees.guardFailureExcludedPaths.length, 1);
   assert.equal(summary.categories.tmpScratch.eligible, 0);
   assert.equal(summary.categories.tmpScratch.guardFailureExcludedPaths.length, 1);
   rmSync(home, { recursive: true, force: true });
@@ -997,14 +1351,18 @@ test("run() fails CLOSED when the registered-path lookup is unavailable (registr
 
 test("run() excludes a registered candidate and reports the exclusion with its root", async () => {
   const { home, remotes, config } = buildSandbox();
-  const registeredRoot = path.join(config.WORKTREE_SCAN_DIRS[0], "derived-extract");
+  const registeredRoot = path.join(config.WORKTREE_SCAN_DIRS[0], "stale-safe-repo");
+  const allow = { loadAllowlistFn: testAllowlist([registeredRoot]) };
+  const control = await run({ apply: false, config, loadRegistered: testRegistered(), ...allow });
+  assert.equal(control.categories.worktrees.eligible, 1, "sanity: allowlisted stale clone is eligible without the registry entry");
   const summary = await run({
     apply: false,
     config,
     loadRegistered: testRegistered([registeredRoot]),
+    ...allow,
   });
   assert.equal(summary.registeredPackagePaths.count, 1);
-  assert.equal(summary.categories.worktrees.eligible, 1); // only stale-safe-repo remains
+  assert.equal(summary.categories.worktrees.eligible, 0); // the registered root is excluded
   assert.equal(summary.categories.worktrees.excludedRegistered.length, 1);
   assert.deepEqual(
     summary.categories.worktrees.excludedRegistered[0],
@@ -1357,8 +1715,25 @@ function refSandbox({ crontab = "", units = {}, db = { routines: [], agents: [] 
   const workDir = path.join(home, "work");
   mkdirSync(workDir, { recursive: true });
   const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
-  for (const name of ["inbox-watchdog", "fork-drift", "routine-tool", "kept-tool", "listed-tool", "abandoned"]) {
-    touch(path.join(workDir, name, "sweep.sh"), { mtime: old });
+  // Every dir is an old, clean, pushed git worktree that is REGISTERED (stub
+  // registry), so the only thing that can keep one is the guard under test.
+  // (Plain old non-git dirs are never deletable: that is covered separately.)
+  const remote = path.join(home, "remote.git");
+  mkdirSync(remote, { recursive: true });
+  git(["init", "--bare", "-q"], remote);
+  const names = ["inbox-watchdog", "fork-drift", "routine-tool", "kept-tool", "listed-tool", "abandoned"];
+  for (const name of names) {
+    const dir = path.join(workDir, name);
+    mkdirSync(dir, { recursive: true });
+    git(["init", "-q", "-b", "main"], dir);
+    git(["config", "user.email", "test@example.com"], dir);
+    git(["config", "user.name", "Test"], dir);
+    touch(path.join(dir, "sweep.sh"));
+    git(["add", "."], dir);
+    git(["commit", "-q", "-m", "c"], dir);
+    git(["remote", "add", "origin", remote], dir);
+    git(["push", "-q", "origin", `main:refs/heads/${name}`], dir);
+    utimesSync(path.join(dir, "sweep.sh"), old, old);
   }
   const crontabFile = path.join(home, "crontab.txt");
   writeFileSync(crontabFile, crontab.replaceAll("$SANDBOX", home));
@@ -1388,11 +1763,12 @@ function refSandbox({ crontab = "", units = {}, db = { routines: [], agents: [] 
     KEEP_LIST_FILE: keepFile,
   };
   const loadReferences = ({ config: c }) => loadReferencedPaths({ config: c, home });
-  return { home, workDir, config, loadReferences };
+  const guards = { loadRegistryFn: testRegistry(names.map((n) => path.join(workDir, n))) };
+  return { home, workDir, config, loadReferences, guards };
 }
 
 async function refRun(sb, apply = true) {
-  return runRaw({ apply, config: sb.config, loadRegistered: testRegistered(), loadReferences: sb.loadReferences });
+  return runRaw({ apply, config: sb.config, loadRegistered: testRegistered(), loadReferences: sb.loadReferences, ...GUARD_STUBS(), ...(sb.guards || {}) });
 }
 
 test("extractPathsFromText expands ~ / $HOME / %h and ignores URL fragments", () => {
@@ -1417,7 +1793,7 @@ test("findReferenceOverlap ignores references at/above a scan root (agent cwd = 
   assert.equal(findReferenceOverlap("/h/work/x/sub", [{ path: "/h/work/x", source: "s" }], ["/h/work"]).source, "s");
 });
 
-test("(i) old non-git dir referenced by a crontab line is kept", async () => {
+test("(i) old registered worktree referenced by a crontab line is kept", async () => {
   const sb = refSandbox({ crontab: "# bash $SANDBOX/work/abandoned/sweep.sh (comment: ignored)\n*/5 * * * * bash $SANDBOX/work/inbox-watchdog/sweep.sh --apply\n" });
   const s = await refRun(sb);
   const wt = s.categories.worktrees;
@@ -1427,7 +1803,7 @@ test("(i) old non-git dir referenced by a crontab line is kept", async () => {
   rmSync(sb.home, { recursive: true, force: true });
 });
 
-test("(ii) old non-git dir referenced by a systemd user unit with %h is kept", async () => {
+test("(ii) old registered worktree referenced by a systemd user unit with %h is kept", async () => {
   const sb = refSandbox({
     units: {
       "paperclip-fork-drift.service": "[Service]\nType=oneshot\nWorkingDirectory=%h/work/fork-drift\nExecStart=/usr/bin/env bash %h/work/fork-drift/check.sh\n",
