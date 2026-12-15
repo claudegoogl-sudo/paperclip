@@ -234,6 +234,10 @@ jobs:
           run_install: false
 
       - name: Validate migration ordering against target branch
+        env:
+          # The script exempts sync heads only when the head repo is this repo
+          # (GITHUB_REPOSITORY is set by the runner).
+          GITHUB_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         run: >-
           node .github/scripts/check-pr-migration-order.mjs
           "${{ github.event.pull_request.base.sha }}"
