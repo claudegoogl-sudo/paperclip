@@ -2637,6 +2637,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const refreshing = refreshRunAdmission();
       if (refreshing) await refreshing;
       if (isRunAdmissionClosed() || (await getSchedulingSuppression()).suppressed) return [];
+      // Fork: a usage-limit park or an operator-set instance admission hold starts nothing;
+      // queued runs stay queued.
+      if (isAdmissionBlocked && (await isAdmissionBlocked())) return [];
       const cutoff = await getWorktreeExecutionCutoff();
       const agent = await getAgent(agentId);
       if (!agent) return [];
@@ -2672,12 +2675,22 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const companyAgents = await listCompanyAgentOrgRows(agent.companyId);
       const dispatcher = await queuedRunDispatcherForAgent(agent, queuedRuns, dependencyReadiness, issueById);
 
+      // Fairness (fork): the per-agent cap stays the primary gate, but when the host ceiling is
+      // the scarce resource an agent may take at most an equal share of it per dispatch pass.
+      // With more contenders than slots this degrades to exactly one run each, which is when
+      // starvation actually matters; with a single contender it is a no-op.
+      const contendingAgentCount = await hostRunAdmission.countAgentsWithQueuedRuns();
+      const fairShareSlots = Math.max(1, Math.floor(hostRunAdmission.hostRunCeiling.value / Math.max(1, contendingAgentCount)));
+      const grantedSlots = Math.min(availableSlots, fairShareSlots);
+
       const claimedRuns: Array<typeof heartbeatRuns.$inferSelect> = [];
       const slots = { full: false };
       let claimAttempts = 0;
+      let visitedRunCount = 0;
+      let hostCeilingDeferred = false;
       const triedThisPass: string[] = [];
       for (let candidate = dispatcher.next(); candidate; candidate = dispatcher.next()) {
-        if (claimedRuns.length >= availableSlots || slots.full || isRunAdmissionClosed() || signal.aborted) break;
+        if (claimedRuns.length >= grantedSlots || slots.full || isRunAdmissionClosed() || signal.aborted) break;
         const taskStamp = queuedRunTaskStamp(candidate, issueById);
         if (triedRunIds.has(candidate.id) || (!retryRefused && claimBackedOff(candidate.id, new Date(), taskStamp))) continue;
         if (claimAttempts >= QUEUED_RUN_CLAIM_ATTEMPTS_PER_PASS) {
@@ -2695,10 +2708,35 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           await start.release();
           continue;
         }
+        const reservation = await hostRunAdmission.reserve();
+        if (!reservation.granted) {
+          await start.release();
+          hostCeilingDeferred = true;
+          hostRunAdmission.recordDeferral(
+            agentId,
+            {
+              companyId: agent.companyId,
+              hostRunningCount: reservation.hostRunningCount,
+              queuedRunCount: queuedRuns.length,
+              claimedRunCount: claimedRuns.length,
+              contendingAgentCount,
+              fairShareSlots,
+              ...hostRunAdmission.memoryPressureDeferralDetails(reservation),
+            },
+            reservation.reason === "memory_pressure"
+              ? { message: "heartbeat dispatch deferred by cgroup memory pressure" }
+              : undefined,
+          );
+          break;
+        }
+        visitedRunCount += 1;
         let claimed: typeof heartbeatRuns.$inferSelect | null;
         try {
           claimed = await claimQueuedRun(queuedRun, companyAgents, deferredPostCommitEffects, deferredCancellations, slots);
         } catch (err) {
+          // The reservation is only handed to `executeRun` on a successful claim, so a throw
+          // or rejection here frees the slot rather than leaking it.
+          hostRunAdmission.release();
           await start.release();
           if (isPermanentClaimRejection(err)) {
             rejectedClaims.push({ run: queuedRun, err });
@@ -2714,6 +2752,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           continue;
         }
         if (!claimed) {
+          // No run was claimed (cancelled/blocked/stale); free the slot immediately.
+          hostRunAdmission.release();
           await start.release();
           if (slots.full) break;
           noteDeclinedAgedClaim(candidate, "claim_declined");
@@ -2727,13 +2767,24 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         // Start each run as soon as it is claimed. The claim committed a legacy
         // controller lease that only the run's own execution renews; waiting
         // for the rest of a slow batch to be claimed let that lease lapse.
+        // The reservation stays held: a just-claimed run is `running` in the DB but has no
+        // process yet, so the host-wide running count does not include it. It is transferred
+        // to `executeRun`, which releases it once the run registers in-process.
         startClaimedRun(claimed);
       }
+      // Work left behind because the fair share truncated this pass is throttled by host-wide
+      // scarcity just like an outright deferral, so it must be re-offered when a slot frees.
+      const fairShareThrottled = !hostCeilingDeferred
+        && grantedSlots < availableSlots
+        && claimedRuns.length >= grantedSlots
+        && visitedRunCount < queuedRuns.length;
+      if (fairShareThrottled) hostRunAdmission.deferredAgentIds.add(agentId);
+      else if (!hostCeilingDeferred) hostRunAdmission.deferredAgentIds.delete(agentId);
       return claimedRuns;
     }
 
     function startClaimedRun(claimedRun: typeof heartbeatRuns.$inferSelect) {
-      const execution = outsideAgentDispatch(() => executeRun(claimedRun.id)).catch((err) => {
+      const execution = outsideAgentDispatch(() => executeRun(claimedRun.id, { hostReservationHeld: true })).catch((err) => {
         logger.error(
           { err, runId: claimedRun.id },
           "queued heartbeat execution failed",
