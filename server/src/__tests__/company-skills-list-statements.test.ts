@@ -36,7 +36,10 @@ describeEmbeddedPostgres("GET /api/companies/:companyId/skills statements per re
       expect(second.body).toEqual(first.body);
       expect(after.transactions - before.transactions).toBe(0);
       expect(log.filter((entry) => /pg_advisory/.test(entry.sql))).toEqual([]);
-      expect(after.statements - before.statements).toBeLessThanOrEqual(48);
+      // Upstream budgets 48 for its bundled skill set. The list path issues a fixed
+      // three-statement read per bundled skill, and the fork bundles one more skill,
+      // so the fork budget is 48 + 3.
+      expect(after.statements - before.statements).toBeLessThanOrEqual(51);
       expect(await bundledFolders(company.companyId)).toEqual(foldersAfterFirst);
     } finally {
       statements.uninstall();

@@ -78,6 +78,15 @@ index dc63642..c1d9728 100644
  		};
  		this.eventHandlers = {
  			onAcpMessage: this.options.onAcpMessage,
+@@ -2724,7 +2757,7 @@ var AcpClient = class {
+ 	}
+ 	async start(authority, options) {
+ 		assertControlAuthority(authority);
+-		if (options) this.options.sessionOptions = structuredClone(options.sessionOptions);
++		if (options) { const ctorEnv = this.options.sessionOptions?.env; const nextOptions = structuredClone(options.sessionOptions); this.options.sessionOptions = ctorEnv && Object.keys(ctorEnv).length > 0 ? { ...nextOptions, env: { ...nextOptions?.env, ...structuredClone(ctorEnv) } } : nextOptions; }
+ 		if (this.hasLiveConnection()) return;
+ 		const epoch = await this.waitForPreviousClose();
+ 		const maxMessageBytes = readMaxAcpMessageBytes();
 @@ -2764,12 +2797,12 @@ var AcpClient = class {
  			this.rejectPendingConnectionRequests(error);
  			connection?.close(error);
@@ -451,7 +460,15 @@ index 006b80c..da31c11 100644
  			this.shutdownTask = this.shutdownOwnedClients();
  		}
  		return this.shutdownTask;
-@@ -1327,6 +1360,7 @@ var AcpRuntimeManager = class {
+@@ -1280,6 +1313,7 @@ var AcpRuntimeManager = class {
+ 				},
+ 				saveRecord: async () => checkpoint.checkpoint(),
+ 				createClient: (options) => controlClient = this.createClient({
+ 					...options,
++					sessionOptions: (() => { const spawnEnv = this.sessionSpawnEnvs.get(record.acpxRecordId); return spawnEnv && Object.keys(spawnEnv).length > 0 ? { ...options.sessionOptions, env: { ...options.sessionOptions?.env, ...spawnEnv } } : options.sessionOptions; })(),
+ 					processLifecycle: this.options.processLifecycle,
+ 					processLaunchScope: {
+@@ -1327,6 +1361,7 @@ var AcpRuntimeManager = class {
  	async ensureSession(input) {
  		return await this.withEnsureSessionLock(input, async () => {
  			const record = await this.ensureSessionWithOwnership(input);
@@ -459,7 +476,7 @@ index 006b80c..da31c11 100644
  			if (input.resumeSessionId && !this.exactSessionRecordIds.has(record.acpxRecordId)) {
  				this.assertRuntimeSessionIdle(record.acpxRecordId);
  				this.exactSessionRecordIds.add(record.acpxRecordId);
-@@ -1387,11 +1421,15 @@ var AcpRuntimeManager = class {
+@@ -1387,11 +1422,15 @@ var AcpRuntimeManager = class {
  		})) return;
  		if (!record.closed) return record;
  		if (!controlled || this.sessionTasks.has(input.sessionKey)) return;
@@ -476,7 +493,7 @@ index 006b80c..da31c11 100644
  		await this.closeConflictingPersistentSession(input, existing?.owner);
  		return await this.createOwnedRuntimeSession(input, agent);
  	}
-@@ -1422,7 +1460,7 @@ var AcpRuntimeManager = class {
+@@ -1422,7 +1461,7 @@ var AcpRuntimeManager = class {
  			resumeSessionId: input.resumeSessionId
  		})) return false;
  		if (input.mode === "persistent") return true;
@@ -485,7 +502,7 @@ index 006b80c..da31c11 100644
  	}
  	assertRuntimeSessionIdle(recordId) {
  		if (this.sessionTasks.has(recordId) || this.runtimeOperationLocks.has(recordId)) throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", `Cannot ensure session ${recordId} with incompatible or closing state while its work is unfinished. Wait for existing work to finish or use a different session key.`);
-@@ -1791,6 +1829,9 @@ var AcpRuntimeManager = class {
+@@ -1791,6 +1830,9 @@ var AcpRuntimeManager = class {
  		this.drainPendingSessionUpdates(owner);
  	}
  	createTurnClient(record) {
@@ -495,7 +512,7 @@ index 006b80c..da31c11 100644
  		return this.createClient({
  			agentCommand: record.agentCommand,
  			agentArgv: record.agentArgv,
-@@ -1811,7 +1852,7 @@ var AcpRuntimeManager = class {
+@@ -1811,7 +1853,7 @@ var AcpRuntimeManager = class {
  				sessionKey: record.name ?? record.acpxRecordId
  			},
  			verbose: this.options.verbose,
@@ -504,7 +521,7 @@ index 006b80c..da31c11 100644
  		});
  	}
  	buildRuntimeTurnController(task, turn) {
-@@ -1842,7 +1883,11 @@ var AcpRuntimeManager = class {
+@@ -1842,7 +1884,11 @@ var AcpRuntimeManager = class {
  			setSessionConfigOption: async (configId, value, authority) => {
  				return (await task.state.activeController.setResolvedSessionConfigOption(configId, value, authority)).response;
  			},
@@ -517,7 +534,7 @@ index 006b80c..da31c11 100644
  		};
  	}
  	async waitForRuntimeControlSession(task, turn) {
-@@ -2100,6 +2145,16 @@ var AcpRuntimeManager = class {
+@@ -2100,6 +2146,16 @@ var AcpRuntimeManager = class {
  			resolve: (connectedRecord) => resolveSupportedConfigOptionId(connectedRecord, key)
  		} }, authority);
  	}
@@ -534,7 +551,7 @@ index 006b80c..da31c11 100644
  	async cancel(handle) {
  		await this.activeControllers.get(handle.acpxRecordId ?? handle.sessionKey)?.requestCancelActivePrompt();
  	}
-@@ -2137,6 +2192,7 @@ var AcpRuntimeManager = class {
+@@ -2137,6 +2193,7 @@ var AcpRuntimeManager = class {
  		if (failure) throw failure.error;
  	}
  	async saveClosedRuntimeRecord(record, reset) {
@@ -542,7 +559,7 @@ index 006b80c..da31c11 100644
  		record.closed = true;
  		record.closedAt = isoNow();
  		if (reset) record.acpx = {
-@@ -2779,6 +2835,14 @@ var AcpxRuntime = class {
+@@ -2779,6 +2836,14 @@ var AcpxRuntime = class {
  		const { handle, state } = this.resolveManagerHandle(input.handle);
  		return await (await this.getManager()).setConfigOption(handle, input.key, input.value, state.mode, input);
  	}

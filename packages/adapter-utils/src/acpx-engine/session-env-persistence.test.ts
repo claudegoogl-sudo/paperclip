@@ -331,14 +331,14 @@ describe("claude_local session env persistence (fork.37 regression)", () => {
     const acpxPkgJson = require.resolve("acpx/package.json");
     const acpxDist = path.dirname(acpxPkgJson);
     const distDir = path.join(acpxDist, "dist");
-    const bundles = (await fs.readdir(distDir)).filter((f) => f.startsWith("live-checkpoint-") && f.endsWith(".js"));
+    // acpx 0.22 ships the persisted-key policy in the shared ipc bundle (0.12
+    // had it in live-checkpoint-*); look at every top-level bundle.
+    const bundles = (await fs.readdir(distDir)).filter((f) => f.endsWith(".js"));
     expect(bundles.length).toBeGreaterThan(0);
     const combined = await Promise.all(
       bundles.map(async (f) => fs.readFile(path.join(distDir, f), "utf8")),
     );
-    const marker = combined.some((text) =>
-      text.includes('new Set(["request_token_usage", "messages.Agent.tool_results", "acpx.session_options.env"])'),
-    );
+    const marker = combined.some((text) => text.includes('"acpx.session_options.env"'));
     expect(marker).toBe(true);
 
     // The patch also carries persistedEnv (the record env override)
@@ -358,7 +358,7 @@ describe("claude_local session env persistence (fork.37 regression)", () => {
 
     // Repo root is four levels up from src/acpx-engine/<this file>.
     const repoRoot = path.resolve(fileURLToPath(new URL(import.meta.url)), "..", "..", "..", "..", "..");
-    const patchPath = path.join(repoRoot, "patches", "acpx@0.12.0.patch");
+    const patchPath = path.join(repoRoot, "patches", "acpx@0.22.0.patch");
     await expect(fs.access(patchPath)).resolves.toBeUndefined();
   });
 });

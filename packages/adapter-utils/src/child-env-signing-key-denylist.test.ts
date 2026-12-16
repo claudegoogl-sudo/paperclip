@@ -110,13 +110,17 @@ describe("child env signing-key denylist", () => {
     const dir = await mkdtemp(path.join(tmpdir(), "signing-denylist-ssh-"));
     const savedPath = process.env.PATH;
     try {
-      // Fake ssh: report which denylisted names appear in its argv (names only),
-      // and whether any reached its own env.
+      // Fake ssh: report which denylisted names appear in its argv or in the
+      // remote script (names only), and whether any reached its own env. The
+      // remote script travels base64-encoded on the first stdin line (not in
+      // argv), so decode it before looking for names.
       const names = JSON.stringify(ALWAYS);
       await writeFile(
         path.join(dir, "ssh"),
-        `#!/usr/bin/env node\nconst n=${names};const a=process.argv.slice(2).join(" ");` +
-          `process.stdout.write(JSON.stringify({argv:n.filter((k)=>a.includes(k+"=")),env:n.filter((k)=>k in process.env),keep:a.includes("KEEP=")}));\n`,
+        `#!/usr/bin/env node\nconst n=${names};const fs=require("fs");` +
+          `const first=fs.readFileSync(0,"utf8").split("\\n")[0];const d=Buffer.from(first,"base64").toString("utf8");` +
+          `const a=process.argv.slice(2).join(" ")+" "+d;` +
+          `process.stdout.write(JSON.stringify({argv:n.filter((k)=>a.includes(k+"=")),env:n.filter((k)=>k in process.env),keep:d.includes("KEEP=")}));\n`,
         { mode: 0o755 },
       );
       process.env.PATH = `${dir}${path.delimiter}${savedPath ?? ""}`;

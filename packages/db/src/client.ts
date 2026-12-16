@@ -676,9 +676,11 @@ function createDbClient(url: string, resolved: DatabaseClientOptions, owner?: ob
     ...driverOptions,
     // A URL `options=-c statement_timeout=...` is the caller's explicit
     // bound; the pool default must not override it as a startup parameter.
+    // An explicit `statementTimeoutMs` option (the controller-instance lease
+    // connection sets one below its client timeout) also beats the pool default.
     connection: (urlSetsStatementTimeout(url)
       ? { ...driverConnection }
-      : { ...driverConnection, statement_timeout: statementTimeoutMs }) as NonNullable<typeof driverOptions.connection>,
+      : { statement_timeout: statementTimeoutMs, ...driverConnection }) as NonNullable<typeof driverOptions.connection>,
     ...sqlOptions,
   });
   const preparedState = resolved.prepare === true

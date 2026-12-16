@@ -104,7 +104,8 @@ describe("signing-key scrub on every adapter-utils spawn path", () => {
     const fakeSsh = path.join(dir, "ssh");
     await writeFile(
       fakeSsh,
-      `#!${process.execPath}\nrequire("fs").writeFileSync(${JSON.stringify(record)}, JSON.stringify({ env: Object.keys(process.env), argv: process.argv.slice(2) }));\n`,
+      `#!${process.execPath}\nconst fs = require("fs");const first = fs.readFileSync(0, "utf8").split("\\n")[0];` +
+        `fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ env: Object.keys(process.env), argv: process.argv.slice(2), script: Buffer.from(first, "base64").toString("utf8") }));\n`,
       "utf8",
     );
     await chmod(fakeSsh, 0o755);
@@ -115,13 +116,15 @@ describe("signing-key scrub on every adapter-utils spawn path", () => {
     for (const stdin of [undefined, "input"]) {
       await rm(record, { force: true });
       await runSshCommand(config as never, "true", { env: { ...allFake(), KEEP_ME: "1" }, stdin });
-      const seen = JSON.parse(await readFile(record, "utf8")) as { env: string[]; argv: string[] };
+      const seen = JSON.parse(await readFile(record, "utf8")) as { env: string[]; argv: string[]; script: string };
       const argv = seen.argv.join(" ");
       for (const key of DENY) {
         expect(seen.env, `stdin=${stdin}`).not.toContain(key);
         expect(argv.includes(key), `argv stdin=${stdin}`).toBe(false);
+        expect(seen.script.includes(key), `script stdin=${stdin}`).toBe(false);
       }
-      expect(argv).toContain("KEEP_ME=");
+      // The remote env travels in the base64 script on stdin, not in argv.
+      expect(seen.script).toContain("KEEP_ME=");
     }
 
     const target = await buildSshSpawnTarget({
@@ -132,7 +135,11 @@ describe("signing-key scrub on every adapter-utils spawn path", () => {
     });
     await target.cleanup();
     const targetArgv = target.args.join(" ");
-    for (const key of DENY) expect(targetArgv.includes(key)).toBe(false);
-    expect(targetArgv).toContain("KEEP_ME=");
+    const targetScript = Buffer.from(String(target.stdinPrefix ?? "").split("\n")[0], "base64").toString("utf8");
+    for (const key of DENY) {
+      expect(targetArgv.includes(key)).toBe(false);
+      expect(targetScript.includes(key)).toBe(false);
+    }
+    expect(targetScript).toContain("KEEP_ME=");
   });
 });

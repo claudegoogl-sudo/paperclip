@@ -94,7 +94,10 @@ describeDatabase("Git workspace activity bindings", () => {
     const text = plan.map(row => row["QUERY PLAN"]).join("\n");
     expect(text).not.toMatch(/Seq Scan on heartbeat_runs/);
     expect(text).toMatch(/heartbeat_runs_company_ctx_execution_workspace_idx/);
-    expect(text).toMatch(/heartbeat_runs_company_ctx_issue_created_idx/);
+    // The planner may serve the issue binding from the fork's native-issue contract
+    // unique index (index-only scan) instead of the context index; either way the
+    // binding is reached through an index, which is what this guard protects.
+    expect(text).toMatch(/heartbeat_runs_company_(ctx_issue_created_idx|native_issue_contract_id_uq)/);
     expect(text).toMatch(/heartbeat_runs_company_ctx_task_created_idx/);
   });
 
