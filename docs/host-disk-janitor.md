@@ -18,11 +18,18 @@ is deletion-eligible only if ALL of these hold:
    explicit allowlist `~/.config/host-disk-janitor/delete-allowlist.txt` (one
    absolute path per line; exact match; missing file = empty). A plain clone that
    is not a registered worktree is kept: `skipped: unregistered-clone`.
+   A worktree locked with `git worktree lock` counts as NOT registered, and the
+   lock also beats an allowlist line: `skipped: locked-worktree`. Unlock it
+   (`git worktree unlock <dir>`) to let the janitor reclaim it.
 4. It is not on the live-runtime denylist (below).
 
 With `--apply` every deleted path is logged with the rule that allowed it:
 `deleted: <dir>  [rule: registered-git-worktree (store <dir>)]` or `[rule: allowlist]`.
-The rules are re-checked immediately before each delete.
+The rules are re-checked immediately before each delete, against guards
+reloaded for the delete step (denylist, `adapter-plugins.json`, allowlist and
+worktree registry; the run-start snapshot can be minutes old after sizing). If
+the denylist cannot be reloaded then, nothing is deleted:
+`skipped at delete (denylist-reload-failed)`.
 
 Even then it is kept when any of these hold:
 
@@ -42,7 +49,10 @@ References at or above a scan root (for example an agent `cwd` of `$HOME`)
 are ignored, because they would shield everything.
 
 **Denylist file format:** one absolute path per line, `#` comments, `~/` allowed.
-A relative path is an error (fail closed). A denylist entry at, inside, or
+A relative path is an error (fail closed). So is any glob character
+(`*`, `?`, `[`, `]`): entries are literal paths, a `foo-*` line would protect
+nothing, so the whole denylist is reported unavailable and nothing is deleted.
+A denylist entry at, inside, or
 containing a candidate keeps the candidate (symlinks are resolved).
 
 **Fail closed:** if the denylist file or `adapter-plugins.json` is missing,
