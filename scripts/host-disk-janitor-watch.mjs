@@ -30,8 +30,8 @@
  *   - `--dry-run` is the default: evaluates and prints, makes NO network
  *     calls. `--apply` is required for any API access (same convention as
  *     the janitor).
- *   - The API credential is read in-process from the operator's auth.json
- *     (same reader as the janitor). It is never logged, never embedded.
+ *   - The API credential is the alarm agent key (PAPERCLIP_ALARM_KEY env or
+ *     ~/.config/paperclip-alarm/alarm.env), read in-process. Never logged.
  *   - Exit codes: 0 = check completed (healthy, alarm filed, deduped, or
  *     recovery closed). 1 = the check could not complete or an action
  *     failed (missing credential, API error) — the systemd unit then shows
@@ -64,7 +64,7 @@
  *   - Stale-state simulation in a sandbox (never touch the live state dir):
  *       PLA_JANITOR_STATE_DIR=/tmp/watch-sandbox \
  *       PLA_JANITOR_WATCH_API_BASE=http://127.0.0.1:<mock-port> \
- *       PLA_JANITOR_AUTH_JSON=/tmp/watch-sandbox/fake-auth.json \
+ *       PLA_JANITOR_WATCH_API_TOKEN=fake-token \
  *       node scripts/host-disk-janitor-watch.mjs --apply --json
  *     (host-disk-janitor-watch.test.mjs runs exactly this against a local
  *     mock API server and asserts dedup / no-op / recovery.)
@@ -113,10 +113,10 @@ export const CONFIG = {
   // Alerts route to the CTO agent. Agent UUID, not a secret.
   ASSIGNEE_AGENT_ID:
     process.env.PLA_JANITOR_WATCH_ASSIGNEE_AGENT_ID || "ca7c92dd-2c00-4811-ae20-dd3bb1782c1d",
-  PAPERCLIP_AUTH_JSON_PATH: process.env.PLA_JANITOR_AUTH_JSON || path.join(HOME, ".paperclip/auth.json"),
-  PAPERCLIP_API_BASE_FALLBACK: "http://localhost:3100",
+  ALARM_ENV_PATH: process.env.PLA_ALARM_ENV || path.join(HOME, ".config/paperclip-alarm/alarm.env"),
+  PAPERCLIP_API_BASE_FALLBACK: "http://127.0.0.1:3100",
   // Test-only overrides: point at a mock server / inject a fake token so the
-  // integration tests never touch the real board or the real auth.json.
+  // integration tests never touch the real board.
   API_BASE_OVERRIDE: process.env.PLA_JANITOR_WATCH_API_BASE || "",
   API_TOKEN_OVERRIDE: process.env.PLA_JANITOR_WATCH_API_TOKEN || "",
 };
@@ -231,30 +231,36 @@ function kbToHuman(kb) {
 // Credential + board API (mirrors the janitor's reader; token never logged)
 // ---------------------------------------------------------------------------
 
-/** Read the API credential in-process from auth.json. Never prints it. */
+/**
+ * Read the alarm API credential in-process (PLA-9666). Never prints it.
+ * Source order: env PAPERCLIP_ALARM_KEY, then the 0600 alarm.env file
+ * (one line `PAPERCLIP_ALARM_KEY=...`, parsed here, never sourced on a
+ * command line). There is deliberately NO fallback to the board credential file:
+ * if neither source has a key, this returns null and callers exit non-zero.
+ */
 export function readApiCredential(config = CONFIG) {
   if (config.API_TOKEN_OVERRIDE && config.API_BASE_OVERRIDE) {
     return { apiBase: config.API_BASE_OVERRIDE, token: config.API_TOKEN_OVERRIDE };
   }
-  if (!existsSync(config.PAPERCLIP_AUTH_JSON_PATH)) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync(config.PAPERCLIP_AUTH_JSON_PATH, "utf8"));
-  } catch {
-    return null;
+  const token = readAlarmKey(config.ALARM_ENV_PATH);
+  if (!token) return null;
+  const apiBase = config.API_BASE_OVERRIDE || process.env.PAPERCLIP_ALARM_API_BASE || config.PAPERCLIP_API_BASE_FALLBACK;
+  return { apiBase, token };
+}
+
+export const DEFAULT_ALARM_ENV_PATH = path.join(HOME, ".config/paperclip-alarm/alarm.env");
+
+/** Return the alarm key from env or the alarm.env file, or "" if absent. */
+export function readAlarmKey(envPath = DEFAULT_ALARM_ENV_PATH, env = process.env) {
+  if (env.PAPERCLIP_ALARM_KEY) return env.PAPERCLIP_ALARM_KEY.trim();
+  if (!envPath || !existsSync(envPath)) return "";
+  let text;
+  try { text = readFileSync(envPath, "utf8"); } catch { return ""; }
+  for (const raw of text.split("\n")) {
+    const m = raw.trim().match(/^(?:export\s+)?PAPERCLIP_ALARM_KEY=(.*)$/);
+    if (m) return m[1].trim().replace(/^(["'])(.*)\1$/, "$2");
   }
-  const credentials = parsed?.credentials || {};
-  let apiBase = process.env.PAPERCLIP_RUNTIME_API_URL || config.PAPERCLIP_API_BASE_FALLBACK;
-  let entry = credentials[apiBase];
-  if (!entry) {
-    const firstKey = Object.keys(credentials)[0];
-    if (!firstKey) return null;
-    apiBase = firstKey;
-    entry = credentials[firstKey];
-  }
-  if (!entry?.token) return null;
-  if (config.API_BASE_OVERRIDE) apiBase = config.API_BASE_OVERRIDE;
-  return { apiBase, token: config.API_TOKEN_OVERRIDE || entry.token };
+  return "";
 }
 
 function apiHeaders(credential) {
@@ -316,7 +322,7 @@ function alarmDescription({ liveness, staleAfterHours, disk, nowIso }) {
     "2. Prune: `node /home/paperclip/scripts/host-disk-janitor.mjs --apply`",
     "3. Restore the scheduling leg that died (crontab line and/or janitor timer).",
     "",
-    "**Auto-resolve contract:** this issue is closed automatically (status → done, one-line recovery comment) by the watchdog as soon as a fresh janitor run (< threshold) is observed. If woken by the recovery comment, no action is needed.",
+    "**No auto-close** (the alarm key is create-only): verify recovery with the local log line `host-disk-janitor-watch: recovered` in `/home/paperclip/.paperclip/instances/default/host-disk-janitor-watch.log` (or `liveness: OK` from `node scripts/host-disk-janitor-watch.mjs`), then close this issue by hand.",
   ].join("\n");
 }
 
@@ -336,20 +342,6 @@ export async function fileAlarmIssue({ liveness, staleAfterHours, disk, companyI
   if (!resp.ok) throw new Error(`alarm issue creation failed: HTTP ${resp.status}`);
   const created = await resp.json();
   return created.identifier || created.id;
-}
-
-export async function resolveAlarmIssue({ issue, credential, liveness, nowIso }) {
-  const comment =
-    `Recovered: host-disk-janitor ran ${liveness.timestampIso} (mode=${liveness.mode ?? "unknown"}, ` +
-    `${liveness.ageHours}h ago) — within the staleness threshold. Auto-closing; no action needed. ` +
-    `(watchdog check at ${nowIso})`;
-  const resp = await fetch(`${credential.apiBase}/api/issues/${issue.id}`, {
-    method: "PATCH",
-    headers: apiHeaders(credential),
-    body: JSON.stringify({ status: "done", comment }),
-  });
-  if (!resp.ok) throw new Error(`alarm recovery close failed: HTTP ${resp.status}`);
-  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -389,7 +381,7 @@ export async function runWatch({ apply = false, now = Date.now() } = {}) {
 
   const credential = readApiCredential();
   if (!credential) {
-    summary.action = { kind: "error", error: "no API credential found in auth.json" };
+    summary.action = { kind: "error", error: "no alarm API key (PAPERCLIP_ALARM_KEY / alarm.env)" };
     return { summary, exitCode: 1 };
   }
 
@@ -421,12 +413,11 @@ export async function runWatch({ apply = false, now = Date.now() } = {}) {
         credential,
       });
       if (open.length > 0) {
-        const closed = [];
-        for (const issue of open) {
-          await resolveAlarmIssue({ issue, credential, liveness, nowIso });
-          closed.push(issue.identifier);
-        }
-        summary.action = { kind: "recovery", closed, recoveredAt: liveness.timestampIso };
+        // D1 create-only: the alarm key cannot PATCH/comment without a run id.
+        // Log one local "recovered" line; a human closes the alarm.
+        const closed = open.map((i) => i.identifier);
+        console.error(`host-disk-janitor-watch: recovered at ${nowIso} (janitor ran ${liveness.timestampIso}); close alarm by hand: ${closed.join(", ")}`);
+        summary.action = { kind: "recovery", closed: [], closeByHand: closed, recoveredAt: liveness.timestampIso };
       } else {
         summary.action = { kind: "no-op" };
       }
@@ -452,7 +443,7 @@ function printSummary(summary) {
     else if (a.deduped) console.log(`action:      alarm already open (${(a.dedupedAgainst || []).join(", ")}) — deduped`);
     else console.log(`action:      would file alarm issue (dry-run: no network call made)`);
   } else if (a.kind === "recovery") {
-    console.log(`action:      recovered — closed alarm issue(s) ${(a.closed || []).join(", ")}`);
+    console.log(`action:      recovered — close by hand: ${(a.closeByHand || []).join(", ")} (no auto-close)`);
   } else if (a.kind === "no-op") {
     console.log(`action:      none (fresh state${summary.mode === "apply" ? ", no open alarm" : ""})`);
   } else if (a.kind === "error") {
