@@ -170,6 +170,13 @@ export async function startPoolerStub(options: { refuseStatementTimeout: boolean
       }
       if (type === "E") {
         const portal = portals.get(body.subarray(0, body.indexOf(0)).toString("utf8")) ?? { sql: "", params: [] };
+        // postgres.js sends begin/commit/rollback as prepared statements on some paths: they change the
+        // transaction status reported by ReadyForQuery and are never recorded as queries.
+        const control = portal.sql.trim().toLowerCase().split(/\s+/)[0];
+        if (control === "begin" || control === "commit" || control === "rollback") {
+          inTransaction = control === "begin";
+          return void socket.write(complete(control.toUpperCase()));
+        }
         const result = resultFor(portal.sql);
         // Recorded on EVERY execute, cached statements included.
         if (!/pg_catalog\.pg_type/i.test(portal.sql)) queries.push({ startup: started, sql: portal.sql, params: portal.params });
