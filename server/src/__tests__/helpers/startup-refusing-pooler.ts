@@ -14,6 +14,7 @@ export interface PoolerStub {
   url: string;
   startups: PoolerStubStartup[];
   queries: PoolerStubQuery[];
+  trace: string[];
   close(): Promise<void>;
 }
 
@@ -101,10 +102,12 @@ function parseTarget(body: Buffer): { kind: string; name: string } {
 export async function startPoolerStub(options: { refuseStatementTimeout: boolean }): Promise<PoolerStub> {
   const startups: PoolerStubStartup[] = [];
   const queries: PoolerStubQuery[] = [];
+  const trace: string[] = [];
+  const t0 = Date.now();
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
     sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
+    socket.on("close", () => { trace.push(`${Date.now() - t0}ms close`); sockets.delete(socket); });
     socket.on("error", () => undefined);
     let buffer = Buffer.alloc(0);
     let started = -1;
@@ -148,6 +151,7 @@ export async function startPoolerStub(options: { refuseStatementTimeout: boolean
     };
 
     const handle = (type: string, body: Buffer) => {
+      trace.push(`${Date.now() - t0}ms s${started} ${type} ${JSON.stringify(body.subarray(0, 90).toString('latin1'))}`);
       if (type === "Q") return runSimple(body.subarray(0, body.indexOf(0)).toString("utf8"));
       if (type === "P") {
         const { name, sql } = parseParse(body);
@@ -214,6 +218,7 @@ export async function startPoolerStub(options: { refuseStatementTimeout: boolean
     url: `postgres://paperclip:paperclip@127.0.0.1:${port}/paperclip`,
     startups,
     queries,
+    trace,
     close: () => new Promise<void>((resolve) => {
       for (const socket of sockets) socket.destroy();
       server.close(() => resolve());

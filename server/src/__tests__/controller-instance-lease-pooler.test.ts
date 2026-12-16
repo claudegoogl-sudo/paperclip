@@ -80,6 +80,7 @@ describe("controller instance lease behind a pooler that refuses the statement_t
       await tickControllerInstanceLease();
     } finally { warn.mockRestore(); }
 
+    expect({ warnings, trace: pooler.trace }).toEqual({ warnings: [], trace: [] });
     expect(lost).not.toHaveBeenCalled();
     // One refusal is expected; any other warning means a renewal failed. Shown on failure.
     expect(warnings.filter(text => !/refused statement_timeout/i.test(text))).toEqual([]);
