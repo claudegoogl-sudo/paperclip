@@ -621,7 +621,10 @@ describe("releaseIssueExecution", () => {
 
     const result = await release({ companyId: RUN.companyId, runId: RUN.id, now: new Date() });
 
-    if (scenario === "done_live") {
+    // A live comment from another agent reaches the assignee on done AND cancelled
+    // tasks, with or without resume intent (DPR-423). Missing, self-authored and
+    // untracked comments stay cancelled.
+    if (scenario === "done_live" || scenario === "cancelled_live" || scenario === "done_no_resume") {
       expect(transaction.cancelDeferredWake).not.toHaveBeenCalled();
       expect(transaction.reopenIssue).toHaveBeenCalledTimes(1);
       expect(transaction.finalizePromotedWake).toHaveBeenCalledTimes(1);
@@ -632,6 +635,87 @@ describe("releaseIssueExecution", () => {
       expect(transaction.finalizePromotedWake).not.toHaveBeenCalled();
       expect(result.outcome.kind).toBe("released");
     }
+  });
+
+  it.each(["done", "cancelled"] as const)("comment during run, run closes issue: delivers an agent-authored comment (no resume intent) on a %s task", async (status) => {
+    const commentIds = ["ceo-comment"];
+    const queue = [wakeCandidate({
+      agentId: ISSUE.assigneeAgentId!,
+      requestedByActorType: "agent",
+      requestedByActorId: "ceo-agent",
+      queuedCommentIds: commentIds,
+      deferredCommentIds: commentIds,
+      deferredContextSeed: { wakeCommentIds: commentIds },
+    })];
+    const transaction = createFakeTransaction({
+      findNextDeferredWake: vi.fn(async () => queue.shift() ?? null),
+      getQueuedCommentLiveness: vi.fn(async () => ({ liveNonSelfCommentIds: commentIds, containedSelfAuthoredComment: false })),
+      reopenIssue: vi.fn(async () => ({ ...ISSUE, status: "todo" })),
+    });
+    const release = createReleaseIssueExecution({
+      issueLock: createFakeIssueLock(createFakeHost(), transaction, { ...ISSUE, status }),
+      recovery: createFakeRecovery(),
+    });
+
+    const result = await release({ companyId: RUN.companyId, runId: RUN.id, now: new Date() });
+
+    expect(transaction.cancelDeferredWake).not.toHaveBeenCalled();
+    expect(transaction.reopenIssue).toHaveBeenCalledTimes(1);
+    expect(transaction.finalizePromotedWake).toHaveBeenCalledTimes(1);
+    expect(result.outcome.kind).toBe("promoted");
+  });
+
+  it("comment during run, run closes issue: an agent comment written by the assignee itself never reopens the task", async () => {
+    const commentIds = ["own-comment"];
+    const queue = [wakeCandidate({
+      agentId: ISSUE.assigneeAgentId!,
+      requestedByActorType: "agent",
+      requestedByActorId: ISSUE.assigneeAgentId!,
+      queuedCommentIds: commentIds,
+      deferredCommentIds: commentIds,
+    })];
+    const transaction = createFakeTransaction({
+      findNextDeferredWake: vi.fn(async () => queue.shift() ?? null),
+      getQueuedCommentLiveness: vi.fn(async () => ({ liveNonSelfCommentIds: commentIds, containedSelfAuthoredComment: false })),
+      reopenIssue: vi.fn(async () => ({ ...ISSUE, status: "todo" })),
+    });
+    const release = createReleaseIssueExecution({
+      issueLock: createFakeIssueLock(createFakeHost(), transaction, { ...ISSUE, status: "done" }),
+      recovery: createFakeRecovery(),
+    });
+
+    const result = await release({ companyId: RUN.companyId, runId: RUN.id, now: new Date() });
+
+    expect(transaction.cancelDeferredWake).toHaveBeenCalledWith(expect.objectContaining({
+      reason: "Deferred execution wake no longer applies to a terminal task",
+    }));
+    expect(transaction.reopenIssue).not.toHaveBeenCalled();
+    expect(result.outcome.kind).toBe("released");
+  });
+
+  it.each(["in_review", "blocked"] as const)("comment during run, run ends %s: delivers the deferred comment wake without reopening", async (status) => {
+    const commentIds = ["feedback"];
+    const queue = [wakeCandidate({
+      agentId: ISSUE.assigneeAgentId!,
+      requestedByActorType: "user",
+      queuedCommentIds: commentIds,
+      deferredCommentIds: commentIds,
+    })];
+    const transaction = createFakeTransaction({
+      findNextDeferredWake: vi.fn(async () => queue.shift() ?? null),
+      getQueuedCommentLiveness: vi.fn(async () => ({ liveNonSelfCommentIds: commentIds, containedSelfAuthoredComment: false })),
+    });
+    const release = createReleaseIssueExecution({
+      issueLock: createFakeIssueLock(createFakeHost(), transaction, { ...ISSUE, status }),
+      recovery: createFakeRecovery(),
+    });
+
+    const result = await release({ companyId: RUN.companyId, runId: RUN.id, now: new Date() });
+
+    expect(transaction.cancelDeferredWake).not.toHaveBeenCalled();
+    expect(transaction.reopenIssue).not.toHaveBeenCalled();
+    expect(transaction.finalizePromotedWake).toHaveBeenCalledTimes(1);
+    expect(result.outcome.kind).toBe("promoted");
   });
 
   it("never reopens the issue when the promotion claim loses the race, and moves on to the next wake", async () => {

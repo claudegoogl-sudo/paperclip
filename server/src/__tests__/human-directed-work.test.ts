@@ -5,7 +5,7 @@ import { agents, companies, createDb, heartbeatRuns, agentWakeupRequests, issues
 import { LOW_TRUST_REVIEW_PRESET } from "@paperclipai/shared";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { createPostgresWatchdogAdapter } from "../modules/active-run-watchdog/adapters/postgres.js";
-import { issueService } from "../services/issues.js";
+import { ASSIGNMENT_CHANGED_WAKE_CANCEL_REASON, issueService } from "../services/issues.js";
 import { authorizationService } from "../services/authorization.js";
 import { resolveAndRetainRunTrustPreset } from "../services/run-trust-preset.js";
 import { assertLowTrustWorkspaceIsolation } from "../services/low-trust-runtime-containment.js";
@@ -218,6 +218,22 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(automatic.trustPreset).not.toHaveProperty("humanDirectedIssueId");
     const human = await launch(f, issue, { human: true });
     expect(human.trustPreset).toHaveProperty("humanDirectedIssueId", issue.id);
+  });
+
+  it("reassignment cancels a pending user comment wake with a stated reason and keeps finished wake history clean", async () => {
+    const f = await seed(); const issue = await task(f);
+    const base = { companyId: f.companyId, agentId: f.agent.id, source: "automation", requestedByActorType: "user",
+      requestedByActorId: "owner", payload: { issueId: issue.id, mutation: "comment" } };
+    const [pending] = await db.insert(agentWakeupRequests).values({ ...base, status: "deferred_issue_execution",
+      reason: "issue_execution_deferred" }).returning();
+    const [finished] = await db.insert(agentWakeupRequests).values({ ...base, status: "completed",
+      reason: "issue_commented" }).returning();
+    await issueService(db).update(issue.id, { assigneeAgentId: f.other.id });
+    const [afterPending] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, pending.id));
+    expect(afterPending).toMatchObject({ status: "cancelled", error: ASSIGNMENT_CHANGED_WAKE_CANCEL_REASON });
+    // A wake that already ran keeps its revocation status but gets no error text.
+    const [afterFinished] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, finished.id));
+    expect(afterFinished).toMatchObject({ status: "cancelled", error: null });
   });
 
   it("a late watchdog success cannot restore a request revoked by reassignment", async () => {

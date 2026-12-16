@@ -373,22 +373,31 @@ async function promoteDeferredWake(
       finishingRunId: run.id,
       commentIds: workingCandidate.deferredCommentIds,
     });
+    // A comment posted by someone other than the finishing run while that run
+    // was active is feedback the run never read. It must reach the assignee
+    // even when the run closed the issue meanwhile, whoever wrote it: a board
+    // user, or another agent (for example a CEO comment on a delivered task).
+    // Only a wake that carries live comment ids qualifies; a continuation or
+    // recovery wake without a comment stays stale on a closed task.
+    const wakeKind = workingCandidate.wakeReason ?? workingCandidate.reason;
+    const agentCommentForAssignee =
+      workingCandidate.agentId === currentIssue.assigneeAgentId &&
+      workingCandidate.requestedByActorType === "agent" &&
+      workingCandidate.requestedByActorId !== workingCandidate.agentId &&
+      workingCandidate.queuedCommentIds.length > 0 &&
+      (wakeKind === "issue_commented" || workingCandidate.deferredContextSeed.resumeIntent === true);
     shouldReopen =
       !selfAuthorship.allSelfAuthored &&
       (workingCandidate.requestedByActorType === "user" ||
         workingCandidate.wakeReason === "issue_reopened_via_comment" ||
-        (currentIssue.status === "done" &&
-          workingCandidate.agentId === currentIssue.assigneeAgentId &&
-          workingCandidate.requestedByActorType === "agent" &&
-          workingCandidate.deferredContextSeed.resumeIntent === true &&
-          workingCandidate.queuedCommentIds.length > 0));
+        agentCommentForAssignee);
   }
 
-  // Agent continuations can outlive the work they addressed. Live,
-  // non-self feedback with an explicit resume intent must still be read
-  // after completion; it cannot revive a cancelled task. Other stale
-  // continuations cannot revive assignee execution. Cancel before claiming promotion so
-  // the compare-and-set still sees the deferred wake.
+  // Agent continuations can outlive the work they addressed. Live, non-self
+  // comment feedback (see shouldReopen above) must still be read after the
+  // run closed the task. Other stale continuations (no comment) cannot revive
+  // assignee execution. Cancel before claiming promotion so the
+  // compare-and-set still sees the deferred wake.
   const onboardingResultReport = currentIssue.status === "done" && currentIssue.originKind === "onboarding_first_task" &&
     await ports.transaction.isCompletedOnboardingHandoffWake({ companyId: run.companyId, issueId: currentIssue.id,
       agentId: workingCandidate.agentId, reason: workingCandidate.wakeReason ?? workingCandidate.reason,
