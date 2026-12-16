@@ -1281,6 +1281,10 @@ export function redactSensitiveText(input: string): string {
         const leading = whitespaceMatch?.[1] ?? "";
         const trailing = whitespaceMatch?.[2] ?? "";
         const sanitizedJson = JSON.stringify(sanitizeJsonValue(parsed));
+        // Nothing was redacted: keep the input byte-for-byte. Re-serializing would
+        // rewrite JSON escapes (e.g. `\u0026` -> `&`), which breaks values that
+        // must come back unchanged such as SigV4 presigned upload links.
+        if (sanitizedJson === JSON.stringify(parsed)) return input;
         return leading + sanitizedJson + trailing;
       } catch {
         // SECURITY-CRITICAL: any structural-walk failure (e.g. a pathologically

@@ -192,6 +192,13 @@ const support = await getEmbeddedPostgresTestSupport();
       : { type, source: "agent_key", agentId: principalId, companyId };
     await request(app(actor)).post(`/api/agents/${id}/pause`).send({}).expect(403);
     const response = await request(app(actor)).patch(`/api/agents/${id}`).send({ defaultEnvironmentId: boundEnvironmentId });
+    if (type === "agent") {
+      // Fork policy: an agent caller may change only adapterConfig.model / fallbackModel on another
+      // agent, so it cannot migrate the environment even with agents:configure (upstream allows it).
+      expect(response.status, JSON.stringify(response.body)).toBe(403);
+      expect(await current(id)).toMatchObject({ defaultEnvironmentId: otherEnvironmentId, lifecycleState: "ready", status: "running" });
+      return;
+    }
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     expect(await current(id)).toMatchObject({ defaultEnvironmentId: boundEnvironmentId, lifecycleState: "pausing", status: "paused" });
   });

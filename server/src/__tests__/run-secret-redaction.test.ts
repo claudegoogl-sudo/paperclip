@@ -200,7 +200,9 @@ describe("batched run secret redaction", () => {
 
 describe("bounded task notification redaction", () => {
   beforeEach(() => { resolveVersion.mockClear(); });
-  const entry = (id: number, value = secret) => ({ fingerprintSha256: `fixture-${id}`, material: { value } });
+  // The registry dedupes by the entry's MAC, else by its encrypted material (the fork dropped the
+// unsalted fingerprint), so distinct entries need distinct material.
+  const entry = (id: number, value = secret) => ({ material: { value, entry: id } });
   const run = (id: number, entries = [entry(0)]) => ({ id: `run-${id}`, contextSnapshot: { paperclipSecretRedactions: entries } });
   function fixture(groups: unknown[][]) {
     const limit = vi.fn(async () => groups.shift() ?? []);

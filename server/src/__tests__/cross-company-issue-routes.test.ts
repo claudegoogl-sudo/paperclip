@@ -489,11 +489,17 @@ describe("cross-company issue access over HTTP", () => {
     mockIssueService.getById.mockResolvedValue(null);
     const missing = await request(await createApp(actor(CONTROL))).get(`/api/issues/${ISSUE_ID}`);
     mockIssueService.getById.mockResolvedValue(foreign());
+    // Upstream gave the task lookup (GET /issues/:id) a final, agent-only 404 body; the other routes
+    // keep the plain body. The no-oracle rule is per route: a denied foreign issue must answer exactly
+    // like a missing one on the SAME route.
     for (const [m, u, b] of [["get", "", undefined], ["get", "/comments", undefined], ["post", "/comments", { body: "x" }], ["patch", "", { title: "x" }]] as const) {
+      mockIssueService.getById.mockResolvedValue(null);
+      const missingOnRoute = await (request(await createApp(actor(CONTROL))) as any)[m](`/api/issues/${ISSUE_ID}${u}`).send(b);
+      mockIssueService.getById.mockResolvedValue(foreign());
       const denied = await (request(await createApp(actor(CONTROL))) as any)[m](`/api/issues/${ISSUE_ID}${u}`).send(b);
       expect(denied.status).toBe(404);
-      expect(denied.text).toBe(missing.text);
-      expect(denied.headers["content-type"]).toBe(missing.headers["content-type"]);
+      expect(denied.text).toBe(missingOnRoute.text);
+      expect(denied.headers["content-type"]).toBe(missingOnRoute.headers["content-type"]);
     }
     expect(miss.text).toBe(missing.text);
   });
