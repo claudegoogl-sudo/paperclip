@@ -358,8 +358,11 @@ pg_guard__req() {
   code="${out##*$'\n'}"; [ -n "$code" ] || code=000
   printf '%s\n%s' "$code" "${out%$'\n'*}"
 }
-pg_guard__code() { printf '%s' "$1" | head -n 1; }
-pg_guard__body() { printf '%s' "$1" | tail -n +2; }
+# Pure parameter expansion, no pipe: `printf | head -n 1` makes head exit before
+# printf has written a large body (a 200-run list), and bash prints
+# "printf: write error: Broken pipe" to stderr on every call.
+pg_guard__code() { printf '%s\n' "${1%%$'\n'*}"; }
+pg_guard__body() { case "$1" in *$'\n'*) printf '%s' "${1#*$'\n'}" ;; esac; }
 
 # Print one line per run in the given statuses (jq filter on .status).
 # Returns 3 when the company list cannot be read.

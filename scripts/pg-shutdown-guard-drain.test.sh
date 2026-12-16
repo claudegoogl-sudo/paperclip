@@ -129,6 +129,34 @@ printf '%s' "$out" | grep -q 'waiting for 1 active run' && ok "progress line cou
 held && ok "hold kept for stop/install/start" || bad "hold dropped"
 bash "$GUARD" drain-release >/dev/null 2>&1; ! held && ok "released" || bad "not released"
 
+echo "== case: large runs payload -> no 'Broken pipe' noise from the helpers =="
+# A 200-run list is far above the 64 KiB pipe buffer; `printf | head -n 1` used to
+# print "printf: write error: Broken pipe" once per helper call.
+setup 2 running
+python3 - "$TMP" <<'PYBIG'
+import json, sys, os
+d = sys.argv[1]
+runs = [{"id": "run-%08d" % i, "status": "succeeded", "agentId": "agent-aaaa", "startedAt": "2026-10-10T12:00:00Z", "note": "x" * 600} for i in range(200)]
+runs.append({"id": "run-11111111", "status": "running", "agentId": "agent-aaaa", "startedAt": "2026-10-10T12:00:00Z"})
+json.dump({"c1": runs}, open(os.path.join(d, "runs.json"), "w"))
+PYBIG
+out="$(bash "$GUARD" drain 2>&1)"; rc=$?
+[ "$rc" = 0 ] && ok "big payload: drain exit 0" || { bad "big payload: drain exit $rc"; echo "$out" | head -5; }
+printf '%s' "$out" | grep -qi 'broken pipe\|write error' && { bad "Broken pipe noise on stderr"; echo "$out" | head -3; } || ok "no Broken pipe / write error line"
+printf '%s' "$out" | grep -q 'waiting for 1 active run' && ok "big payload: busy poll still counts the running run" || bad "big payload: busy count lost"
+bash "$GUARD" drain-release >/dev/null 2>&1
+setup -1 running
+python3 - "$TMP" <<'PYBIG'
+import json, sys, os
+d = sys.argv[1]
+runs = [{"id": "run-%08d" % i, "status": "succeeded", "note": "x" * 600} for i in range(200)]
+runs.append({"id": "run-11111111", "status": "running", "agentId": "agent-aaaa", "startedAt": "2026-10-10T12:00:00Z"})
+json.dump({"c1": runs}, open(os.path.join(d, "runs.json"), "w"))
+PYBIG
+out="$(PG_GUARD_DRAIN_TIMEOUT=3 bash "$GUARD" drain 2>&1)"; rc=$?
+[ "$rc" = 3 ] && ok "big payload: timeout exit 3" || { bad "big payload: timeout exit $rc"; echo "$out" | head -5; }
+printf '%s' "$out" | grep -qi 'broken pipe\|write error' && bad "Broken pipe noise on timeout path" || ok "no Broken pipe line on timeout path"
+
 echo "== case: never drains -> timeout, hold cleared, exit 3 (installer: exit 10) =="
 setup -1 running
 out="$(PG_GUARD_DRAIN_TIMEOUT=3 bash "$GUARD" drain 2>&1)"; rc=$?
