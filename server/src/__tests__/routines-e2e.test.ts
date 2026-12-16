@@ -1177,7 +1177,8 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
       const taken = await request(forOwner).patch(`/api/routines/${ownersRoutine}`).send({ assigneeAgentId: ownersHelper });
       expect(taken.status, JSON.stringify(taken.body)).toBe(200);
       // The agent that runs a routine still reschedules its own, also through its trigger.
-      const runner = await createApp({ type: "agent", agentId, companyId });
+      // The fork stamps and requires an agent actor source (getActorInfo denies an unset one).
+      const runner = await createApp({ type: "agent", agentId, companyId, source: "agent_key" });
       expect((await request(runner).patch(`/api/routines/${membersRoutine}`).send({ schedule: { cronExpression: "0 9 * * 1", timezone: "UTC" } })).status).toBe(200);
       expect((await request(runner).patch(`/api/routine-triggers/${trigger.body.trigger.id}`).send({ cronExpression: "0 10 * * 1" })).status).toBe(200);
     });
