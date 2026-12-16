@@ -162,14 +162,22 @@ export function routineRoutes(
   ) {
     if (req.actor.type !== "agent" || runsIt) return;
     // An explicit tasks:assign grant over the routine's assignee (a routines:manage grantee) is also enough.
+    // The shortcut needs the routines:manage grant itself: an agent that merely acts for the routine's
+    // person (and holds tasks:assign by default) must still pass the person's own tasks:assign check below.
     if (routine.assigneeAgentId && routine.assigneeAgentId !== req.actor.agentId) {
-      const assignDecision = await access.decide({
+      const manageDecision = await access.decide({
+        actor: req.actor,
+        action: "routines:manage",
+        resource: { type: "agent", companyId: routine.companyId, agentId: routine.assigneeAgentId },
+        scope: { targetAgentId: routine.assigneeAgentId },
+      });
+      const assignDecision = manageDecision.allowed ? await access.decide({
         actor: req.actor,
         action: "tasks:assign",
         resource: { type: "issue", companyId: routine.companyId, assigneeAgentId: routine.assigneeAgentId },
         scope: { assigneeAgentId: routine.assigneeAgentId },
-      });
-      if (assignDecision.allowed) return;
+      }) : null;
+      if (assignDecision?.allowed) return;
     }
     const actsFor = await agentActsForRoutinePerson(req, routine);
     if (!actsFor || !(await access.canUser(routine.companyId, actsFor, "tasks:assign"))) {
