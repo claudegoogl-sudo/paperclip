@@ -44,6 +44,8 @@ describeEmbeddedPostgres("company secret proposals migration", () => {
         (SELECT count(*)::int FROM pg_constraint WHERE conrelid = 'company_secret_proposals'::regclass AND contype <> 'n') AS constraints,
         (SELECT count(*)::int FROM pg_indexes WHERE tablename = 'company_secret_proposals') AS indexes
     `;
-    expect(result).toEqual({ constraints: 14, indexes: 6 });
+    // 6 indexes from the original migration + company_secret_proposals_origin_run_id_idx
+    // (migration 0477: FK support index for heartbeat_runs deletes).
+    expect(result).toEqual({ constraints: 14, indexes: 7 });
   }, 30_000);
 });
