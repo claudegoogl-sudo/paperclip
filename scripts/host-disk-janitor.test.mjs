@@ -758,7 +758,7 @@ function ddSandbox() {
     TMP_DIR: path.join(home, "tmp-unused"),
     TMP_SCRATCH_PATTERNS: [],
     STATE_DIR: path.join(home, "state"),
-    PAPERCLIP_AUTH_JSON_PATH: path.join(home, "no-such-auth.json"),
+    PAPERCLIP_KEY_FILE_PATH: path.join(home, "no-such.key"),
     SELF_SCRIPT_PATH: path.join(home, "__self_not_under_any_candidate__", "host-disk-janitor.mjs"),
     OWNER_DECISION_GLOBS: [],
     OWNER_DECISION_PATHS: [],
