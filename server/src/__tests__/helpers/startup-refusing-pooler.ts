@@ -62,9 +62,15 @@ function resultFor(sql: string): { columns: Column[]; rows: string[][]; tag: str
   return { columns: [], rows: [], tag: "SELECT 0" };
 }
 
-function bindParams(body: Buffer): Array<string | null> {
-  let offset = body.indexOf(0) + 1; // portal
-  offset = body.indexOf(0, offset) + 1; // statement
+interface BoundPortal { sql: string; params: Array<string | null> }
+
+/** Bind: `portal\0statement\0 formats params ...`. Returns the names and the text-format parameter values. */
+function parseBind(body: Buffer): { portal: string; statement: string; params: Array<string | null> } {
+  const portalEnd = body.indexOf(0);
+  const portal = body.subarray(0, portalEnd).toString("utf8");
+  const statementEnd = body.indexOf(0, portalEnd + 1);
+  const statement = body.subarray(portalEnd + 1, statementEnd).toString("utf8");
+  let offset = statementEnd + 1;
   const formats = body.readInt16BE(offset);
   offset += 2 + formats * 2;
   const count = body.readInt16BE(offset);
@@ -77,7 +83,19 @@ function bindParams(body: Buffer): Array<string | null> {
     values.push(body.subarray(offset, offset + length).toString("utf8"));
     offset += length;
   }
-  return values;
+  return { portal, statement, params: values };
+}
+
+/** Parse: `name\0sql\0 ...`. */
+function parseParse(body: Buffer): { name: string; sql: string } {
+  const nameEnd = body.indexOf(0);
+  const start = nameEnd + 1;
+  return { name: body.subarray(0, nameEnd).toString("utf8"), sql: body.subarray(start, body.indexOf(0, start)).toString("utf8") };
+}
+
+/** Describe / Close: `S|P name\0`. */
+function parseTarget(body: Buffer): { kind: string; name: string } {
+  return { kind: String.fromCharCode(body[0]!), name: body.subarray(1, body.indexOf(0, 1)).toString("utf8") };
 }
 
 export async function startPoolerStub(options: { refuseStatementTimeout: boolean }): Promise<PoolerStub> {
@@ -90,8 +108,10 @@ export async function startPoolerStub(options: { refuseStatementTimeout: boolean
     socket.on("error", () => undefined);
     let buffer = Buffer.alloc(0);
     let started = -1;
-    let parsedSql = "";
-    let params: Array<string | null> = [];
+    // Prepared statements and portals by NAME. postgres.js caches named statements per connection,
+    // so on a later tick the client sends only Bind/Execute for a statement parsed earlier.
+    const statements = new Map<string, string>();
+    const portals = new Map<string, BoundPortal>();
     let inTransaction = false;
     const status = () => (inTransaction ? "T" : "I");
     const ready = () => message("Z", Buffer.from(status(), "latin1"));
@@ -130,22 +150,35 @@ export async function startPoolerStub(options: { refuseStatementTimeout: boolean
     const handle = (type: string, body: Buffer) => {
       if (type === "Q") return runSimple(body.subarray(0, body.indexOf(0)).toString("utf8"));
       if (type === "P") {
-        const start = body.indexOf(0) + 1;
-        parsedSql = body.subarray(start, body.indexOf(0, start)).toString("utf8");
+        const { name, sql } = parseParse(body);
+        statements.set(name, sql);
         return void socket.write(message("1"));
       }
-      if (type === "B") { params = bindParams(body); return void socket.write(message("2")); }
+      if (type === "B") {
+        const { portal, statement, params } = parseBind(body);
+        portals.set(portal, { sql: statements.get(statement) ?? "", params });
+        return void socket.write(message("2"));
+      }
       if (type === "D") {
-        const result = resultFor(parsedSql);
-        const count = Math.max(0, ...[...parsedSql.matchAll(/\$(\d+)/g)].map(match => Number(match[1])));
-        const describeParams = String.fromCharCode(body[0]!) === "S"
+        const { kind, name } = parseTarget(body);
+        const text = kind === "S" ? statements.get(name) ?? "" : portals.get(name)?.sql ?? "";
+        const result = resultFor(text);
+        const count = Math.max(0, ...[...text.matchAll(/\$(\d+)/g)].map(match => Number(match[1])));
+        const describeParams = kind === "S"
           ? message("t", Buffer.concat([int16(count), ...Array.from({ length: count }, () => int32(0))])) : Buffer.alloc(0);
         return void socket.write(Buffer.concat([describeParams, result.columns.length ? rowDescription(result.columns) : message("n")]));
       }
       if (type === "E") {
-        const result = resultFor(parsedSql);
-        if (!/pg_catalog\.pg_type/i.test(parsedSql)) queries.push({ startup: started, sql: parsedSql, params });
+        const portal = portals.get(body.subarray(0, body.indexOf(0)).toString("utf8")) ?? { sql: "", params: [] };
+        const result = resultFor(portal.sql);
+        // Recorded on EVERY execute, cached statements included.
+        if (!/pg_catalog\.pg_type/i.test(portal.sql)) queries.push({ startup: started, sql: portal.sql, params: portal.params });
         return void socket.write(Buffer.concat([...result.rows.map(dataRow), complete(result.tag)]));
+      }
+      if (type === "C") {
+        const { kind, name } = parseTarget(body);
+        (kind === "S" ? statements : portals).delete(name);
+        return void socket.write(message("3"));
       }
       if (type === "S") return void socket.write(ready());
       if (type === "X") return void socket.end();
