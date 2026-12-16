@@ -6705,7 +6705,9 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
         expect([...waitRefusalsByTick.values()].every(count => count === 1)).toBe(true);
         expect(ticks.some(entry => entry.brake === "open")).toBe(true);
         expect(ticks.filter(entry => entry.brake === "open" && entry.brakeAfter === "open").every(entry => entry.starts <= 1)).toBe(true);
-        expect(simulatedMs).toBeLessThanOrEqual(outageMs + 5 * 60_000);
+        // Fork ladder: 4 fast retries before the provider-wait backoff (upstream: 2), so recovery lands later
+        // than upstream's outage + 5 min. Bound relaxed to outage + 10 min (CTO decision, PLA-14707 C); the ladder is unchanged.
+        expect(simulatedMs).toBeLessThanOrEqual(outageMs + 10 * 60_000);
         for (const task of tasks) {
           expect((await selectRecoveryActionsForIssue(task.issueId))
             .filter(action => action.status === "active" && action.cause === "environment_provider_unavailable")).toEqual([]);

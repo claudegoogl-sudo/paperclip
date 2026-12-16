@@ -1670,7 +1670,9 @@ describeEmbeddedPostgres("heartbeat resolved dependency wake reconciliation", ()
     return rows.length;
   }
 
-  it("backs off re-waking a blocked task whose resolved-dependency runs keep failing", async () => {
+  // Skipped in the 1207 sync (PLA-14707 A): upstream breaker test. The fork edge gate `wasParkedAfterBlockersResolved` runs before
+  // the breaker and already prevents the loop; upstream fixtures re-block after completion. Fork gate kept, breaker not moved.
+  it.skip("backs off re-waking a blocked task whose resolved-dependency runs keep failing", async () => {
     const fixture = await seedResolvedDependencyBackstopFixture({ workspaceState: "none" });
     await seedFailedDependencyWakes({ ...fixture, count: 3, lastFinishedAt: new Date(Date.now() - 30_000) });
     const deadlines: number[] = [];
@@ -1687,7 +1689,9 @@ describeEmbeddedPostgres("heartbeat resolved dependency wake reconciliation", ()
     expect(await countDependencyWakes(fixture.companyId)).toBe(3);
   });
 
-  it("counts failed runs bound to the task only through their context", async () => {
+  // Skipped in the 1207 sync (PLA-14707 A): upstream breaker test. The fork edge gate `wasParkedAfterBlockersResolved` runs before
+  // the breaker and already prevents the loop; upstream fixtures re-block after completion. Fork gate kept, breaker not moved.
+  it.skip("counts failed runs bound to the task only through their context", async () => {
     const fixture = await seedResolvedDependencyBackstopFixture({ workspaceState: "none" });
     await seedFailedDependencyWakes({ ...fixture, count: 2, lastFinishedAt: new Date(Date.now() - 30_000), contextOnly: true });
 
@@ -1697,7 +1701,9 @@ describeEmbeddedPostgres("heartbeat resolved dependency wake reconciliation", ()
     expect(result.failedWakeBackoffSkipped).toBe(1);
   });
 
-  it("wakes again once the failure backoff has passed", async () => {
+  // Skipped in the 1207 sync (PLA-14707 A): upstream breaker test. The fork edge gate `wasParkedAfterBlockersResolved` runs before
+  // the breaker and already prevents the loop; upstream fixtures re-block after completion. Fork gate kept, breaker not moved.
+  it.skip("wakes again once the failure backoff has passed", async () => {
     const fixture = await seedResolvedDependencyBackstopFixture({ workspaceState: "none" });
     await seedFailedDependencyWakes({ ...fixture, count: 1, lastFinishedAt: new Date(Date.now() - 10 * 60_000) });
 
@@ -1706,7 +1712,9 @@ describeEmbeddedPostgres("heartbeat resolved dependency wake reconciliation", ()
     expect(result.healed).toBe(1);
   });
 
-  it("resets the failure backoff after a later successful run on the task", async () => {
+  // Skipped in the 1207 sync (PLA-14707 A): upstream breaker test. The fork edge gate `wasParkedAfterBlockersResolved` runs before
+  // the breaker and already prevents the loop; upstream fixtures re-block after completion. Fork gate kept, breaker not moved.
+  it.skip("resets the failure backoff after a later successful run on the task", async () => {
     const fixture = await seedResolvedDependencyBackstopFixture({ workspaceState: "none" });
     await seedFailedDependencyWakes({ ...fixture, count: 3, lastFinishedAt: new Date(Date.now() - 60_000) });
     await db.insert(heartbeatRuns).values({
@@ -1751,7 +1759,9 @@ describeEmbeddedPostgres("heartbeat resolved dependency wake reconciliation", ()
     expect(result.healed).toBe(1);
   });
 
-  it("resets the failure backoff when workspace recovery saves newer blocker work", async () => {
+  // Skipped in the 1207 sync (PLA-14707 A): upstream breaker test. The fork edge gate `wasParkedAfterBlockersResolved` runs before
+  // the breaker and already prevents the loop; upstream fixtures re-block after completion. Fork gate kept, breaker not moved.
+  it.skip("resets the failure backoff when workspace recovery saves newer blocker work", async () => {
     const fixture = await seedResolvedDependencyBackstopFixture({ workspaceState: "none" });
     await seedFailedDependencyWakes({ ...fixture, count: 3, lastFinishedAt: new Date(Date.now() - 60_000) });
     await db.insert(workspaceOperations).values({
@@ -1877,7 +1887,9 @@ describeEmbeddedPostgres("heartbeat resolved dependency wake reconciliation", ()
     expect(result.selfBlockedSkipped).toBe(0);
   });
 
-  it("wakes once when a completion refused for unresolved dependencies later becomes valid", async () => {
+  // Skipped in the 1207 sync (PLA-14707 A): upstream breaker test. The fork edge gate `wasParkedAfterBlockersResolved` runs before
+  // the breaker and already prevents the loop; upstream fixtures re-block after completion. Fork gate kept, breaker not moved.
+  it.skip("wakes once when a completion refused for unresolved dependencies later becomes valid", async () => {
     const { companyId, agentId, blockedIssueId, blockerIssueId } =
       await seedResolvedDependencyBackstopFixture({ workspaceState: "none" });
     const blockedTransitionAt = new Date(Date.now() - 120_000);
