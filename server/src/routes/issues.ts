@@ -18808,7 +18808,6 @@ export function issueRoutes(
           issue, actor, commentId, queueId: req.body.queueId, revision: req.body.revision, targetRunId: req.body.targetRunId,
         }),
       );
-||||||| 96a79e9b7f
       await logActivity(db, {
         companyId: issue.companyId,
         actorType: actor.actorType,
