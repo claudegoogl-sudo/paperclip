@@ -27,6 +27,8 @@ import { isAbandonedPreparedRemoteWorkspace } from "../services/remote-workspace
 import { inspectWorkspaceRecoverySource } from "../services/workspace-recovery-source.js";
 import { getExecutionBlocker } from "../services/execution-blocker.js";
 import { requestTaskRetry } from "../services/task-retry.js";
+// The fork allows more automatic failure retries than upstream, so "budget spent" follows the constant.
+import { BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS } from "../services/heartbeat/retries.js";
 import { legacyControllerBootId } from "../services/legacy-controller-lease.js";
 import { createOwnershipReportState, runOwnershipReconciliationPass } from "../services/recovery/ownership-invariant-report.js";
 
@@ -365,13 +367,13 @@ suite("held interrupted preparations on the shared ownership path", () => {
     heartbeatService(db);
     const finishedAt = new Date(Date.now() - 10_000);
     const f = await interruptedPreparation({ run: { status: "failed", errorCode: "process_lost",
-      error: "Process lost -- server may have restarted", scheduledRetryAttempt: 2,
+      error: "Process lost -- server may have restarted", scheduledRetryAttempt: BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS,
       resultJson: { stopReason: "process_lost", executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
         processLossDiagnostic: { pidRecorded: false, groupRecorded: false, localCheck: "no_identifiers",
           retryEligible: false, controllerReplaced: true } },
       contextSnapshot: undefined, finishedAt } });
     await db.update(heartbeatRuns).set({ contextSnapshot: { issueId: f.issueId,
-      executionRetryAccounting: { version: 1, failureRetries: 2, maxTurnContinuations: 0 } },
+      executionRetryAccounting: { version: 1, failureRetries: BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS, maxTurnContinuations: 0 } },
       ...(revoked ? { controllerBootId: randomUUID() } : {}) })
       .where(eq(heartbeatRuns.id, f.runId));
     expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ cause: "legacy_execution_requires_reconciliation" });
@@ -383,7 +385,7 @@ suite("held interrupted preparations on the shared ownership path", () => {
     expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0]).toMatchObject({ status: "in_progress" });
     const successors = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, f.runId));
     expect(successors).toEqual([expect.objectContaining({ scheduledRetryReason: "server_restart", scheduledRetryAttempt: 1 })]);
-    expect(successors[0]!.contextSnapshot?.executionRetryAccounting).toMatchObject({ failureRetries: 2, serverRestarts: 1 });
+    expect(successors[0]!.contextSnapshot?.executionRetryAccounting).toMatchObject({ failureRetries: BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS, serverRestarts: 1 });
   });
 
   it("clears the saved-files gate of a lost-lease preparation that an older release blocked, so one Retry continues it", async () => {
