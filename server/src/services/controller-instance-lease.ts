@@ -92,6 +92,9 @@ function holdsStampedWorkSql(bootId: string) {
  * Returns whether it still holds work, or that a newer boot fenced it.
  */
 function renewInDatabase(db: Db): (stampedRecently: boolean) => Promise<RenewResult> {
+  // Set once the pooler refused the startup parameter and the lease connection
+  // was replaced by one that sends none.
+  let boundBySession = false;
   return async stampedRecently => {
     const bootId = currentControllerBootId();
     const records = holdsStampedWorkSql(bootId);
@@ -111,14 +114,27 @@ function renewInDatabase(db: Db): (stampedRecently: boolean) => Promise<RenewRes
         renewed_at = case when ${holds} then now() else controller_instances.renewed_at end
       where controller_instances.fenced_at is null and controller_instances.stopped_at is null
       returning epoch, ${holds} as holds, ${records} as records`) as unknown as Promise<Array<{ epoch: string | number; holds: boolean; records: boolean }>>;
+    // On a connection without the startup parameter the same bound is set
+    // inside the renewal's own transaction (transaction-local, so it never
+    // reaches the pooled connection's next user).
+    const renewBoundedInTransaction = (lease: Db) => lease.transaction(async (tx) => {
+      await tx.execute(sql`select set_config('statement_timeout', ${`${RENEW_STATEMENT_TIMEOUT_MS}ms`}, true)`);
+      return renew(tx as unknown as Db);
+    });
     let rows: Awaited<ReturnType<typeof renew>>;
-    try {
-      rows = await renew(controllerInstanceLeaseDb(db, { statementTimeoutMs: RENEW_STATEMENT_TIMEOUT_MS }));
-    } catch (error) {
-      // A connection pooler may refuse the startup parameter: renew without it.
-      if (!/unsupported startup parameter/i.test(error instanceof Error ? error.message : String(error))) throw error;
-      logger.warn({ err: error }, "controller instance lease connection refused statement_timeout; renewing without it");
-      rows = await renew(controllerInstanceLeaseDbWithoutStatementTimeout(db));
+    if (boundBySession) {
+      rows = await renewBoundedInTransaction(controllerInstanceLeaseDb(db));
+    } else {
+      try {
+        rows = await renew(controllerInstanceLeaseDb(db, { statementTimeoutMs: RENEW_STATEMENT_TIMEOUT_MS }));
+      } catch (error) {
+        // A connection pooler may refuse the startup parameter: renew without it.
+        if (!/unsupported startup parameter/i.test(error instanceof Error ? error.message : String(error))) throw error;
+        logger.warn({ err: error }, "controller instance lease connection refused statement_timeout; renewing without it");
+        rows = await renewBoundedInTransaction(controllerInstanceLeaseDbWithoutStatementTimeout(db));
+        // The replacement connection stays cached: later renewals must keep the bound.
+        boundBySession = true;
+      }
     }
     const row = rows[0];
     if (!row) return "fenced";
