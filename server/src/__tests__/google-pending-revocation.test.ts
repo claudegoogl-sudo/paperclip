@@ -185,8 +185,7 @@ describeEmbeddedPostgres("retrying an unconfirmed Google access removal", () => 
     expect(await retryActivity(fixture.company.id)).toEqual(["tool_connection.google_access_not_ended"]);
   });
 
-  // Skipped in the 1207 sync (PLA-14707 B): fork MAC digest compare vs upstream sha256 compare; security follow-up PLA-14709.
-  it.skip("keeps retrying past an unused copy of the token, and stops without revoking once a live connection uses it", async () => {
+  it("keeps retrying past an unused copy of the token, and stops without revoking once a live connection uses it", async () => {
     const fixture = await connectManagedGmail();
     fixture.connector.revoke.mockResolvedValueOnce({ outcome: "broker_error" });
     await request(fixture.app).delete(`/api/tool-connections/${fixture.connectionId}`);
