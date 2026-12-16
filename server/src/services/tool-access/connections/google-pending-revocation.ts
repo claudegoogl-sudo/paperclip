@@ -12,6 +12,7 @@ import {
 import type { ManagedGoogleRevocationOutcome } from "@paperclipai/shared";
 import { logger } from "../../../middleware/logger.js";
 import { createLocalEncryptedCipher } from "../../../secrets/local-encrypted-provider.js";
+import { secretValueMacMatches } from "../../secret-value-mac.js";
 import { logActivity } from "../../activity-log.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../../delivery-work-notifications.js";
 import { isPaperclipCloudConnectorStrategy, PaperclipCloudConnectorError, type PaperclipCloudConnector } from "../../paperclip-cloud-connector.js";
@@ -102,23 +103,39 @@ export async function queueGoogleRevocationFromSecret(db: Db, input: {
   });
 }
 
-export async function tokenInLiveUse(db: Db, companyId: string, tokenSha256: string): Promise<boolean> {
+const LIVE_USE_CANDIDATE_LIMIT = 1000;
+
+/**
+ * True when a live grant or connection selects a secret version that holds this token.
+ * Stored value hashes are MACs bound to the secret id, so a hash lookup cannot find the
+ * same token under another secret. The query lists the selected versions instead, and
+ * each one is checked by recomputing the MAC for its own secret id. Legacy, marker and
+ * external-reference hashes never match: the broker's own last-binding rule decides then.
+ */
+export async function tokenInLiveUse(db: Db, companyId: string, token: string): Promise<boolean> {
   const selectedVersion = sql`case when ref.value->>'versionSelector' ~ '^[0-9]+$' then (ref.value->>'versionSelector')::integer else secret.latest_version end`;
-  const usesToken = (refs: SQL) => sql`exists (
-    select 1 from jsonb_array_elements(${refs}) ref
+  const rows = await db.execute<{ secretId: string; valueSha256: string }>(sql`
+    with live_refs as (
+      select live_grant.credential_secret_refs as refs from ${connectionGrants} live_grant
+        where live_grant.company_id = ${companyId}::uuid and live_grant.status <> 'revoked'
+      union all
+      select live_connection.credential_secret_refs from ${toolConnections} live_connection
+        where live_connection.company_id = ${companyId}::uuid and live_connection.status <> 'archived'
+      union all
+      select live_connection.credential_refs from ${toolConnections} live_connection
+        where live_connection.company_id = ${companyId}::uuid and live_connection.status <> 'archived'
+    )
+    select distinct secret.id as "secretId", version.value_sha256 as "valueSha256"
+    from live_refs
+    cross join lateral jsonb_array_elements(live_refs.refs) ref
     join ${companySecrets} secret on secret.id::text = ref.value->>'secretId'
       and secret.company_id = ${companyId}::uuid and secret.deleted_at is null and secret.status <> 'deleted'
     join ${companySecretVersions} version on version.secret_id = secret.id and version.version = ${selectedVersion}
-    where version.value_sha256 = ${tokenSha256})`;
-  const rows = await db.execute<{ held: boolean }>(sql`select (
-    exists (select 1 from ${connectionGrants} live_grant
-      where live_grant.company_id = ${companyId}::uuid and live_grant.status <> 'revoked'
-        and ${usesToken(sql`live_grant.credential_secret_refs`)})
-    or exists (select 1 from ${toolConnections} live_connection
-      where live_connection.company_id = ${companyId}::uuid and live_connection.status <> 'archived'
-        and (${usesToken(sql`live_connection.credential_secret_refs`)} or ${usesToken(sql`live_connection.credential_refs`)}))
-  ) as held`);
-  return Boolean(rows[0]?.held);
+    limit ${LIVE_USE_CANDIDATE_LIMIT}`);
+  if (rows.length >= LIVE_USE_CANDIDATE_LIMIT) {
+    logger.warn({ companyId }, "Live Google token check hit its candidate limit; unchecked versions count as not in use");
+  }
+  return rows.some((row) => secretValueMacMatches("value", row.secretId, token, row.valueSha256));
 }
 
 export async function settleQueuedGoogleRevocation(db: Db, companyId: string, id: string, outcome: ManagedGoogleRevocationOutcome, now = new Date()) {
@@ -187,9 +204,9 @@ export function createGooglePendingRevocation(db: Db, deps: {
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? GOOGLE_REVOCATION_TIMEOUT_MS;
 
-  async function heldByLiveSecret(row: PendingRow) {
-    if (row.reason === "instance_removed") return false;
-    return tokenInLiveUse(db, row.companyId, row.tokenSha256);
+  async function heldByLiveSecret(row: PendingRow, token: string | null) {
+    if (row.reason === "instance_removed" || token === null) return false;
+    return tokenInLiveUse(db, row.companyId, token);
   }
 
   async function record(row: PendingRow, result: RetryResult, outcome: string | null) {
@@ -256,13 +273,14 @@ export function createGooglePendingRevocation(db: Db, deps: {
       .returning();
     if (!row) return;
     if (now() >= row.giveUpAt.getTime()) return finish(row, "gave_up", row.lastOutcome);
-    if (await heldByLiveSecret(row)) return finish(row, "other_connections_remain", null);
-    let token: string;
+    let token: string | null;
     try {
       token = createLocalEncryptedCipher("read").decrypt(row.tokenMaterial);
     } catch {
-      return reschedule(row, "credential_unavailable");
+      token = null;
     }
+    if (await heldByLiveSecret(row, token)) return finish(row, "other_connections_remain", null);
+    if (token === null) return reschedule(row, "credential_unavailable");
     let connector: PaperclipCloudConnector | null = null;
     try {
       connector = deps.currentCloudConnector();

@@ -6,6 +6,7 @@ import {
   activityLog,
   companies,
   companySecrets,
+  companySecretVersions,
   connectionGrants,
   createDb,
   googlePendingRevocations,
@@ -33,6 +34,7 @@ import {
   revokeGoogleAccessForRemovedInstance,
 } from "../services/tool-access/connections/google-pending-revocation.js";
 import { secretService } from "../services/secrets.js";
+import { LEGACY_UNVERIFIABLE_VALUE_HASH } from "../services/secret-value-mac.js";
 import { deleteCompany } from "../services/company-deletion.js";
 import { listConnectionLifecycleEvents } from "../services/tool-connection-activity.js";
 
@@ -204,6 +206,85 @@ describeEmbeddedPostgres("retrying an unconfirmed Google access removal", () => 
     expect(fixture.connector.revoke).toHaveBeenCalledTimes(2);
     expect(await db.select().from(googlePendingRevocations)).toEqual([]);
     expect(await retryAudit(fixture.company.id)).toEqual([{ outcome: "success", reasonCode: "other_connections_remain" }]);
+  });
+
+  describe("judging live use of a token held by another secret", () => {
+    async function queueFromRevokedGrant() {
+      const fixture = await connectManagedGmail();
+      const refreshSecretId = fixture.grant.credentialSecretRefs.find((ref) => ref.configPath === "oauth.refresh_token")!.secretId;
+      const [secret] = await db.select({ latestVersion: companySecrets.latestVersion }).from(companySecrets).where(eq(companySecrets.id, refreshSecretId));
+      await db.update(connectionGrants).set({ status: "revoked", revokedAt: new Date() }).where(eq(connectionGrants.id, fixture.grant.id));
+      await db.update(toolConnections).set({ status: "archived" }).where(eq(toolConnections.id, fixture.connectionId));
+      await queueGoogleRevocationFromSecret(db, {
+        companyId: fixture.company.id, connectionId: fixture.connectionId, grantId: fixture.grant.id, subject: fixture.userId,
+        profile: "gmail.draft", secretId: refreshSecretId, version: secret!.latestVersion, reason: "grant_revoked",
+      });
+      const [pending] = await db.select().from(googlePendingRevocations);
+      return { fixture, pending: pending! };
+    }
+
+    const refreshRefTo = (secretId: string) => [{ secretId, versionSelector: "latest", configPath: "oauth.refresh_token", required: false, label: "Refresh" }] as never;
+
+    async function copyOfToken(companyId: string, value = REFRESH_TOKEN) {
+      return secretService(db).create(companyId, { name: `Copy ${randomUUID()}`, key: `copy_${randomUUID().slice(0, 8)}`, provider: "local_encrypted", value });
+    }
+
+    async function drainPending(fixture: Awaited<ReturnType<typeof connectManagedGmail>>, pending: { nextAttemptAt: Date }) {
+      await drain(fixture.connector, pending.nextAttemptAt.getTime());
+      expect(await db.select().from(googlePendingRevocations)).toEqual([]);
+    }
+
+    it.each([
+      ["a live connection", { target: "connection", status: "active" }, false],
+      ["an archived connection", { target: "connection", status: "archived" }, true],
+      ["a live grant", { target: "grant", status: "active" }, false],
+      ["a revoked grant", { target: "grant", status: "revoked" }, true],
+    ] as const)("%s that holds the same token in another secret", async (_label, held, revokes) => {
+      const { fixture, pending } = await queueFromRevokedGrant();
+      const copy = await copyOfToken(fixture.company.id);
+      if (held.target === "connection") {
+        await db.update(toolConnections).set({ status: held.status, credentialSecretRefs: refreshRefTo(copy.id) }).where(eq(toolConnections.id, fixture.connectionId));
+      } else {
+        await db.update(connectionGrants).set({ status: held.status, credentialSecretRefs: refreshRefTo(copy.id) }).where(eq(connectionGrants.id, fixture.grant.id));
+      }
+
+      await drainPending(fixture, pending);
+
+      if (revokes) expect(fixture.connector.revoke).toHaveBeenCalledWith(expect.objectContaining({ token: REFRESH_TOKEN }));
+      else expect(fixture.connector.revoke).not.toHaveBeenCalled();
+    });
+
+    it("does not count a live connection whose secret holds a different token", async () => {
+      const { fixture, pending } = await queueFromRevokedGrant();
+      const other = await copyOfToken(fixture.company.id, "some-other-refresh-token-do-not-log");
+      await db.update(toolConnections).set({ status: "active", credentialSecretRefs: refreshRefTo(other.id) }).where(eq(toolConnections.id, fixture.connectionId));
+
+      await drainPending(fixture, pending);
+
+      expect(fixture.connector.revoke).toHaveBeenCalledWith(expect.objectContaining({ token: REFRESH_TOKEN }));
+    });
+
+    it("does not count a live connection whose secret was deleted", async () => {
+      const { fixture, pending } = await queueFromRevokedGrant();
+      const copy = await copyOfToken(fixture.company.id);
+      await db.update(toolConnections).set({ status: "active", credentialSecretRefs: refreshRefTo(copy.id) }).where(eq(toolConnections.id, fixture.connectionId));
+      await db.update(companySecrets).set({ status: "deleted", deletedAt: new Date() }).where(eq(companySecrets.id, copy.id));
+
+      await drainPending(fixture, pending);
+
+      expect(fixture.connector.revoke).toHaveBeenCalledWith(expect.objectContaining({ token: REFRESH_TOKEN }));
+    });
+
+    it("does not count a live reference whose version hash is the legacy marker", async () => {
+      const { fixture, pending } = await queueFromRevokedGrant();
+      const copy = await copyOfToken(fixture.company.id);
+      await db.update(companySecretVersions).set({ valueSha256: LEGACY_UNVERIFIABLE_VALUE_HASH }).where(eq(companySecretVersions.secretId, copy.id));
+      await db.update(toolConnections).set({ status: "active", credentialSecretRefs: refreshRefTo(copy.id) }).where(eq(toolConnections.id, fixture.connectionId));
+
+      await drainPending(fixture, pending);
+
+      expect(fixture.connector.revoke).toHaveBeenCalledWith(expect.objectContaining({ token: REFRESH_TOKEN }));
+    });
   });
 
   it("still revokes when the process stopped before the removed grant's own secret was deleted", async () => {

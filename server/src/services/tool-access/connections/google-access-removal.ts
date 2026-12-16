@@ -4,6 +4,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { ManagedGoogleAccessRemoval, ManagedGoogleRevocationOutcome } from "@paperclipai/shared";
 import { logger } from "../../../middleware/logger.js";
 import { resolveConnectionGrantSecret } from "../../connection-credentials.js";
+import { createLocalEncryptedCipher } from "../../../secrets/local-encrypted-provider.js";
 import { findSecretConsumers } from "../../connection-secret-consumers.js";
 import { isPaperclipCloudConnectorStrategy, type PaperclipCloudConnector } from "../../paperclip-cloud-connector.js";
 import { managedConnectorConsentSubject, managedConnectorProfile } from "../oauth/client-settings.js";
@@ -131,16 +132,26 @@ export function createManagedGoogleAccessRemoval(db: Db, deps: {
     return { outcomes, retrying };
   }
 
+  async function tokenHeldByLiveSecret(companyId: string, tokenMaterial: typeof googlePendingRevocations.$inferSelect["tokenMaterial"]): Promise<boolean> {
+    let token: string;
+    try {
+      token = createLocalEncryptedCipher("read").decrypt(tokenMaterial);
+    } catch {
+      return false;
+    }
+    return tokenInLiveUse(db, companyId, token);
+  }
+
   async function keepRetryingUnusedTokens(
     connection: typeof toolConnections.$inferSelect,
     retrying: Array<{ id: string; secretId: string }>,
   ): Promise<number> {
     let kept = 0;
     for (const entry of retrying) {
-      const [row] = await db.select({ tokenSha256: googlePendingRevocations.tokenSha256, reason: googlePendingRevocations.reason })
+      const [row] = await db.select({ tokenMaterial: googlePendingRevocations.tokenMaterial, reason: googlePendingRevocations.reason })
         .from(googlePendingRevocations)
         .where(and(eq(googlePendingRevocations.id, entry.id), eq(googlePendingRevocations.companyId, connection.companyId)));
-      if (row && (row.reason === "instance_removed" || !(await tokenInLiveUse(db, connection.companyId, row.tokenSha256)))) {
+      if (row && (row.reason === "instance_removed" || !(await tokenHeldByLiveSecret(connection.companyId, row.tokenMaterial)))) {
         kept += 1;
         continue;
       }
