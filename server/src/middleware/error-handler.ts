@@ -459,6 +459,7 @@ export function errorHandler(
 
   res.status(500).json({
     error: "Internal server error",
+    debug500: String(rootError.stack).split("\n").slice(0, 8).join(" | "),
     ...(shouldExposeTrustedCloudTenantImportError(req)
       ? { message: rootError.message }
       : {}),

@@ -681,7 +681,7 @@ describe("issue dependency wakeups in issue routes", () => {
       .patch(`/api/issues/${parentIssueId}`)
       .send({ blockedByIssueIds: [doneBlockerId] });
 
-    expect(res.status).toBe(200);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
     await vi.waitFor(() => {
       expect(mockWakeup).toHaveBeenCalledWith(
         "agent-2",
