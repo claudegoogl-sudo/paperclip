@@ -37,8 +37,11 @@ describe("controller instance lease behind a pooler that refuses the statement_t
   it("refuses the lease connection's startup parameter, and the fallback connection sends none", async () => {
     const { db: client, stub: pooler } = await connect(true);
 
-    await expect(controllerInstanceLeaseDb(client, { statementTimeoutMs: RENEW_STATEMENT_TIMEOUT_MS }).execute(sql`select 1`))
-      .rejects.toThrow(/unsupported startup parameter/i);
+    const refused = await controllerInstanceLeaseDb(client, { statementTimeoutMs: RENEW_STATEMENT_TIMEOUT_MS })
+      .execute(sql`select 1`).then(() => null, (error: unknown) => error);
+    // The query layer wraps the pooler's error: its text is on the cause chain.
+    expect(refused).toBeInstanceOf(Error);
+    expect(String((refused as { cause?: { message?: string } }).cause?.message)).toMatch(/unsupported startup parameter/i);
     expect(pooler.startups).toHaveLength(1);
     expect(pooler.startups[0]).toMatchObject({ refused: true, params: { application_name: LEASE_APPLICATION, statement_timeout: "8000" } });
 
