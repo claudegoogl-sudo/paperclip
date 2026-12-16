@@ -2,6 +2,7 @@ import { agents, issues, type Db } from "@paperclipai/db";
 import { extractAgentMentionIds, isUuidLike, type AgentInteractionPermissionKey } from "@paperclipai/shared";
 import { and, eq, inArray, or } from "drizzle-orm";
 import { forbidden, notFound } from "../errors.js";
+import { getCrossCompanyAllowlist } from "../routes/cross-company-issue-access.js";
 import { currentPluginInteractionOrigin } from "./plugin-interaction-context.js";
 
 type DbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -57,12 +58,17 @@ export async function agentInteractionDenial(
   const agentIds = [...new Set([
     actorAgentId, input.targetAgentId, owner(issue), owner(parent), ...mentions, ...(input.lockAgentIds ?? []).filter(isUuidLike),
   ].filter((id): id is string => Boolean(id)))].sort();
+  // Fork: an agent on the cross-company issue allowlist (issues:cross_company_access) acts from its HOME
+  // company on a task of another company. The route has already decided that access; here the actor is
+  // looked up by id alone, so the peer rules still apply to it instead of the lookup failing as "not found".
+  const crossCompanyActor = getCrossCompanyAllowlist().has(actorAgentId.toLowerCase());
   const agentQuery = db.select({ id: agents.id, companyId: agents.companyId, permissions: agents.permissions }).from(agents)
     .where(or(and(eq(agents.companyId, input.companyId), inArray(agents.id, agentIds)),
-      and(eq(agents.companyId, actorCompanyId), eq(agents.id, actorAgentId)))).orderBy(agents.id);
+      and(eq(agents.companyId, actorCompanyId), eq(agents.id, actorAgentId)),
+      crossCompanyActor ? eq(agents.id, actorAgentId) : undefined)).orderBy(agents.id);
   const rows = await (input.lock ? agentQuery.for(input.lock === "update" ? "no key update" : "share") : agentQuery);
   const byId = new Map(rows.map(row => [row.id, row.permissions]));
-  if (!rows.some(row => row.id === actorAgentId && row.companyId === actorCompanyId)
+  if (!rows.some(row => row.id === actorAgentId && (row.companyId === actorCompanyId || crossCompanyActor))
     || (input.targetAgentId && !rows.some(row => row.id === input.targetAgentId && row.companyId === input.companyId))) {
     throw notFound("Agent not found");
   }

@@ -194,4 +194,24 @@ describe("agent interaction authorization", () => {
     await set(destination.targetAgentId, "canReceiveAssignmentsFromAgents");
     expect(await agentInteractionDenial(db, attributed)).toMatchObject({ permission: "canReceiveAssignmentsFromAgents", direction: "incoming" });
   });
+
+  it("looks up an allowlisted cross-company issue agent by id, and still applies its peer rules", async () => {
+    const home = await seed(), target = await seed();
+    const action = input(target, "edit", { actorAgentId: home.actorAgentId, issueId: target.task.id });
+    const { CROSS_COMPANY_ISSUE_ENV, resetCrossCompanyAllowlistForTests } = await import("../routes/cross-company-issue-access.js");
+    const previous = process.env[CROSS_COMPANY_ISSUE_ENV];
+    try {
+      process.env[CROSS_COMPANY_ISSUE_ENV] = "";
+      resetCrossCompanyAllowlistForTests();
+      await expect(agentInteractionDenial(db, action)).rejects.toMatchObject({ status: 404 });
+      process.env[CROSS_COMPANY_ISSUE_ENV] = home.actorAgentId;
+      resetCrossCompanyAllowlistForTests();
+      expect(await agentInteractionDenial(db, action)).toBeNull();
+      await set(home.actorAgentId, "canEditOtherTasks");
+      expect(await agentInteractionDenial(db, action)).toMatchObject({ permission: "canEditOtherTasks", direction: "outgoing" });
+    } finally {
+      if (previous === undefined) delete process.env[CROSS_COMPANY_ISSUE_ENV]; else process.env[CROSS_COMPANY_ISSUE_ENV] = previous;
+      resetCrossCompanyAllowlistForTests();
+    }
+  });
 });
