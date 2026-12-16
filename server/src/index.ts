@@ -1833,7 +1833,9 @@ async function startServerWithDatabaseTeardown(
   // MCP command + ppid==1.
   // Runs in the background: the sweep waits for a grace period and must not
   // hold readiness (only named startupTimeline preconditions may).
-  void trackIdleWork(reapOrphanedMcpProcessesOnStartup()
+  // It only signals stray processes and writes no durable state, so it is not
+  // counted as idle work (the startup wiring tests count only state writes).
+  void reapOrphanedMcpProcessesOnStartup()
     .then((reaped) => {
       if (reaped.length > 0) {
         logger.warn({ reapedPids: reaped }, "startup swept orphaned MCP child processes");
@@ -1841,7 +1843,7 @@ async function startServerWithDatabaseTeardown(
     })
     .catch((err) => {
       logger.error({ err }, "startup MCP orphan sweep failed");
-    }));
+    });
 
   // A queue's first pass scales with saved backlog and can wait on outside
   // services, so none of them holds readiness: on a busy instance these passes
