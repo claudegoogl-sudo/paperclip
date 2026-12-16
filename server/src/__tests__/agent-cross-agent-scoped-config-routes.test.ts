@@ -114,6 +114,14 @@ vi.mock("../services/agent-instructions.js", () => ({
   syncInstructionsBundleConfigFromFilePath: mockSyncInstructionsBundleConfigFromFilePath,
 }));
 
+// Upstream now checks protected environment keys on every agent PATCH that
+// touches adapter config; the fake db of this suite has no select(), so stub
+// the check (the real module is covered by protected-environment-keys.test.ts).
+vi.mock("../services/protected-environment-keys.js", async () => ({
+  ...await vi.importActual<typeof import("../services/protected-environment-keys.js")>("../services/protected-environment-keys.js"),
+  checkAgentProtectedEnvironmentKeys: async () => [],
+}));
+
 vi.mock("../services/activity-log.js", () => ({
   logActivity: mockLogActivity,
 }));

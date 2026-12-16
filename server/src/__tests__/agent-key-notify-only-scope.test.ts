@@ -158,6 +158,8 @@ describe("registerActorContext wires the notify_only enforcement", () => {
     const chain = (rows: unknown[]) => {
       const p: any = Promise.resolve(rows);
       p.where = () => chain(rows);
+      // the auth middleware now runs its agent lookup as a prepared statement
+      p.prepare = () => ({ execute: async () => rows });
       p.limit = () => chain(rows);
       p.innerJoin = () => chain(rows);
       p.leftJoin = () => chain(rows);

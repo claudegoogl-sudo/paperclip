@@ -241,7 +241,13 @@ async function createApp(a: Record<string, unknown>) {
     const n = (table as Record<symbol, string | undefined> | null | undefined)?.[Symbol.for("drizzle:Name")];
     if (n === "principal_permission_grants") return state.grant ? [{ id: "g1" }] : [];
     if (n === "companies") return [{ status: "active", key: "HOME" }];
-    if (n === "agents") return [{ name: "Concierge", companyId: "target-co", status: "idle" }];
+    // The agent interaction policy (upstream) reads the target issue, the actor (home company) and the
+    // assignee target (target company) from the db before it lets an agent PATCH.
+    if (n === "issues") return [{ id: ISSUE_ID, assigneeAgentId: null, conversationAgentId: null }];
+    if (n === "agents") return [
+      { id: "99999999-9999-4999-8999-999999999999", name: "Concierge", companyId: "target-co", status: "idle", permissions: {} },
+      { id: a.agentId, name: "Concierge", companyId: "home-co", status: "idle", permissions: {} },
+    ];
     if (n === "activity_log") return [{ n: state.writes }];
     if (n === "heartbeat_runs") return [{ id: AGENT_RUN_ID, companyId: "home-co", agentId: a.agentId, responsibleUserId: null, contextSnapshot: { issueId: ISSUE_ID } }];
     if (n !== "instance_settings") return [];
