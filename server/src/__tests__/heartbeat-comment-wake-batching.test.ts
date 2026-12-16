@@ -1233,7 +1233,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
   it.each([
     { caseName: "delivers explicit agent feedback after completion", targetAssignee: true, terminalStatus: "done", explicitResume: true, commenterCreatedTask: false },
     // The delegating agent commented while the run it was waiting on was active.
-    // It receives the completed result; its comment does not reopen the task.
+    // Its comment does not reopen the task; the deferred wake is cancelled.
     { caseName: "keeps a task done for its delegator's comment posted during the closing run", targetAssignee: true, terminalStatus: "done", explicitResume: true, commenterCreatedTask: true },
     { caseName: "delivers agent feedback without resume intent on completed work", targetAssignee: true, terminalStatus: "done", explicitResume: false, commenterCreatedTask: false },
     { caseName: "delivers agent feedback on cancelled work", targetAssignee: true, terminalStatus: "cancelled", explicitResume: true, commenterCreatedTask: false },
@@ -1381,6 +1381,35 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
         .where(eq(issues.id, issueId));
 
       gateway.releaseFirstWait();
+
+      if (!shouldReopen) {
+        // The delegator's comment does not reopen the closed task: the
+        // deferred wake is cancelled and no continuation run starts.
+        await waitFor(async () => {
+          const runs = await db
+            .select()
+            .from(heartbeatRuns)
+            .where(eq(heartbeatRuns.companyId, companyId));
+          const cancelled = await db
+            .select({ status: agentWakeupRequests.status })
+            .from(agentWakeupRequests)
+            .where(and(
+              eq(agentWakeupRequests.companyId, companyId),
+              eq(agentWakeupRequests.agentId, targetAgentId),
+              eq(agentWakeupRequests.status, "cancelled"),
+            ));
+          return runs.length === 1 && runs[0]?.status === "succeeded" && cancelled.length > 0;
+        }, 90_000);
+        expect(gateway.getAgentPayloads()).toHaveLength(1);
+        const closed = await db
+          .select({ status: issues.status, completedAt: issues.completedAt })
+          .from(issues)
+          .where(eq(issues.id, issueId))
+          .then((rows) => rows[0] ?? null);
+        expect(closed?.status).toBe(terminalStatus);
+        expect(closed?.completedAt).not.toBeNull();
+        return;
+      }
 
       await waitFor(() => gateway.getAgentPayloads().length === 2, 90_000);
       await waitFor(async () => {
