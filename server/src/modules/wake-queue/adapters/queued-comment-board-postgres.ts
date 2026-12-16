@@ -439,7 +439,10 @@ export function createQueuedCommentSteeringAdapter(db: Db): QueuedCommentSteerin
             const wakeScope = and(eq(agentWakeupRequests.id, wake.id), eq(agentWakeupRequests.companyId, companyId));
             let nextWake: IssueQueueWake | null = null;
             if (remainingIds.length === 0) {
-              await tx.update(agentWakeupRequests).set({ status: "cancelled", finishedAt: now, updatedAt: now }).where(wakeScope);
+              await tx.update(agentWakeupRequests).set({
+                status: "cancelled", finishedAt: now, updatedAt: now,
+                error: "Queued message was delivered into the running session",
+              }).where(wakeScope);
             } else {
               const [updated] = await tx.update(agentWakeupRequests).set({
                 payload: withQueuedCommentIdsInWakePayload(wake.payload, remainingIds), updatedAt: now,

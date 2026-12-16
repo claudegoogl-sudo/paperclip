@@ -394,12 +394,20 @@ async function promoteDeferredWake(
       finishingRunId: run.id,
       commentIds: freshDeferredCommentIds,
     });
-    const agentFeedbackAfterCompletion =
-      currentIssue.status === "done" &&
+    // A comment posted by someone other than the finishing run while that run
+    // was active is feedback the run never read. It must reach the assignee
+    // even when the run closed the issue meanwhile, whoever wrote it: a board
+    // user, or another agent (for example a CEO comment on a delivered task).
+    // Only a wake that carries live comment ids qualifies; a continuation or
+    // recovery wake without a comment stays stale on a closed task.
+    // (Fork #765; upstream's narrower rule below only exempts the watcher.)
+    const wakeKind = workingCandidate.wakeReason ?? workingCandidate.reason;
+    const agentCommentForAssignee =
       workingCandidate.agentId === currentIssue.assigneeAgentId &&
       workingCandidate.requestedByActorType === "agent" &&
-      workingCandidate.deferredContextSeed.resumeIntent === true &&
-      freshQueuedCommentIds.length > 0;
+      workingCandidate.requestedByActorId !== workingCandidate.agentId &&
+      freshQueuedCommentIds.length > 0 &&
+      (wakeKind === "issue_commented" || workingCandidate.deferredContextSeed.resumeIntent === true);
     shouldReopen =
       !selfAuthorship.allSelfAuthored &&
       (workingCandidate.requestedByActorType === "user" ||
@@ -409,11 +417,12 @@ async function promoteDeferredWake(
         // task was active. That agent receives the completed result and can
         // follow up from it; reopening would only repeat finished work. A
         // person's message (handled above) always reopens.
-        (agentFeedbackAfterCompletion && run.agentId === currentIssue.assigneeAgentId &&
-          !await ports.transaction.isWatcherCommentDuringFinishingRun({
-            companyId: run.companyId, issueId: currentIssue.id, finishingRunId: run.id,
-            commentIds: freshQueuedCommentIds,
-          })));
+        (agentCommentForAssignee &&
+          !(run.agentId === currentIssue.assigneeAgentId &&
+            await ports.transaction.isWatcherCommentDuringFinishingRun({
+              companyId: run.companyId, issueId: currentIssue.id, finishingRunId: run.id,
+              commentIds: freshQueuedCommentIds,
+            }))));
   }
 
   // A person's answer saved while the task was still open is owed input. The
@@ -441,11 +450,11 @@ async function promoteDeferredWake(
     if (owed === "deliver") shouldReopen = reopenForAnswer = true;
   }
 
-  // Agent continuations can outlive the work they addressed. Live,
-  // non-self feedback with an explicit resume intent must still be read
-  // after completion; it cannot revive a cancelled task. Other stale
-  // continuations cannot revive assignee execution. Cancel before claiming promotion so
-  // the compare-and-set still sees the deferred wake.
+  // Agent continuations can outlive the work they addressed. Live, non-self
+  // comment feedback (see shouldReopen above) must still be read after the
+  // run closed the task. Other stale continuations (no comment) cannot revive
+  // assignee execution. Cancel before claiming promotion so the
+  // compare-and-set still sees the deferred wake.
   const onboardingResultReport = currentIssue.status === "done" && currentIssue.originKind === "onboarding_first_task" &&
     await ports.transaction.isCompletedOnboardingHandoffWake({ companyId: run.companyId, issueId: currentIssue.id,
       agentId: workingCandidate.agentId, reason: workingCandidate.wakeReason ?? workingCandidate.reason,

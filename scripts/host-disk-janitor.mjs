@@ -11,11 +11,23 @@
  * Safety model:
  *   - `--dry-run` is the default. Nothing is deleted and no network call is
  *     made unless `--apply` is passed explicitly.
- *   - Worktrees/clones are only ever deletion-eligible if they are either not
- *     a git repository at all, or are a git repo with zero tracked
- *     modifications (`git status --porcelain --untracked-files=no`) whose
- *     HEAD is reachable from at least one remote-tracking branch. Anything
- *     else (stranded commits, tracked edits) is left alone regardless of age.
+ *   - DEFAULT-DENY for `~/work/*` / `~/pla*` (2026-12-15: the janitor deleted
+ *     the live prime_local adapter, a `not-a-repo` dir, and every agent run
+ *     was empty for ~75 minutes). A dir is deletion-eligible only if it is
+ *     a git repo with zero tracked modifications (`git status --porcelain
+ *     --untracked-files=no`) whose HEAD is reachable from a remote-tracking
+ *     branch AND it is either a registered `git worktree` of a known object
+ *     store (`git worktree list`) or on the explicit allowlist
+ *     (`~/.config/host-disk-janitor/delete-allowlist.txt`). A `not-a-repo`
+ *     dir and a plain clone that is not a registered worktree are NEVER
+ *     deleted (logged `skipped: not-a-repo` / `skipped: unregistered-clone`).
+ *     Anything else (stranded commits, tracked edits) is left alone too.
+ *   - Live-runtime denylist, checked before every delete: built-in
+ *     (`~/work/paperclip-adapter-prime-local`, `~/work/prime-agent-patched`),
+ *     `~/.config/host-disk-janitor/denylist.txt`, and every `localPath` in
+ *     `~/.paperclip/adapter-plugins.json`. A missing/unreadable/malformed
+ *     denylist source fails closed: the worktree category deletes nothing.
+ *     With `--apply`, each deleted-path line names the rule that allowed it.
  *   - All four categories additionally require the directory/file to be
  *     older than its retention threshold, where "age" is the newest mtime of
  *     any file *inside* the tree (never a top-level directory mtime, which a
@@ -66,6 +78,7 @@ import {
   openSync,
   readSync,
   readlinkSync,
+  realpathSync,
   readdirSync,
   readFileSync,
   lstatSync,
@@ -154,6 +167,33 @@ export const CONFIG = {
   KEEP_LIST_FILE: process.env.PLA_JANITOR_KEEP_LIST_FILE || path.join(HOME, ".config/host-disk-janitor/keep.txt"),
   // A directory containing this marker file is never deletion-eligible.
   KEEP_MARKER_NAME: ".janitor-keep",
+
+  // -- default-deny worktree deletion (the 2026-12-15 prime_local adapter reap) --
+  // A direct subdir of ~/work is deleted ONLY when it is a clean, pushed git
+  // checkout that is (a) a registered `git worktree` of a known object store,
+  // or (b) on the explicit allowlist, AND is not on the denylist. A
+  // `not-a-repo` dir is never deletion-eligible, however old.
+  // Denylist = BUILTIN_DENYLIST + DENYLIST_FILE + every path in
+  // ADAPTER_PLUGINS_FILE. DENYLIST_FILE and ADAPTER_PLUGINS_FILE must be
+  // readable: a missing/unreadable/malformed file fails closed (the whole
+  // worktree category deletes nothing that run).
+  BUILTIN_DENYLIST: [
+    path.join(HOME, "work/paperclip-adapter-prime-local"),
+    path.join(HOME, "work/prime-agent-patched"),
+  ],
+  DENYLIST_FILE:
+    process.env.PLA_JANITOR_DENYLIST_FILE || path.join(HOME, ".config/host-disk-janitor/denylist.txt"),
+  ADAPTER_PLUGINS_FILE:
+    process.env.PLA_JANITOR_ADAPTER_PLUGINS_FILE || path.join(HOME, ".paperclip/adapter-plugins.json"),
+  // Optional: one path per line (same format as keep.txt). Missing = empty =
+  // nothing allowlisted (default-deny).
+  ALLOWLIST_FILE:
+    process.env.PLA_JANITOR_ALLOWLIST_FILE || path.join(HOME, ".config/host-disk-janitor/delete-allowlist.txt"),
+  // Object stores whose `git worktree list` defines "registered worktree", in
+  // addition to WORKTREE_OBJECT_STORE_DIR.
+  WORKTREE_EXTRA_STORES: process.env.PLA_JANITOR_EXTRA_STORES
+    ? process.env.PLA_JANITOR_EXTRA_STORES.split(path.delimiter).filter(Boolean)
+    : [],
   REGISTERED_PATHS_JSON_OVERRIDE:
     process.env.PLA_JANITOR_REGISTERED_PATHS_JSON || "", // test/ops override: JSON array of paths
   PG_DATA_DIR: process.env.PLA_JANITOR_PG_DATA_DIR || "",
@@ -612,7 +652,154 @@ export function worktreeScanRoots(config = CONFIG) {
   return [...config.WORKTREE_SCAN_DIRS, config.WORKTREE_HOME_GLOB_ROOT];
 }
 
-export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPaths = [], referencedPaths = []) {
+function samePathOrReal(a, b) {
+  const ra = path.resolve(a);
+  const rb = path.resolve(b);
+  if (ra === rb) return true;
+  return safeRealpath(ra) === safeRealpath(rb);
+}
+
+function safeRealpath(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/**
+ * First denylist entry at, inside, or containing `dirPath` (lexically or
+ * after symlink resolution), or null. Unlike findReferenceOverlap there is
+ * NO scan-root exemption: an entry at or above the scan root denies
+ * everything under it (fail safe).
+ */
+export function findDenylistOverlap(dirPath, entries) {
+  const forms = (p) => [...new Set([path.resolve(p), safeRealpath(p)])];
+  const dirForms = forms(dirPath);
+  for (const entry of entries || []) {
+    for (const ef of forms(entry.path)) {
+      for (const df of dirForms) {
+        if (df === ef || isPathAncestorOf(df, ef) || isPathAncestorOf(ef, df)) return entry;
+      }
+    }
+  }
+  return null;
+}
+
+/** Strict denylist-file parser: one absolute (or ~/) path per line, `#` comments. Throws on a bad line. */
+export function parseDenylistText(text, home = HOME) {
+  const out = [];
+  for (const raw of String(text).split("\n")) {
+    const line = raw.replace(/#.*$/, "").trim();
+    if (!line) continue;
+    const expanded = line.replace(/^(~|\$HOME|%h)(?=\/|$)/, home);
+    if (!path.isAbsolute(expanded)) throw new Error(`not an absolute path: ${JSON.stringify(line)}`);
+    out.push(path.resolve(expanded));
+  }
+  return out;
+}
+
+/** Paths named by adapter-plugins.json (`localPath`, and an absolute `packageName`). Throws on a malformed file. */
+export function parseAdapterPluginsJson(text, home = HOME) {
+  const data = JSON.parse(text);
+  if (!Array.isArray(data)) throw new Error("adapter-plugins.json is not a JSON array");
+  const out = [];
+  for (const entry of data) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error("adapter-plugins.json entry is not an object");
+    }
+    for (const key of ["localPath", "packageName"]) {
+      const v = entry[key];
+      if (typeof v !== "string" || v.trim() === "") continue;
+      const expanded = v.trim().replace(/^(~|\$HOME|%h)(?=\/|$)/, home);
+      if (path.isAbsolute(expanded)) out.push(path.resolve(expanded));
+      else if (key === "localPath") throw new Error(`adapter-plugins.json localPath is not absolute: ${JSON.stringify(v)}`);
+      // a non-absolute packageName is an npm package name, not a path
+    }
+  }
+  return out;
+}
+
+/**
+ * Live-runtime denylist. Never throws. status "unavailable" when ANY source
+ * could not be read or parsed (including a MISSING file): the caller must then
+ * delete nothing in the worktree category (fail closed).
+ */
+export function loadDenylist({ config = CONFIG, home = HOME } = {}) {
+  const entries = [];
+  const errors = [];
+  for (const p of config.BUILTIN_DENYLIST || []) entries.push({ path: path.resolve(p), source: "builtin" });
+  try {
+    const text = readFileSync(config.DENYLIST_FILE, "utf8");
+    for (const p of parseDenylistText(text, home)) entries.push({ path: p, source: `denylist-file ${config.DENYLIST_FILE}` });
+  } catch (err) {
+    errors.push(`denylist file ${config.DENYLIST_FILE}: ${err.message}`);
+  }
+  try {
+    const text = readFileSync(config.ADAPTER_PLUGINS_FILE, "utf8");
+    for (const p of parseAdapterPluginsJson(text, home)) {
+      entries.push({ path: p, source: `adapter-plugins ${config.ADAPTER_PLUGINS_FILE}` });
+    }
+  } catch (err) {
+    errors.push(`adapter-plugins file ${config.ADAPTER_PLUGINS_FILE}: ${err.message}`);
+  }
+  return { status: errors.length ? "unavailable" : "ok", entries, errors };
+}
+
+/** Optional explicit allowlist. Missing file = empty. Any other read error = empty + error (still default-deny). */
+export function loadAllowlist({ config = CONFIG, home = HOME } = {}) {
+  try {
+    const text = readFileSync(config.ALLOWLIST_FILE, "utf8");
+    return { status: "ok", paths: parseKeepList(text, home), errors: [] };
+  } catch (err) {
+    if (err && err.code === "ENOENT") return { status: "ok", paths: [], errors: [] };
+    return { status: "error", paths: [], errors: [`allowlist ${config.ALLOWLIST_FILE}: ${err.message}`] };
+  }
+}
+
+/**
+ * Registered `git worktree`s of the known object stores. The main worktree of
+ * a store (first `git worktree list` entry) is NOT included: it is not a
+ * deletable worktree. A store that cannot be listed adds an error and no
+ * entries (so fewer dirs are eligible, never more). Never throws.
+ */
+export function parseWorktreeListPorcelain(text) {
+  const blocks = String(text).split(/\n\s*\n/).map((b) => b.split("\n"));
+  const out = [];
+  blocks.forEach((lines, idx) => {
+    const wt = lines.find((l) => l.startsWith("worktree "));
+    if (!wt || idx === 0) return; // idx 0 = the main worktree
+    out.push(path.resolve(wt.slice("worktree ".length)));
+  });
+  return out;
+}
+
+export function loadWorktreeRegistry({ config = CONFIG, git = runGit } = {}) {
+  const stores = [config.WORKTREE_OBJECT_STORE_DIR, ...(config.WORKTREE_EXTRA_STORES || [])].filter(Boolean);
+  const worktrees = [];
+  const errors = [];
+  for (const store of stores) {
+    const out = existsSync(store) ? git(["worktree", "list", "--porcelain"], store) : null;
+    if (out === null) {
+      errors.push(`git worktree list failed for store ${store}`);
+      continue;
+    }
+    for (const p of parseWorktreeListPorcelain(out)) worktrees.push({ path: p, store });
+  }
+  return { status: errors.length ? "partial" : "ok", worktrees, errors };
+}
+
+/**
+ * Default-deny: a dir is eligible only when ALL of
+ *   - classification is "safe" (a clean, pushed git checkout; `not-a-repo` is NEVER eligible),
+ *   - old enough, not self, not DB-registered, not referenced, no keep marker,
+ *   - not on the denylist,
+ *   - a registered git worktree of a known store, or on the allowlist.
+ * `guards` = { denylist: [{path,source}], gitWorktrees: [{path,store}], allowlist: [path] }.
+ * Missing guards => nothing eligible. `allowRule` names the rule that allowed it;
+ * `skipReason` is the first reason a dir is NOT eligible (null when eligible).
+ */
+export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPaths = [], referencedPaths = [], guards = {}) {
   const classification = classifyWorktree(dirPath);
   const cutoffMs = nowMs - config.WORKTREE_MAX_AGE_DAYS * DAY_MS;
   const isOldEnough = !directoryHasFileNewerThan(dirPath, cutoffMs, [".git"]);
@@ -620,14 +807,38 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
   const registeredRoot = findRegisteredOverlap(dirPath, registeredPaths);
   const reference = findReferenceOverlap(dirPath, referencedPaths, worktreeScanRoots(config));
   const keepMarker = hasKeepMarker(dirPath, config);
-  const eligible =
-    (classification === "not-a-repo" || classification === "safe") &&
-    isOldEnough &&
-    !isSelf &&
-    registeredRoot === null &&
-    reference === null &&
-    !keepMarker;
-  return { path: dirPath, classification, isOldEnough, isSelf, registeredRoot, reference, keepMarker, eligible };
+  const denied = findDenylistOverlap(dirPath, guards.denylist || []);
+  const gitWorktree = (guards.gitWorktrees || []).find((w) => samePathOrReal(w.path, dirPath)) || null;
+  const allowlisted = (guards.allowlist || []).some((p) => samePathOrReal(p, dirPath));
+  let allowRule = null;
+  if (classification === "safe") {
+    if (gitWorktree) allowRule = `registered-git-worktree (store ${gitWorktree.store})`;
+    else if (allowlisted) allowRule = "allowlist";
+  }
+  let skipReason = null;
+  if (classification === "not-a-repo") skipReason = "not-a-repo";
+  else if (classification !== "safe") skipReason = classification;
+  else if (denied) skipReason = `denylist (${denied.source}: ${denied.path})`;
+  else if (isSelf) skipReason = "self";
+  else if (registeredRoot !== null) skipReason = "db-registered";
+  else if (reference !== null) skipReason = "referenced";
+  else if (keepMarker) skipReason = "keep-marker";
+  else if (!isOldEnough) skipReason = "too-new";
+  else if (allowRule === null) skipReason = "unregistered-clone";
+  const eligible = skipReason === null;
+  return {
+    path: dirPath,
+    classification,
+    isOldEnough,
+    isSelf,
+    registeredRoot,
+    reference,
+    keepMarker,
+    denied,
+    allowRule,
+    skipReason,
+    eligible,
+  };
 }
 
 /**
@@ -1612,6 +1823,9 @@ export async function run({
   config = CONFIG,
   loadRegistered = loadRegisteredPackagePaths,
   loadReferences = loadReferencedPaths,
+  loadDenylistFn = loadDenylist,
+  loadAllowlistFn = loadAllowlist,
+  loadRegistryFn = loadWorktreeRegistry,
 } = {}) {
   const summary = { mode: apply ? "apply" : "dry-run", timestamp: new Date(nowMs).toISOString(), categories: {} };
 
@@ -1638,6 +1852,24 @@ export async function run({
     status: refLookup.status,
     count: refLookup.refs.length,
     errors: refLookup.errors,
+  };
+
+  // -- default-deny inputs for the worktree category (PLA-14633) --
+  // Denylist: live runtime paths (builtin + denylist file + adapter-plugins.json).
+  // Any read failure => the worktree category deletes nothing (fail closed).
+  const denyLookup = await loadDenylistFn({ config });
+  const denylistGuardActive = denyLookup.status === "ok";
+  const allowLookup = await loadAllowlistFn({ config });
+  const registryLookup = await loadRegistryFn({ config });
+  summary.worktreeGuards = {
+    denylist: { status: denyLookup.status, count: (denyLookup.entries || []).length, errors: denyLookup.errors || [] },
+    allowlist: { status: allowLookup.status, count: (allowLookup.paths || []).length, errors: allowLookup.errors || [] },
+    registry: { status: registryLookup.status, count: (registryLookup.worktrees || []).length, errors: registryLookup.errors || [] },
+  };
+  const worktreeGuards = {
+    denylist: denyLookup.entries || [],
+    allowlist: allowLookup.paths || [],
+    gitWorktrees: registryLookup.worktrees || [],
   };
 
   // -- backups --
@@ -1712,28 +1944,40 @@ export async function run({
   {
     const candidates = scanWorktreeCandidates(config);
     const evaluations = candidates.map((p) =>
-      evaluateWorktree(p, nowMs, config, registeredPaths, refLookup.refs),
+      evaluateWorktree(p, nowMs, config, registeredPaths, refLookup.refs, worktreeGuards),
     );
     const ageEligible = evaluations.filter((e) => e.eligible);
     // Fail closed when the registered-path lookup OR any live-reference
     // source did not answer: any candidate could be a live install root or a
     // tool a scheduler runs, so nothing in this category is deleted until
     // every lookup works again.
-    const worktreeGuardsActive = registeredGuardActive && referenceGuardActive;
-    const eligible = worktreeGuardsActive ? ageEligible : [];
+    const worktreeGuardsActive = registeredGuardActive && referenceGuardActive && denylistGuardActive;
+    let eligible = worktreeGuardsActive ? ageEligible : [];
+    const skippedAtDelete = [];
     // Size is measured before deletion in both modes -- measuring only in
     // dry-run (the previous behavior) made every --apply run report
     // reclaimedBytes: 0, the only observability this job gets.
     const eligibleSizedBytes = eligible.reduce((sum, e) => sum + dirSizeBytes(e.path), 0);
     let registrationPrune = null;
     if (apply) {
+      const deleted = [];
       for (const e of eligible) {
+        // Re-check immediately before EVERY delete (denylist, not-a-repo,
+        // dirty/unpushed state, age can change while sizing runs). An entry
+        // that no longer passes with the same rule is skipped, never deleted.
+        const again = evaluateWorktree(e.path, Date.now(), config, registeredPaths, refLookup.refs, worktreeGuards);
+        if (!again.eligible || again.allowRule !== e.allowRule) {
+          skippedAtDelete.push({ path: e.path, reason: again.skipReason || "rule changed" });
+          continue;
+        }
         try {
           rmSync(e.path, { recursive: true, force: true });
         } catch {
           // already gone -- idempotent
         }
+        deleted.push(e);
       }
+      eligible = deleted;
       registrationPrune = pruneWorktreeRegistrations(config.WORKTREE_OBJECT_STORE_DIR);
     }
     summary.categories.worktrees = {
@@ -1742,6 +1986,15 @@ export async function run({
       eligibleBeforeRegisteredGuard: ageEligible.length,
       reclaimedBytes: eligibleSizedBytes,
       eligiblePaths: eligible.map((e) => e.path),
+      // The rule that allowed each deletion (named in the log line).
+      eligibleRules: eligible.map((e) => ({ path: e.path, rule: e.allowRule })),
+      skippedAtDelete,
+      // Informational: why a dir was left alone. Only the reasons an operator
+      // must see (the others already have their own excluded* lists).
+      skipped: evaluations
+        .filter((e) => e.skipReason === "not-a-repo" || e.skipReason === "unregistered-clone" || String(e.skipReason).startsWith("denylist"))
+        .map((e) => ({ path: e.path, reason: e.skipReason })),
+      denylistGuardFailureExcludedPaths: denylistGuardActive ? [] : ageEligible.map((e) => e.path),
       excludedReview: evaluations.filter((e) => e.classification === "review").map((e) => e.path),
       excludedSelf: evaluations.filter((e) => e.isSelf).map((e) => e.path),
       excludedRegistered: evaluations
@@ -1942,7 +2195,7 @@ export async function run({
   return summary;
 }
 
-function printSummary(summary) {
+export function printSummary(summary) {
   const c = summary.categories;
   const reg = summary.registeredPackagePaths || { status: "unknown", paths: [], count: 0 };
   const verb = summary.mode === "apply" ? "deleted" : "would delete";
@@ -1986,7 +2239,20 @@ function printSummary(summary) {
       `excluded as referenced: ${(c.worktrees.excludedReferenced || []).length}, ` +
       `excluded by keep marker: ${(c.worktrees.excludedKeepMarker || []).length})`,
   );
-  for (const p of c.worktrees.eligiblePaths) console.log(`  ${verb}: ${p}`);
+  const ruleOf = new Map((c.worktrees.eligibleRules || []).map((r) => [r.path, r.rule]));
+  for (const p of c.worktrees.eligiblePaths) console.log(`  ${verb}: ${p}  [rule: ${ruleOf.get(p) || "?"}]`);
+  for (const s of c.worktrees.skipped || []) console.log(`  skipped: ${s.reason}: ${s.path}`);
+  for (const s of c.worktrees.skippedAtDelete || []) console.log(`  skipped at delete (${s.reason}): ${s.path}`);
+  const wg = summary.worktreeGuards;
+  if (wg) {
+    if (wg.denylist.status !== "ok") {
+      console.log(`worktree denylist: LOOKUP FAILED -- worktree pruning DISABLED this run (fail-closed)`);
+      for (const e of wg.denylist.errors) console.log(`  reason: ${e}`);
+    } else {
+      console.log(`worktree denylist: ${wg.denylist.count} live-runtime path(s) -- never deletion-eligible; allowlist: ${wg.allowlist.count}; registered git worktrees: ${wg.registry.count}`);
+    }
+    for (const e of [...wg.registry.errors, ...wg.allowlist.errors]) console.log(`  note: ${e}`);
+  }
   for (const e of c.worktrees.excludedRegistered || []) {
     console.log(`  excluded (registered package path root: ${e.registeredRoot}): ${e.path}`);
   }
