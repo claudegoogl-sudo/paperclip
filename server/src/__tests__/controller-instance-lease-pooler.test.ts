@@ -7,6 +7,7 @@ import {
   RENEW_STATEMENT_TIMEOUT_MS, registerControllerInstanceDb, registerControllerInstanceLeaseWork, resetControllerInstanceLeaseForTests,
   tickControllerInstanceLease,
 } from "../services/controller-instance-lease.js";
+import { logger } from "../middleware/logger.js";
 import { currentControllerProcessStamp } from "../services/controller-process-identity.js";
 import type { createDeliveryWorkCoordinator } from "../services/delivery-work-coordinator.js";
 import { startPoolerStub, type PoolerStub } from "./helpers/startup-refusing-pooler.js";
@@ -69,10 +70,19 @@ describe("controller instance lease behind a pooler that refuses the statement_t
     registerControllerInstanceLeaseWork(client, coordinator, { onLost: lost });
     currentControllerProcessStamp();
 
-    await tickControllerInstanceLease();
-    await tickControllerInstanceLease();
+    const warnings: string[] = [];
+    const warn = vi.spyOn(logger, "warn").mockImplementation(((...args: unknown[]) => {
+      warnings.push(args.map(arg => (arg instanceof Error ? arg.message : typeof arg === "string" ? arg
+        : String((arg as { err?: { message?: string } } | undefined)?.err?.message ?? ""))).join(" "));
+    }) as never);
+    try {
+      await tickControllerInstanceLease();
+      await tickControllerInstanceLease();
+    } finally { warn.mockRestore(); }
 
     expect(lost).not.toHaveBeenCalled();
+    // One refusal is expected; any other warning means a renewal failed. Shown on failure.
+    expect(warnings.filter(text => !/refused statement_timeout/i.test(text))).toEqual([]);
     const lease = pooler.startups.filter(startup => startup.params.application_name === LEASE_APPLICATION);
     expect(lease.filter(startup => startup.refused)).toHaveLength(1);
     expect(lease.filter(startup => !startup.refused)).toHaveLength(1);
