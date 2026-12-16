@@ -965,7 +965,120 @@ test("registry: main worktree of the store is never a registered (deletable) wor
   const missing = loadWorktreeRegistry({ config: { ...sb.config, WORKTREE_OBJECT_STORE_DIR: path.join(sb.home, "nope") } });
   assert.equal(missing.status, "partial");
   assert.deepEqual(missing.worktrees, []);
-  assert.deepEqual(parseWorktreeListPorcelain("worktree /a\nHEAD x\nbranch y\n\nworktree /b\nHEAD z\ndetached\n\n"), ["/b"]);
+  assert.deepEqual(
+    parseWorktreeListPorcelain("worktree /a\nHEAD x\nbranch y\n\nworktree /b\nHEAD z\ndetached\n\n"),
+    [{ path: "/b", locked: false, prunable: false }],
+  );
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+// PLA-14679 hardening follow-ups (SecurityEngineer review of PLA-14633).
+
+test("PLA-14679 locked: parseWorktreeListPorcelain reads `locked`, `locked <reason>` and `prunable`", () => {
+  const text =
+    "worktree /main\nHEAD a\nlocked main-is-ignored\n\n" + // idx 0 stays the main worktree
+    "worktree /l1\nHEAD b\ndetached\nlocked\n\n" +
+    "worktree /l2\nHEAD c\ndetached\nlocked reason with spaces\n\n" +
+    "worktree /p\nHEAD d\ndetached\nprunable gitdir file points to non-existent location\n\n" +
+    "worktree /plain\nHEAD e\nbranch refs/heads/x\n\n";
+  assert.deepEqual(parseWorktreeListPorcelain(text), [
+    { path: "/l1", locked: true, prunable: false },
+    { path: "/l2", locked: true, prunable: false },
+    { path: "/p", locked: false, prunable: true },
+    { path: "/plain", locked: false, prunable: false },
+  ]);
+});
+
+test("PLA-14679 locked: an old clean pushed LOCKED worktree is kept (even if allowlisted); the same worktree unlocked is deleted", async () => {
+  const sb = ddSandbox();
+  const dir = path.join(sb.workDir, "old-worktree");
+  git(["worktree", "lock", "--reason", "operator keep", dir], sb.config.WORKTREE_OBJECT_STORE_DIR);
+  const reg = loadWorktreeRegistry({ config: sb.config });
+  assert.equal(reg.worktrees.find((w) => path.basename(w.path) === "old-worktree").locked, true);
+
+  const ev = evaluateWorktree(dir, Date.now(), sb.config, [], [], { gitWorktrees: reg.worktrees, allowlist: [dir] });
+  assert.equal(ev.eligible, false);
+  assert.equal(ev.skipReason, "locked-worktree");
+  assert.equal(ev.allowRule, null);
+
+  const kept = await ddRun(sb, { loadAllowlistFn: testAllowlist([dir]) });
+  assert.ok(existsSync(dir), "locked worktree must survive --apply");
+  assert.ok(kept.categories.worktrees.skipped.some((x) => x.path === dir && x.reason === "locked-worktree"));
+  assert.ok(!kept.categories.worktrees.eligiblePaths.includes(dir));
+
+  git(["worktree", "unlock", dir], sb.config.WORKTREE_OBJECT_STORE_DIR);
+  const gone = await ddRun(sb);
+  assert.ok(!existsSync(dir), "same worktree unlocked is deleted");
+  assert.deepEqual(gone.categories.worktrees.eligiblePaths.map((x) => path.basename(x)), ["old-worktree"]);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("PLA-14679 stale guards: a path added to adapter-plugins.json between scan and delete is kept", async () => {
+  const sb = ddSandbox();
+  const dir = path.join(sb.workDir, "old-worktree");
+  let calls = 0;
+  const loadDenylistFn = (args) => {
+    const res = loadDenylist(args);
+    if (++calls === 1) {
+      // run-start snapshot is taken; THEN the live runtime registers this path
+      writeFileSync(sb.config.ADAPTER_PLUGINS_FILE, JSON.stringify([{ packageName: "x", localPath: dir, type: "prime_local" }]));
+    }
+    return res;
+  };
+  const s = await ddRun(sb, { loadDenylistFn });
+  assert.equal(calls, 2, "denylist is reloaded once right before the delete loop");
+  assert.ok(existsSync(dir), "path denylisted after the scan must not be deleted");
+  assert.equal(s.categories.worktrees.eligible, 0);
+  assert.equal(s.categories.worktrees.skippedAtDelete.length, 1);
+  assert.match(s.categories.worktrees.skippedAtDelete[0].reason, /^denylist \(adapter-plugins /);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("PLA-14679 stale guards: a denylist that cannot be reloaded at delete time deletes nothing", async () => {
+  const sb = ddSandbox();
+  const dir = path.join(sb.workDir, "old-worktree");
+  let calls = 0;
+  const loadDenylistFn = (args) => (++calls === 1 ? loadDenylist(args) : { status: "unavailable", entries: [], errors: ["injected reload failure"] });
+  const s = await ddRun(sb, { loadDenylistFn });
+  assert.ok(existsSync(dir));
+  assert.equal(s.categories.worktrees.eligible, 0);
+  assert.deepEqual(s.categories.worktrees.skippedAtDelete, [{ path: dir, reason: "denylist-reload-failed" }]);
+  assert.equal(s.worktreeGuards.atDelete.denylist.status, "unavailable");
+  // control: with a healthy reload the same sandbox deletes it
+  const ok = await ddRun(sb);
+  assert.ok(!existsSync(dir));
+  assert.equal(ok.worktreeGuards.atDelete.denylist.status, "ok");
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("PLA-14679 stale guards: a worktree locked between scan and delete is kept", async () => {
+  const sb = ddSandbox();
+  const dir = path.join(sb.workDir, "old-worktree");
+  let calls = 0;
+  const loadRegistryFn = (args) => {
+    const res = loadWorktreeRegistry(args);
+    if (++calls === 1) git(["worktree", "lock", dir], sb.config.WORKTREE_OBJECT_STORE_DIR);
+    return res;
+  };
+  const s = await ddRun(sb, { loadRegistryFn });
+  assert.ok(existsSync(dir));
+  assert.deepEqual(s.categories.worktrees.skippedAtDelete, [{ path: dir, reason: "locked-worktree" }]);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("PLA-14679 glob lines: a denylist line with * ? [ ] fails closed (unavailable) instead of protecting a literal name", async () => {
+  for (const line of ["/home/paperclip/work/foo-*", "/home/paperclip/work/foo-?", "/home/paperclip/work/[ab]", "~/work/x]"]) {
+    assert.throws(() => parseDenylistText(`${line}\n`, "/home/paperclip"), /glob characters/, line);
+  }
+  const sb = ddSandbox();
+  writeFileSync(sb.config.DENYLIST_FILE, "/home/paperclip/work/foo-*\n");
+  const dl = loadDenylist({ config: sb.config });
+  assert.equal(dl.status, "unavailable");
+  assert.match(dl.errors.join("\n"), /glob characters/);
+  const dir = path.join(sb.workDir, "old-worktree");
+  const s = await ddRun(sb);
+  assert.ok(existsSync(dir), "unreadable denylist => worktree category deletes nothing");
+  assert.equal(s.categories.worktrees.eligible, 0);
   rmSync(sb.home, { recursive: true, force: true });
 });
 

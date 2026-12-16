@@ -711,6 +711,10 @@ export function parseDenylistText(text, home = HOME) {
     if (!line) continue;
     const expanded = line.replace(/^(~|\$HOME|%h)(?=\/|$)/, home);
     if (!path.isAbsolute(expanded)) throw new Error(`not an absolute path: ${JSON.stringify(line)}`);
+    // PLA-14679: entries are literal paths, never globs. A `foo-*` line would
+    // be matched as the literal name `foo-*` and protect nothing, so reject it
+    // (loadDenylist then reports "unavailable" and the category deletes nothing).
+    if (/[*?[\]]/.test(expanded)) throw new Error(`glob characters are not supported (literal paths only): ${JSON.stringify(line)}`);
     out.push(path.resolve(expanded));
   }
   return out;
@@ -786,7 +790,12 @@ export function parseWorktreeListPorcelain(text) {
   blocks.forEach((lines, idx) => {
     const wt = lines.find((l) => l.startsWith("worktree "));
     if (!wt || idx === 0) return; // idx 0 = the main worktree
-    out.push(path.resolve(wt.slice("worktree ".length)));
+    // PLA-14679: `locked` / `locked <reason>` (git worktree lock) and
+    // `prunable <reason>` are attributes of the entry. A locked worktree is
+    // someone's explicit "do not remove" and must never be deleted here.
+    const locked = lines.some((l) => l === "locked" || l.startsWith("locked "));
+    const prunable = lines.some((l) => l === "prunable" || l.startsWith("prunable "));
+    out.push({ path: path.resolve(wt.slice("worktree ".length)), locked, prunable });
   });
   return out;
 }
@@ -801,7 +810,7 @@ export function loadWorktreeRegistry({ config = CONFIG, git = runGit } = {}) {
       errors.push(`git worktree list failed for store ${store}`);
       continue;
     }
-    for (const p of parseWorktreeListPorcelain(out)) worktrees.push({ path: p, store });
+    for (const w of parseWorktreeListPorcelain(out)) worktrees.push({ path: w.path, store, locked: w.locked, prunable: w.prunable });
   }
   return { status: errors.length ? "partial" : "ok", worktrees, errors };
 }
@@ -827,8 +836,11 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
   const denied = findDenylistOverlap(dirPath, guards.denylist || []);
   const gitWorktree = (guards.gitWorktrees || []).find((w) => samePathOrReal(w.path, dirPath)) || null;
   const allowlisted = (guards.allowlist || []).some((p) => samePathOrReal(p, dirPath));
+  // A locked git worktree is treated as NOT registered, and the lock also
+  // beats an allowlist line (PLA-14679): the lock is an explicit keep.
+  const lockedWorktree = Boolean(gitWorktree && gitWorktree.locked);
   let allowRule = null;
-  if (classification === "safe") {
+  if (classification === "safe" && !lockedWorktree) {
     if (gitWorktree) allowRule = `registered-git-worktree (store ${gitWorktree.store})`;
     else if (allowlisted) allowRule = "allowlist";
   }
@@ -841,6 +853,7 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
   else if (reference !== null) skipReason = "referenced";
   else if (keepMarker) skipReason = "keep-marker";
   else if (!isOldEnough) skipReason = "too-new";
+  else if (lockedWorktree) skipReason = "locked-worktree";
   else if (allowRule === null) skipReason = "unregistered-clone";
   const eligible = skipReason === null;
   return {
@@ -852,6 +865,7 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
     reference,
     keepMarker,
     denied,
+    lockedWorktree,
     allowRule,
     skipReason,
     eligible,
@@ -2202,11 +2216,38 @@ export async function run({
     let registrationPrune = null;
     if (apply) {
       const deleted = [];
+      // PLA-14679: the guard snapshots from run start are stale after sizing
+      // (minutes on a big tree). Reload the denylist, allowlist and worktree
+      // registry ONCE right before the delete loop. An unreadable denylist
+      // here means: delete nothing. A failed allowlist/registry read can only
+      // shrink the eligible set (fewer allow rules), never grow it.
+      let deleteGuards = null;
+      if (eligible.length) {
+        const denyNow = await loadDenylistFn({ config });
+        const allowNow = await loadAllowlistFn({ config });
+        const registryNow = await loadRegistryFn({ config });
+        summary.worktreeGuards.atDelete = {
+          denylist: { status: denyNow.status, count: (denyNow.entries || []).length, errors: denyNow.errors || [] },
+          allowlist: { status: allowNow.status, count: (allowNow.paths || []).length },
+          registry: { status: registryNow.status, count: (registryNow.worktrees || []).length },
+        };
+        if (denyNow.status === "ok") {
+          deleteGuards = {
+            denylist: denyNow.entries || [],
+            allowlist: allowNow.paths || [],
+            gitWorktrees: registryNow.worktrees || [],
+          };
+        }
+      }
       for (const e of eligible) {
+        if (!deleteGuards) {
+          skippedAtDelete.push({ path: e.path, reason: "denylist-reload-failed" });
+          continue;
+        }
         // Re-check immediately before EVERY delete (denylist, not-a-repo,
         // dirty/unpushed state, age can change while sizing runs). An entry
         // that no longer passes with the same rule is skipped, never deleted.
-        const again = evaluateWorktree(e.path, Date.now(), config, registeredPaths, refLookup.refs, worktreeGuards);
+        const again = evaluateWorktree(e.path, Date.now(), config, registeredPaths, refLookup.refs, deleteGuards);
         if (!again.eligible || again.allowRule !== e.allowRule) {
           skippedAtDelete.push({ path: e.path, reason: again.skipReason || "rule changed" });
           continue;
@@ -2233,7 +2274,7 @@ export async function run({
       // Informational: why a dir was left alone. Only the reasons an operator
       // must see (the others already have their own excluded* lists).
       skipped: evaluations
-        .filter((e) => e.skipReason === "not-a-repo" || e.skipReason === "unregistered-clone" || String(e.skipReason).startsWith("denylist"))
+        .filter((e) => e.skipReason === "not-a-repo" || e.skipReason === "unregistered-clone" || e.skipReason === "locked-worktree" || String(e.skipReason).startsWith("denylist"))
         .map((e) => ({ path: e.path, reason: e.skipReason })),
       denylistGuardFailureExcludedPaths: denylistGuardActive ? [] : ageEligible.map((e) => e.path),
       excludedReview: evaluations.filter((e) => e.classification === "review").map((e) => e.path),
