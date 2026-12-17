@@ -15935,6 +15935,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       resolveSessionBeforeForWakeup: async () => null,
       wakeAdmissionHelpers: {} as Parameters<typeof createWakeQueue>[1]["wakeAdmissionHelpers"],
       recovery: { escalateStrandedAssignedIssue: async () => {}, escalateStrandedRecoveryIssueInPlace: async () => {} },
+      failedRunRetryBudgetSpent: () => false,
     }).releaseIssueExecution({ companyId, runId, now: new Date() });
 
     expect(await db.select().from(statusDecisions).where(eq(statusDecisions.runId, runId))).toEqual([
