@@ -111,31 +111,49 @@ const LIVE_USE_CANDIDATE_LIMIT = 1000;
  * same token under another secret. The query lists the selected versions instead, and
  * each one is checked by recomputing the MAC for its own secret id. Legacy, marker and
  * external-reference hashes never match: the broker's own last-binding rule decides then.
+ *
+ * The candidates are read in pages of `candidateLimit`, ordered by (secret id, value hash),
+ * with a keyset cursor. A full page never ends the check: the next page is read until a
+ * page comes back short, so a live copy past the first page still counts as in use.
  */
-export async function tokenInLiveUse(db: Db, companyId: string, token: string): Promise<boolean> {
+export async function tokenInLiveUse(
+  db: Db,
+  companyId: string,
+  token: string,
+  candidateLimit: number = LIVE_USE_CANDIDATE_LIMIT,
+): Promise<boolean> {
+  const pageSize = Math.max(1, Math.floor(candidateLimit));
   const selectedVersion = sql`case when ref.value->>'versionSelector' ~ '^[0-9]+$' then (ref.value->>'versionSelector')::integer else secret.latest_version end`;
-  const rows = await db.execute<{ secretId: string; valueSha256: string }>(sql`
-    with live_refs as (
-      select live_grant.credential_secret_refs as refs from ${connectionGrants} live_grant
-        where live_grant.company_id = ${companyId}::uuid and live_grant.status <> 'revoked'
-      union all
-      select live_connection.credential_secret_refs from ${toolConnections} live_connection
-        where live_connection.company_id = ${companyId}::uuid and live_connection.status <> 'archived'
-      union all
-      select live_connection.credential_refs from ${toolConnections} live_connection
-        where live_connection.company_id = ${companyId}::uuid and live_connection.status <> 'archived'
-    )
-    select distinct secret.id as "secretId", version.value_sha256 as "valueSha256"
-    from live_refs
-    cross join lateral jsonb_array_elements(live_refs.refs) ref
-    join ${companySecrets} secret on secret.id::text = ref.value->>'secretId'
-      and secret.company_id = ${companyId}::uuid and secret.deleted_at is null and secret.status <> 'deleted'
-    join ${companySecretVersions} version on version.secret_id = secret.id and version.version = ${selectedVersion}
-    limit ${LIVE_USE_CANDIDATE_LIMIT}`);
-  if (rows.length >= LIVE_USE_CANDIDATE_LIMIT) {
-    logger.warn({ companyId }, "Live Google token check hit its candidate limit; unchecked versions count as not in use");
+  let cursor: { secretId: string; valueSha256: string } | null = null;
+  for (;;) {
+    const afterCursor = cursor
+      ? sql`and (secret.id, version.value_sha256) > (${cursor.secretId}::uuid, ${cursor.valueSha256})`
+      : sql``;
+    const rows = await db.execute<{ secretId: string; valueSha256: string }>(sql`
+      with live_refs as (
+        select live_grant.credential_secret_refs as refs from ${connectionGrants} live_grant
+          where live_grant.company_id = ${companyId}::uuid and live_grant.status <> 'revoked'
+        union all
+        select live_connection.credential_secret_refs from ${toolConnections} live_connection
+          where live_connection.company_id = ${companyId}::uuid and live_connection.status <> 'archived'
+        union all
+        select live_connection.credential_refs from ${toolConnections} live_connection
+          where live_connection.company_id = ${companyId}::uuid and live_connection.status <> 'archived'
+      )
+      select distinct secret.id as "secretId", version.value_sha256 as "valueSha256"
+      from live_refs
+      cross join lateral jsonb_array_elements(live_refs.refs) ref
+      join ${companySecrets} secret on secret.id::text = ref.value->>'secretId'
+        and secret.company_id = ${companyId}::uuid and secret.deleted_at is null and secret.status <> 'deleted'
+      join ${companySecretVersions} version on version.secret_id = secret.id and version.version = ${selectedVersion}
+      where true ${afterCursor}
+      order by secret.id, version.value_sha256
+      limit ${pageSize}`);
+    if (rows.some((row) => secretValueMacMatches("value", row.secretId, token, row.valueSha256))) return true;
+    if (rows.length < pageSize) return false;
+    const last = rows[rows.length - 1]!;
+    cursor = { secretId: last.secretId, valueSha256: last.valueSha256 };
   }
-  return rows.some((row) => secretValueMacMatches("value", row.secretId, token, row.valueSha256));
 }
 
 export async function settleQueuedGoogleRevocation(db: Db, companyId: string, id: string, outcome: ManagedGoogleRevocationOutcome, now = new Date()) {
@@ -200,13 +218,15 @@ export function createGooglePendingRevocation(db: Db, deps: {
   currentCloudConnector: () => PaperclipCloudConnector | null;
   now?: () => number;
   timeoutMs?: number;
+  /** Page size of the live-use check. Tests set it small; production uses the default. */
+  liveUseCandidateLimit?: number;
 }) {
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? GOOGLE_REVOCATION_TIMEOUT_MS;
 
   async function heldByLiveSecret(row: PendingRow, token: string | null) {
     if (row.reason === "instance_removed" || token === null) return false;
-    return tokenInLiveUse(db, row.companyId, token);
+    return tokenInLiveUse(db, row.companyId, token, deps.liveUseCandidateLimit);
   }
 
   async function record(row: PendingRow, result: RetryResult, outcome: string | null) {

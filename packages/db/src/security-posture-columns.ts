@@ -2015,7 +2015,7 @@ export const SECURITY_POSTURE_COLUMNS = [
   {
     table: "google_pending_revocations",
     column: "token_sha256",
-    reason: "Digest used to decide whether the token is still in live use before revocation is skipped (tokenInLiveUse). Rewriting it makes a live token look unused or an unused one look live.",
+    reason: "Dedupe key of the pending row: unique per company, so one token is queued once. It is no longer the live-use compare key: tokenInLiveUse recomputes the value MAC of each selected secret version from the token itself. Dangerous value: a rewritten digest lets the same token queue twice, or collide with another token's row.",
   },
   {
     table: "issues",

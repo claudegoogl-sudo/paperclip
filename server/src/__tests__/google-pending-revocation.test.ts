@@ -253,6 +253,46 @@ describeEmbeddedPostgres("retrying an unconfirmed Google access removal", () => 
       else expect(fixture.connector.revoke).not.toHaveBeenCalled();
     });
 
+    it.each([1, 2])("finds the live copy past the first page of candidates (page size %i)", async (pageSize) => {
+      const { fixture, pending } = await queueFromRevokedGrant();
+      const copy = await copyOfToken(fixture.company.id);
+      // The check pages by secret id. Add other-token secrets until one sorts before the copy,
+      // so the copy cannot be on the first page.
+      const others = [await copyOfToken(fixture.company.id, `other-token-${randomUUID()}`)];
+      while (!others.some((other) => other.id < copy.id) || others.length <= pageSize) {
+        others.push(await copyOfToken(fixture.company.id, `other-token-${randomUUID()}`));
+      }
+      const refs = [...others, copy].map((secret) => refreshRefTo(secret.id)[0]);
+      await db.update(toolConnections).set({ status: "active", credentialSecretRefs: refs as never }).where(eq(toolConnections.id, fixture.connectionId));
+      const limited = createGooglePendingRevocation(db, {
+        currentCloudConnector: () => fixture.connector as unknown as PaperclipCloudConnector,
+        now: () => pending.nextAttemptAt.getTime(),
+        liveUseCandidateLimit: pageSize,
+      });
+
+      await limited.drain(new AbortController().signal);
+
+      expect(fixture.connector.revoke).not.toHaveBeenCalled();
+      expect(await db.select().from(googlePendingRevocations)).toEqual([]);
+    });
+
+    it("still revokes when no live secret holds the token and the candidates fill several pages", async () => {
+      const { fixture, pending } = await queueFromRevokedGrant();
+      const others = [];
+      for (let index = 0; index < 5; index += 1) others.push(await copyOfToken(fixture.company.id, `other-token-${randomUUID()}`));
+      await db.update(toolConnections).set({ status: "active", credentialSecretRefs: others.map((secret) => refreshRefTo(secret.id)[0]) as never })
+        .where(eq(toolConnections.id, fixture.connectionId));
+      const limited = createGooglePendingRevocation(db, {
+        currentCloudConnector: () => fixture.connector as unknown as PaperclipCloudConnector,
+        now: () => pending.nextAttemptAt.getTime(),
+        liveUseCandidateLimit: 2,
+      });
+
+      await limited.drain(new AbortController().signal);
+
+      expect(fixture.connector.revoke).toHaveBeenCalledWith(expect.objectContaining({ token: REFRESH_TOKEN }));
+    });
+
     it("does not count a live connection whose secret holds a different token", async () => {
       const { fixture, pending } = await queueFromRevokedGrant();
       const other = await copyOfToken(fixture.company.id, "some-other-refresh-token-do-not-log");
