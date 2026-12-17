@@ -1,5 +1,8 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { controllerInstanceLeaseDb, controllerInstanceLeaseDbWithoutStatementTimeout, controllerInstances, type Db } from "@paperclipai/db";
+import {
+  controllerInstanceLeaseDb, controllerInstanceLeaseDbHasNoStartupTimeout, controllerInstanceLeaseDbWithoutStatementTimeout,
+  controllerInstances, type Db,
+} from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import {
   currentControllerBootId, currentProcessSpaceHash, onControllerStamp,
@@ -103,9 +106,9 @@ function refusedStartupParameter(error: unknown): boolean {
 }
 
 function renewInDatabase(db: Db): (stampedRecently: boolean) => Promise<RenewResult> {
-  // Set once the pooler refused the startup parameter and the lease connection
-  // was replaced by one that sends none.
-  let boundBySession = false;
+  // Whether the lease connection sends the startup bound is a fact of the
+  // connection, read from the db layer on every renewal: it must not depend on
+  // which renewal closure ran the fallback.
   return async stampedRecently => {
     const bootId = currentControllerBootId();
     const records = holdsStampedWorkSql(bootId);
@@ -133,7 +136,7 @@ function renewInDatabase(db: Db): (stampedRecently: boolean) => Promise<RenewRes
       return renew(tx as unknown as Db);
     });
     let rows: Awaited<ReturnType<typeof renew>>;
-    if (boundBySession) {
+    if (controllerInstanceLeaseDbHasNoStartupTimeout(db)) {
       rows = await renewBoundedInTransaction(controllerInstanceLeaseDb(db));
     } else {
       try {
@@ -143,8 +146,8 @@ function renewInDatabase(db: Db): (stampedRecently: boolean) => Promise<RenewRes
         if (!refusedStartupParameter(error)) throw error;
         logger.warn({ err: error }, "controller instance lease connection refused statement_timeout; renewing without it");
         rows = await renewBoundedInTransaction(controllerInstanceLeaseDbWithoutStatementTimeout(db));
-        // The replacement connection stays cached: later renewals must keep the bound.
-        boundBySession = true;
+        // The replacement connection stays cached and is marked in the db layer: every later
+        // renewal, from any closure, then keeps the transaction-local bound.
       }
     }
     const row = rows[0];
