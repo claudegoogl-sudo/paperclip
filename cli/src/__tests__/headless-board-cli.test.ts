@@ -207,6 +207,7 @@ describe("headless board CLI (pc)", () => {
       return { exitCode: 0, stdout: [...logs], stderr: [...errs] };
     } catch (err) {
       if (err instanceof ExitSignal) {
+        if (err.code !== 0) process.stderr.write("DIAG14783 " + JSON.stringify({ args: finalArgs.slice(0, 4), code: err.code, errs: [...errs].slice(0, 5) }) + "\n");
         return { exitCode: err.code, stdout: [...logs], stderr: [...errs] };
       }
       throw err;
