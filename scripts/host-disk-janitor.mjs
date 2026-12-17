@@ -308,7 +308,7 @@ export const CONFIG = {
   // -- refill watch (PLA-14720, report-only: nothing is ever deleted) --
   // Files or reports when the disk can refill silently. Findings go to the
   // run summary / log and, with --apply, to ONE deduped issue (marker below).
-  REFILL_WORK_DIR: process.env.PLA_JANITOR_WORK_DIR || path.join(HOME, "work"),
+  REFILL_WORK_DIR: null,                      // null = first WORKTREE_SCAN_DIRS entry (~/work; sandboxed configs stay sandboxed)
   REFILL_WORK_MIN_BYTES: 5 * 1024 ** 3,       // top-level ~/work dir larger than this ...
   REFILL_WORK_IDLE_DAYS: 3,                   // ... untouched for this many days (newest leaf mtime) ...
   //                                          // ... and without KEEP_MARKER_NAME is reported.
@@ -1831,7 +1831,7 @@ export function checkWorkDirsOverBudget({
   sizeFn = (p) => boundedDuBytes(p, config.REFILL_DU_TIMEOUT_MS),
   mtimeFn = newestLeafMtimeMs,
 } = {}) {
-  const dir = workDir || config.REFILL_WORK_DIR;
+  const dir = workDir || config.REFILL_WORK_DIR || config.WORKTREE_SCAN_DIRS[0];
   let names;
   try {
     names = readdirSync(dir, { withFileTypes: true });

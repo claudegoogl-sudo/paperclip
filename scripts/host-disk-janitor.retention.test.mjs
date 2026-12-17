@@ -176,6 +176,16 @@ test("work dir missing: reported as error, no throw", () => {
   assert.match(r.error, /not readable/);
 });
 
+test("work dir default follows a sandboxed WORKTREE_SCAN_DIRS (never walks the real ~/work)", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "janitor-wd-"));
+  const seen = [];
+  const cfg = { ...CONFIG, REFILL_WORK_DIR: null, WORKTREE_SCAN_DIRS: [root] };
+  const r = checkWorkDirsOverBudget({ config: cfg, sizeFn: (p) => { seen.push(p); return 0; } });
+  assert.equal(r.dir, root);
+  assert.equal(CONFIG.REFILL_WORK_DIR, null);
+  rmSync(root, { recursive: true });
+});
+
 function backupsFixture(n, extraFiles = []) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "janitor-bg-"));
   for (let i = 0; i < n; i++) writeFileSync(path.join(dir, dump(`202612${String(10 + i).padStart(2, "0")}-010101`)), "x");
