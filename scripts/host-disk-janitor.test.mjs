@@ -1240,10 +1240,11 @@ test("run() dry-run reports correct candidates without touching disk", async () 
   const summary = await run({ apply: false, config, loadRegistered: testRegistered(), loadAllowlistFn: testAllowlist([path.join(home, "work", "stale-safe-repo")]) });
 
   assert.equal(summary.categories.backups.totalFiles, 30);
-  // 24 kept by the hourly bucket, +1 by daily (newest of the single
-  // remaining calendar day), +1 by weekly (newest of the single remaining
-  // ISO week not already covered) = 26 kept, 4 pruned.
-  assert.equal(summary.categories.backups.prunedFiles, 4);
+  // 24 kept by the hourly bucket. The single remaining calendar day already
+  // has a dump in the hourly window, so it takes no daily slot (PLA-14720: a
+  // day is never kept twice). +1 by weekly (newest of the single remaining
+  // ISO week not already covered) = 25 kept, 5 pruned.
+  assert.equal(summary.categories.backups.prunedFiles, 5);
   assert.equal(summary.categories.runLogs.prunedFiles, 1);
   // Only stale-safe-repo (allowlisted, clean, pushed, old). derived-extract is
   // an old not-a-repo dir: never eligible.
@@ -1265,8 +1266,8 @@ test("run() --apply deletes eligible items and excludes live/dirty ones (AC3 reg
   const { home, remotes, config } = buildSandbox();
   const summary = await run({ apply: true, config, loadRegistered: testRegistered(), loadAllowlistFn: testAllowlist([path.join(home, "work", "stale-safe-repo")]) });
 
-  assert.equal(summary.categories.backups.prunedFiles, 4);
-  assert.equal(readdirSync(config.BACKUPS_DIR).length, 26);
+  assert.equal(summary.categories.backups.prunedFiles, 5);
+  assert.equal(readdirSync(config.BACKUPS_DIR).length, 25);
 
   const remainingWork = readdirSync(path.join(home, "work"));
   assert.ok(remainingWork.includes("derived-extract"), "an old not-a-repo dir is never deleted");
