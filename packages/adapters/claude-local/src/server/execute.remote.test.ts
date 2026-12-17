@@ -604,7 +604,7 @@ describe("claude remote execution", () => {
           strictHostKeyChecking: true,
         },
       },
-      onLog: async () => {},
+      onLog: async (_s: string, t: string) => { if (t.includes("prompt bundle")) throw new Error("DBG " + t); },
     });
 
     expect(runChildProcess.mock.calls.filter(call => !call[2].includes("--version"))).toHaveLength(1);
