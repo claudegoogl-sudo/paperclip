@@ -10,10 +10,15 @@ import net from "node:net";
 export interface PoolerStubStartup { params: Record<string, string>; refused: boolean }
 export interface PoolerStubQuery { startup: number; sql: string; params: Array<string | null> }
 
+/** A transaction-control statement; `before` is how many queries had been recorded when it arrived,
+ * so it can be ordered against `queries` (control is never itself recorded as a query). */
+export interface PoolerStubTransactionControl { startup: number; command: "begin" | "commit" | "rollback"; before: number }
+
 export interface PoolerStub {
   url: string;
   startups: PoolerStubStartup[];
   queries: PoolerStubQuery[];
+  transactionControl: PoolerStubTransactionControl[];
   close(): Promise<void>;
 }
 
@@ -101,6 +106,7 @@ function parseTarget(body: Buffer): { kind: string; name: string } {
 export async function startPoolerStub(options: { refuseStatementTimeout: boolean }): Promise<PoolerStub> {
   const startups: PoolerStubStartup[] = [];
   const queries: PoolerStubQuery[] = [];
+  const transactionControl: PoolerStubTransactionControl[] = [];
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
     sockets.add(socket);
@@ -141,8 +147,13 @@ export async function startPoolerStub(options: { refuseStatementTimeout: boolean
 
     const runSimple = (sql: string) => {
       const lowered = sql.trim().toLowerCase();
-      if (lowered === "begin" || lowered.startsWith("begin ")) inTransaction = true;
-      else if (lowered === "commit" || lowered === "rollback") inTransaction = false;
+      if (lowered === "begin" || lowered.startsWith("begin ")) {
+        inTransaction = true;
+        transactionControl.push({ startup: started, command: "begin", before: queries.length });
+      } else if (lowered === "commit" || lowered === "rollback") {
+        inTransaction = false;
+        transactionControl.push({ startup: started, command: lowered, before: queries.length });
+      }
       else queries.push({ startup: started, sql, params: [] });
       socket.write(Buffer.concat([complete(lowered.split(/\s+/)[0]!.toUpperCase()), ready()]));
     };
@@ -171,10 +182,11 @@ export async function startPoolerStub(options: { refuseStatementTimeout: boolean
       if (type === "E") {
         const portal = portals.get(body.subarray(0, body.indexOf(0)).toString("utf8")) ?? { sql: "", params: [] };
         // postgres.js sends begin/commit/rollback as prepared statements on some paths: they change the
-        // transaction status reported by ReadyForQuery and are never recorded as queries.
+        // transaction status reported by ReadyForQuery and are never recorded as queries (they go to `transactionControl`).
         const control = portal.sql.trim().toLowerCase().split(/\s+/)[0];
         if (control === "begin" || control === "commit" || control === "rollback") {
           inTransaction = control === "begin";
+          transactionControl.push({ startup: started, command: control, before: queries.length });
           return void socket.write(complete(control.toUpperCase()));
         }
         const result = resultFor(portal.sql);
@@ -221,6 +233,7 @@ export async function startPoolerStub(options: { refuseStatementTimeout: boolean
     url: `postgres://paperclip:paperclip@127.0.0.1:${port}/paperclip`,
     startups,
     queries,
+    transactionControl,
     close: () => new Promise<void>((resolve) => {
       for (const socket of sockets) socket.destroy();
       server.close(() => resolve());

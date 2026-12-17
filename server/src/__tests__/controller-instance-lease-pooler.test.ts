@@ -16,6 +16,18 @@ const LEASE_APPLICATION = "paperclip-controller-instance-lease";
 const coordinator = { register: () => ({ ready: Promise.resolve(), wake: vi.fn(), stop: async () => {} }) } as unknown as
   ReturnType<typeof createDeliveryWorkCoordinator>;
 
+/** Every renewal on the connection runs as BEGIN, set_config, renewal, COMMIT: nothing outside a transaction. */
+function expectEachRenewalInOwnTransaction(pooler: PoolerStub, startup: number) {
+  const control = pooler.transactionControl.filter(entry => entry.startup === startup);
+  const queries = pooler.queries.map((query, index) => ({ query, index })).filter(({ query }) => query.startup === startup);
+  const bounds = queries.filter(({ query }) => /set_config/i.test(query.sql)).map(({ index }) => index);
+  const renewals = queries.filter(({ query }) => /returning epoch/i.test(query.sql)).map(({ index }) => index);
+  expect(control.map(entry => entry.command)).toEqual(bounds.flatMap(() => ["begin", "commit"]));
+  // BEGIN arrives right before the bound, COMMIT right after the renewal.
+  expect(control.filter(entry => entry.command === "begin").map(entry => entry.before)).toEqual(bounds);
+  expect(control.filter(entry => entry.command === "commit").map(entry => entry.before)).toEqual(renewals.map(index => index + 1));
+}
+
 describe("controller instance lease behind a pooler that refuses the statement_timeout startup parameter", () => {
   let stub: PoolerStub | null = null;
   let db: ReturnType<typeof createDb> | null = null;
@@ -95,5 +107,42 @@ describe("controller instance lease behind a pooler that refuses the statement_t
     expect(bounds).toHaveLength(2);
     expect(bounds.map(query => query.params)).toEqual([[`${RENEW_STATEMENT_TIMEOUT_MS}ms`], [`${RENEW_STATEMENT_TIMEOUT_MS}ms`]]);
     expect(onFallback.map(query => (/set_config/i.test(query.sql) ? "bound" : "renew"))).toEqual(["bound", "renew", "bound", "renew"]);
+    expectEachRenewalInOwnTransaction(pooler, accepted);
+  });
+
+  it("keeps the bound on a second lease registration that finds the fallback connection already cached", async () => {
+    const { db: client, stub: pooler } = await connect(true);
+    registerControllerInstanceDb(client);
+    const lost = vi.fn();
+    const first = registerControllerInstanceLeaseWork(client, coordinator, { onLost: lost });
+    currentControllerProcessStamp();
+
+    const warnings: string[] = [];
+    const warn = vi.spyOn(logger, "warn").mockImplementation(((...args: unknown[]) => {
+      warnings.push(args.map(arg => (arg instanceof Error ? arg.message : typeof arg === "string" ? arg
+        : String((arg as { err?: { message?: string } } | undefined)?.err?.message ?? ""))).join(" "));
+    }) as never);
+    try {
+      await tickControllerInstanceLease();
+      // A second registration builds a new renewal closure for the same db. It never saw the
+      // refusal, so only the connection itself can tell it that it carries no startup bound.
+      await first.stop();
+      registerControllerInstanceLeaseWork(client, coordinator, { onLost: lost });
+      currentControllerProcessStamp();
+      await tickControllerInstanceLease();
+      await tickControllerInstanceLease();
+    } finally { warn.mockRestore(); }
+
+    expect(lost).not.toHaveBeenCalled();
+    expect(warnings.filter(text => !/refused statement_timeout/i.test(text))).toEqual([]);
+    const lease = pooler.startups.filter(startup => startup.params.application_name === LEASE_APPLICATION);
+    // The pooler refused once; the second registration did not open (or retry) another connection.
+    expect(lease.filter(startup => startup.refused)).toHaveLength(1);
+    expect(lease.filter(startup => !startup.refused)).toHaveLength(1);
+    const accepted = pooler.startups.indexOf(lease.find(startup => !startup.refused)!);
+    const onFallback = pooler.queries.filter(query => query.startup === accepted);
+    expect(onFallback.map(query => (/set_config/i.test(query.sql) ? "bound" : /returning epoch/i.test(query.sql) ? "renew" : "other")))
+      .toEqual(["bound", "renew", "bound", "renew", "bound", "renew"]);
+    expectEachRenewalInOwnTransaction(pooler, accepted);
   });
 });
