@@ -159,6 +159,7 @@ describe("headless board CLI (pc)", () => {
     homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-board-cli-"));
     cleanupDirs.push(homeDir);
     process.env.PAPERCLIP_HOME = homeDir;
+    process.env.HOME = homeDir; // DIAG14783: isolate os.homedir() from the host ~/.paperclip/context.json
     process.env.PAPERCLIP_CONTEXT = path.join(homeDir, "context.json");
 
     backend = createInMemoryPaperclipBackend({ companyPrefix: "PAP" });
