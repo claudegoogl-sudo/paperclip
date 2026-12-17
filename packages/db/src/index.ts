@@ -18,6 +18,7 @@ export {
   livenessDb,
   controllerLeaseDb,
   controllerInstanceLeaseDb,
+  controllerInstanceLeaseDbHasNoStartupTimeout,
   controllerInstanceLeaseDbWithoutStatementTimeout,
   closeLivenessDb,
   checkpointDb,

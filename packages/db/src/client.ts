@@ -571,6 +571,10 @@ export function controllerLeaseDb(db: Db): Db {
 // `null` = send no `statement_timeout` startup parameter at all.
 const controllerInstanceLeaseDbFactories = new WeakMap<object, (statementTimeoutMs: number | null | undefined) => Db>();
 const controllerInstanceLeaseDbs = new WeakMap<object, Db>();
+// Owners whose cached lease connection was created without a `statement_timeout`
+// startup parameter. The fact lives with the connection, so a caller that did not
+// make the replacement still sees it.
+const controllerInstanceLeaseDbsWithoutStartupTimeout = new WeakSet<object>();
 
 /** One private connection for the server's controller-instance lease, so its
  * renewal never waits behind request or worker traffic on the main pool.
@@ -586,7 +590,15 @@ export function controllerInstanceLeaseDb(db: Db, options: { statementTimeoutMs?
   if (!factory) return db;
   const created = factory(options.statementTimeoutMs);
   controllerInstanceLeaseDbs.set(db, created);
+  if (options.statementTimeoutMs === null) controllerInstanceLeaseDbsWithoutStartupTimeout.add(db);
   return created;
+}
+
+/** True when the lease connection cached for `db` sends no `statement_timeout`
+ * startup parameter (a pooler refused it). Statements on it are unbounded unless
+ * the caller sets a transaction-local bound. */
+export function controllerInstanceLeaseDbHasNoStartupTimeout(db: Db): boolean {
+  return controllerInstanceLeaseDbsWithoutStartupTimeout.has(db);
 }
 
 /** Replaces the lease connection with one that sends no `statement_timeout`
@@ -599,6 +611,7 @@ export function controllerInstanceLeaseDbWithoutStatementTimeout(db: Db): Db {
   const previous = controllerInstanceLeaseDbs.get(db);
   const created = factory(null);
   controllerInstanceLeaseDbs.set(db, created);
+  controllerInstanceLeaseDbsWithoutStartupTimeout.add(db);
   void previous?.$client.end({ timeout: 0 }).catch(() => undefined);
   return created;
 }
