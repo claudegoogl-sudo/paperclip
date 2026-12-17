@@ -156,7 +156,8 @@ test("parseBackupTimestamp accepts uncompressed .sql and rejects unrecognized na
 
 // The live default is BACKUPS_KEEP_HOURLY 6 (a dump is about 1 GB). The retention
 // math tests below pin 24 so they keep checking the tier logic, not the default.
-const RETENTION_24H = { ...CONFIG, BACKUPS_KEEP_HOURLY: 24 };
+// PLA-14720: the live default is now 6 hourly + 3 daily + weekly off; the tier tests pin the old 24/7/4 shape.
+const RETENTION_24H = { ...CONFIG, BACKUPS_KEEP_HOURLY: 24, BACKUPS_KEEP_DAILY: 7, BACKUPS_KEEP_WEEKLY: 4 };
 
 test("default config keeps 6 hourly backups (operator 2026-11-11)", () => {
   assert.equal(CONFIG.BACKUPS_KEEP_HOURLY, 6);
@@ -1195,7 +1196,9 @@ function buildSandbox() {
   const config = {
     ...CONFIG,
     BACKUPS_DIR: backupsDir,
-    BACKUPS_KEEP_HOURLY: 24, // fixture math below assumes 24 (live default is 6)
+    BACKUPS_KEEP_HOURLY: 24, // fixture math below assumes 24/7/4 (live default is 6/3/0, PLA-14720)
+    BACKUPS_KEEP_DAILY: 7,
+    BACKUPS_KEEP_WEEKLY: 4,
     RUN_LOGS_DIR: runLogsDir,
     WORKTREE_SCAN_DIRS: [workDir],
     WORKTREE_HOME_GLOB_ROOT: home,
