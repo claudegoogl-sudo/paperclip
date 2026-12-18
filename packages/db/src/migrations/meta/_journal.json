@@ -3767,6 +3767,13 @@
       "when": 1794399158305,
       "tag": "0725_heartbeat_runs_fk_support_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 726,
+      "version": "7",
+      "when": 1794402758305,
+      "tag": "0726_tool_mcp_app_views_run_fk_index",
+      "breakpoints": true
     }
   ]
 }

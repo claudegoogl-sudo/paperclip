@@ -8,7 +8,7 @@ import {
 } from "./test-embedded-postgres.js";
 
 // Migration 0725 indexes the referencing column of every foreign key that points at
-// heartbeat_runs. Without an index, deleting one run makes Postgres seq-scan each child
+// heartbeat_runs (0726 adds tool_mcp_app_views.run_id, a table the 1207 sync brought in). Without an index, deleting one run makes Postgres seq-scan each child
 // table once (the referential-integrity probe), so the 1,000-row retention batch ran far
 // past the 15 s statement timeout (PLA-14631).
 //
