@@ -64,6 +64,11 @@
  *         live reference.
  *     Excluded dirs are logged as `excluded (referenced by <source>): <dir>`.
  *     Operator guide: docs/host-disk-janitor.md.
+ * PLA-14720: backups keep the newest 6 dumps ("hourly") + the newest dump of
+ * each of the last 3 calendar days that have no dump in the hourly window
+ * (<= 9 files; weekly off). A report-only "refill watch" (never deletes) names
+ * big idle ~/work dirs, an over-full backups dir and a >= 5 point / 24 h rise of
+ * root fs use; with --apply it files one deduped issue.
  * All retention values live in one place: CONFIG below. Every path is also
  * overridable via environment variable so this script can be pointed at an
  * isolated sandbox directory tree for testing without touching production
@@ -110,9 +115,14 @@ export const CONFIG = {
     process.env.PLA_JANITOR_BACKUPS_DIR ||
     path.join(HOME, ".paperclip/instances/default/data/backups"),
   BACKUPS_FILENAME_PATTERN: /^paperclip-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.sql(\.gz)?$/,
-  BACKUPS_KEEP_HOURLY: 6,   // was 24: a dump is 1 GB now (operator 2026-11-11)
-  BACKUPS_KEEP_DAILY: 7,
-  BACKUPS_KEEP_WEEKLY: 4,
+  // PLA-14720 (CEO ruling PLA-14719): 6 hourly + 3 daily = 9 files at most.
+  //   hourly = the newest BACKUPS_KEEP_HOURLY dumps (a dump is ~1.3 GB now);
+  //   daily  = the newest dump of each calendar day that has NO dump in the
+  //            hourly window, at most BACKUPS_KEEP_DAILY days;
+  //   weekly = off (0): the weekly loop in classifyBackups never keeps a file.
+  BACKUPS_KEEP_HOURLY: 6,
+  BACKUPS_KEEP_DAILY: 3,
+  BACKUPS_KEEP_WEEKLY: 0,
 
   // -- run-logs: ~/.paperclip/instances/default/data/run-logs --
   // Flat age retention on individual leaf files, then prune emptied dirs.
@@ -295,6 +305,21 @@ export const CONFIG = {
     process.env.PLA_JANITOR_KEY_FILE || path.join(HOME, ".paperclip/keys/janitor.key"),
   PAPERCLIP_API_BASE_FALLBACK: "http://localhost:3100",
 
+  // -- refill watch (PLA-14720, report-only: nothing is ever deleted) --
+  // Files or reports when the disk can refill silently. Findings go to the
+  // run summary / log and, with --apply, to ONE deduped issue (marker below).
+  REFILL_WORK_DIR: null,                      // null = first WORKTREE_SCAN_DIRS entry (~/work; sandboxed configs stay sandboxed)
+  REFILL_WORK_MIN_BYTES: 5 * 1024 ** 3,       // top-level ~/work dir larger than this ...
+  REFILL_WORK_IDLE_DAYS: 3,                   // ... untouched for this many days (newest leaf mtime) ...
+  //                                          // ... and without KEEP_MARKER_NAME is reported.
+  REFILL_BACKUPS_MAX_BYTES: 14 * 1024 ** 3,   // backups dir total size alarm (max recognized dumps = KEEP_HOURLY + KEEP_DAILY)
+  REFILL_DISK_RISE_PCT: 5,                    // root fs use up this many points ...
+  REFILL_DISK_WINDOW_MS: DAY_MS,              // ... within this window
+  REFILL_SAMPLES_KEEP_MS: 3 * DAY_MS,         // samples older than this are dropped from the state file
+  REFILL_DU_TIMEOUT_MS: 20 * 60 * 1000,       // one `du` per ~/work dir; over this the dir is listed as "size unknown", not flagged
+  REFILL_SAMPLES_FILE: "disk-samples.json",   // in STATE_DIR: [{ts (ISO), usePercent}]
+  REFILL_ISSUE_TITLE_MARKER: "[host-disk-refill-watch]",
+
   // -- observability --
   STATE_DIR: process.env.PLA_JANITOR_STATE_DIR || path.join(HOME, ".paperclip/host-disk-janitor"),
 };
@@ -405,9 +430,14 @@ export function classifyBackups(entries, config = CONFIG) {
   for (const e of hourly) keep.add(e.name);
 
   const remaining = parsed.slice(config.BACKUPS_KEEP_HOURLY);
+  // PLA-14720: a calendar day that already has a dump in the hourly window is
+  // covered by it and takes no daily slot (its older dumps are pruned). A day
+  // is therefore never kept twice, and the total is <= hourly + daily.
+  const hourlyDays = new Set(hourly.map((e) => isoDateKey(e.ts)));
   const seenDays = new Set();
   for (const e of remaining) {
     const key = isoDateKey(e.ts);
+    if (hourlyDays.has(key)) continue;
     if (seenDays.has(key)) continue;
     if (seenDays.size >= config.BACKUPS_KEEP_DAILY) continue;
     seenDays.add(key);
@@ -1670,8 +1700,15 @@ export async function fileDiskAlarmIssue({
   nowMs = Date.now(),
   config = CONFIG,
   fetchImpl = fetch,
+  // PLA-14720: the refill watch reuses this one filing path (dedup, assignee,
+  // one comment per UTC day) with its own marker/title/body. Defaults keep the
+  // disk-alarm behavior byte-for-byte.
+  marker = config.DISK_ALARM_ISSUE_TITLE_MARKER,
+  title: titleOverride = null,
+  description: descriptionOverride = null,
+  dailyBody: dailyBodyOverride = null,
+  priority = "high",
 }) {
-  const marker = config.DISK_ALARM_ISSUE_TITLE_MARKER;
   const assignee = config.DISK_ALARM_ASSIGNEE_AGENT_ID;
   const createUrl = `${credential.apiBase}/api/companies/${companyId}/issues`;
   const searchUrl =
@@ -1722,12 +1759,14 @@ export async function fileDiskAlarmIssue({
       // unknown -> do not comment (never spam on a flaky read)
     }
     if (alreadyToday === false) {
-      const body = [
-        `host-disk-janitor: root disk still at **${usePercent}%** (threshold ${threshold}%).`,
-        ``,
-        `See the janitor log and \`node scripts/host-disk-janitor.mjs --dry-run\` for reclaim candidates.`,
-        dayMarker,
-      ].join("\n");
+      const body = dailyBodyOverride !== null
+        ? `${dailyBodyOverride}\n${dayMarker}`
+        : [
+            `host-disk-janitor: root disk still at **${usePercent}%** (threshold ${threshold}%).`,
+            ``,
+            `See the janitor log and \`node scripts/host-disk-janitor.mjs --dry-run\` for reclaim candidates.`,
+            dayMarker,
+          ].join("\n");
       const post = await fetchImpl(`${issueUrl}/comments`, { method: "POST", headers, body: JSON.stringify({ body }) });
       result.commented = post.ok;
       if (!post.ok) result.commentError = `HTTP ${post.status}`;
@@ -1737,8 +1776,8 @@ export async function fileDiskAlarmIssue({
     return result;
   }
 
-  const title = `${marker} host disk usage at ${usePercent}% (threshold ${threshold}%)`;
-  const description = [
+  const title = titleOverride !== null ? titleOverride : `${marker} host disk usage at ${usePercent}% (threshold ${threshold}%)`;
+  const description = descriptionOverride !== null ? descriptionOverride : [
     `Automated alarm from scripts/host-disk-janitor.mjs.`,
     ``,
     `\`df -kP /\` reported ${usePercent}% used, at or above the ${threshold}% threshold.`,
@@ -1749,13 +1788,186 @@ export async function fileDiskAlarmIssue({
   const resp = await fetchImpl(createUrl, {
     method: "POST",
     headers,
-    body: JSON.stringify({ title, description, priority: "high", status: "todo", assigneeAgentId: assignee }),
+    body: JSON.stringify({ title, description, priority, status: "todo", assigneeAgentId: assignee }),
   });
   if (!resp.ok) {
     return { created: false, reason: `issue creation failed: HTTP ${resp.status}` };
   }
   const created = await resp.json();
   return { created: true, identifier: created.identifier || created.id, assigneeAgentId: assignee };
+}
+
+// ---------------------------------------------------------------------------
+// Refill watch (PLA-14720): REPORT-ONLY checks. They never delete anything and
+// --apply does not change what they do; --apply only lets the run file/bump
+// one deduped issue when a check has a finding.
+// ---------------------------------------------------------------------------
+
+/**
+ * du for the refill watch: lowest CPU + IO priority and a time box, because the
+ * ~/work tree (worktrees, node_modules) takes minutes to walk. Returns null when
+ * the walk did not finish in time; the caller reports "size unknown".
+ */
+export function boundedDuBytes(p, timeoutMs = CONFIG.REFILL_DU_TIMEOUT_MS) {
+  const attempts = [["nice", ["-n", "19", "ionice", "-c3", "du", "-sk", p]], ["nice", ["-n", "19", "du", "-sk", p]]];
+  for (const [cmd, args] of attempts) {
+    try {
+      return Number(execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: timeoutMs }).split(/\s/)[0]) * 1024;
+    } catch (err) {
+      if (err && err.code === "ETIMEDOUT") return null;
+      const m = String((err && err.stdout) || "").match(/^(\d+)/); // du exits 1 on unreadable subdirs but prints the total
+      if (m) return Number(m[1]) * 1024;
+      // ionice or nice missing: try the next form
+    }
+  }
+  return null;
+}
+
+/** Pure-ish: top-level dirs of the work dir that are big, unmarked and idle. */
+export function checkWorkDirsOverBudget({
+  workDir,
+  nowMs = Date.now(),
+  config = CONFIG,
+  sizeFn = (p) => boundedDuBytes(p, config.REFILL_DU_TIMEOUT_MS),
+  mtimeFn = newestLeafMtimeMs,
+} = {}) {
+  const dir = workDir || config.REFILL_WORK_DIR || config.WORKTREE_SCAN_DIRS[0];
+  let names;
+  try {
+    names = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return { dir, scanned: 0, findings: [], unsized: [], error: "work dir not readable" };
+  }
+  const findings = [];
+  const unsized = [];
+  let scanned = 0;
+  for (const e of names) {
+    if (!e.isDirectory()) continue; // symlinks and files are not followed or reported
+    const p = path.join(dir, e.name);
+    scanned += 1;
+    if (existsSync(path.join(p, config.KEEP_MARKER_NAME))) continue;
+    const sizeBytes = sizeFn(p);
+    if (sizeBytes === null) {
+      unsized.push(e.name);
+      continue;
+    }
+    if (!(sizeBytes > config.REFILL_WORK_MIN_BYTES)) continue;
+    const newest = mtimeFn(p);
+    const ageDays = Math.max(0, Math.floor((nowMs - newest) / DAY_MS));
+    if (ageDays < config.REFILL_WORK_IDLE_DAYS) continue;
+    findings.push({ name: e.name, path: p, sizeBytes, ageDays });
+  }
+  findings.sort((a, b) => b.sizeBytes - a.sizeBytes);
+  return { dir, scanned, findings, unsized };
+}
+
+/** Backups dir holds more recognized dumps than the retention allows, or is too big. */
+export function checkBackupsGrowth({ config = CONFIG, sizeFn = duBytes } = {}) {
+  const maxCount = config.BACKUPS_KEEP_HOURLY + config.BACKUPS_KEEP_DAILY;
+  let entries = [];
+  try {
+    entries = readdirSync(config.BACKUPS_DIR, { withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => ({ name: e.name, sizeBytes: statSize(path.join(config.BACKUPS_DIR, e.name)) }));
+  } catch {
+    return { dir: config.BACKUPS_DIR, recognizedCount: 0, maxCount, totalBytes: 0, maxBytes: config.REFILL_BACKUPS_MAX_BYTES, tooMany: false, tooBig: false, error: "backups dir not readable" };
+  }
+  // One predicate: "recognized" is exactly what classifyBackups parses as a dump.
+  const c = classifyBackups(entries, config);
+  const recognizedCount = c.keep.length + c.prune.length;
+  const totalBytes = sizeFn(config.BACKUPS_DIR);
+  return {
+    dir: config.BACKUPS_DIR,
+    recognizedCount,
+    maxCount,
+    totalBytes,
+    maxBytes: config.REFILL_BACKUPS_MAX_BYTES,
+    tooMany: recognizedCount > maxCount,
+    tooBig: totalBytes > config.REFILL_BACKUPS_MAX_BYTES,
+  };
+}
+
+/** Pure: root fs use rose by >= REFILL_DISK_RISE_PCT points since the oldest sample inside the window. */
+export function checkRootDiskRise({ usePercent, nowMs = Date.now(), samples = [], config = CONFIG }) {
+  if (usePercent === null || usePercent === undefined) return { flagged: false, reason: "current usage unknown" };
+  const from = nowMs - config.REFILL_DISK_WINDOW_MS;
+  const inWindow = samples
+    .map((s) => ({ ms: Date.parse(s.ts), usePercent: s.usePercent }))
+    .filter((s) => Number.isFinite(s.ms) && s.ms >= from && s.ms < nowMs && typeof s.usePercent === "number")
+    .sort((a, b) => a.ms - b.ms);
+  if (!inWindow.length) return { flagged: false, usePercent, reason: "no sample in the last 24 h" };
+  const base = inWindow[0];
+  const risePoints = usePercent - base.usePercent;
+  return {
+    flagged: risePoints >= config.REFILL_DISK_RISE_PCT,
+    usePercent,
+    baselinePercent: base.usePercent,
+    baselineTs: new Date(base.ms).toISOString(),
+    risePoints,
+    thresholdPoints: config.REFILL_DISK_RISE_PCT,
+  };
+}
+
+/** Samples from the janitor state dir; last-run.json seeds a fresh file. Never throws. */
+export function loadDiskSamples(config = CONFIG) {
+  const out = [];
+  try {
+    const arr = JSON.parse(readFileSync(path.join(config.STATE_DIR, config.REFILL_SAMPLES_FILE), "utf8"));
+    if (Array.isArray(arr)) for (const s of arr) if (s && typeof s.ts === "string" && typeof s.usePercent === "number") out.push({ ts: s.ts, usePercent: s.usePercent });
+  } catch {
+    // missing or malformed: start from the seed below
+  }
+  try {
+    const last = JSON.parse(readFileSync(path.join(config.STATE_DIR, "last-run.json"), "utf8"));
+    if (last && typeof last.timestamp === "string" && last.diskAlarm && typeof last.diskAlarm.usePercent === "number") {
+      out.push({ ts: last.timestamp, usePercent: last.diskAlarm.usePercent });
+    }
+  } catch {
+    // no previous full run
+  }
+  return out;
+}
+
+/** Appends the current sample and trims old ones. State-file write only; best effort. */
+export function recordDiskSample(config, nowMs, usePercent) {
+  if (usePercent === null || usePercent === undefined) return false;
+  try {
+    const keepFrom = nowMs - config.REFILL_SAMPLES_KEEP_MS;
+    const samples = loadDiskSamples(config)
+      .filter((s) => Date.parse(s.ts) >= keepFrom && Date.parse(s.ts) < nowMs)
+      .filter((s, i, a) => a.findIndex((x) => x.ts === s.ts) === i);
+    samples.push({ ts: new Date(nowMs).toISOString(), usePercent });
+    mkdirSync(config.STATE_DIR, { recursive: true });
+    writeFileSync(path.join(config.STATE_DIR, config.REFILL_SAMPLES_FILE), JSON.stringify(samples));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Runs the three report-only checks and stores the result in summary.refillWatch. */
+export function runRefillWatch(summary, { nowMs = Date.now(), config = CONFIG, usePercent = null, samples = null, sizeFn = null, mtimeFn = newestLeafMtimeMs } = {}) {
+  const work = checkWorkDirsOverBudget({ nowMs, config, mtimeFn, ...(sizeFn ? { sizeFn } : {}) });
+  const backups = checkBackupsGrowth({ config, ...(sizeFn ? { sizeFn } : {}) });
+  const diskRise = checkRootDiskRise({ usePercent, nowMs, samples: samples || loadDiskSamples(config), config });
+  const findings = [];
+  for (const w of work.findings) findings.push(`~/work/${w.name}: ${bytesToHuman(w.sizeBytes)}, untouched ${w.ageDays}d, no ${config.KEEP_MARKER_NAME}`);
+  if (backups.tooMany) findings.push(`backups dir holds ${backups.recognizedCount} recognized dumps (max ${backups.maxCount})`);
+  if (backups.tooBig) findings.push(`backups dir is ${bytesToHuman(backups.totalBytes)} (max ${bytesToHuman(backups.maxBytes)})`);
+  if (diskRise.flagged) findings.push(`root fs use rose ${diskRise.risePoints} points in 24 h (${diskRise.baselinePercent}% at ${diskRise.baselineTs} -> ${diskRise.usePercent}%)`);
+  summary.refillWatch = { reportOnly: true, nothingDeleted: true, work, backups, diskRise, findings };
+  return summary.refillWatch;
+}
+
+export function refillIssueBody(rw, { usePercent } = {}) {
+  return [
+    `host-disk-janitor refill watch: the disk can refill silently.`,
+    ``,
+    ...rw.findings.map((f) => `- ${f}`),
+    ``,
+    `These checks are REPORT-ONLY. Nothing was deleted by them. An owner must decide what to remove or mark with \`.janitor-keep\`.`,
+    usePercent !== null && usePercent !== undefined ? `Root fs use now: ${usePercent}%.` : ``,
+  ].filter((l, i, a) => !(l === "" && a[i - 1] === "")).join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -2477,6 +2689,40 @@ export async function run({
     };
   }
 
+  // -- refill watch (PLA-14720): REPORT-ONLY. Never deletes; --apply only files/bumps one issue. --
+  {
+    const rw = runRefillWatch(summary, { nowMs, config, usePercent: summary.diskAlarm.usePercent });
+    rw.issue = null;
+    if (rw.findings.length) {
+      if (!apply) {
+        rw.wouldFileIssue = true;
+      } else {
+        const credential = readApiCredential(config);
+        if (!credential) {
+          rw.issue = { created: false, reason: "no API credential found in scoped key file" };
+        } else {
+          try {
+            rw.issue = await fileDiskAlarmIssue({
+              usePercent: summary.diskAlarm.usePercent,
+              threshold: config.DISK_ALARM_THRESHOLD_PCT,
+              companyId: config.DISK_ALARM_COMPANY_ID,
+              credential,
+              nowMs,
+              config,
+              marker: config.REFILL_ISSUE_TITLE_MARKER,
+              title: `${config.REFILL_ISSUE_TITLE_MARKER} disk can refill silently: ${rw.findings.length} finding(s) (report-only)`,
+              description: refillIssueBody(rw, { usePercent: summary.diskAlarm.usePercent }),
+              dailyBody: refillIssueBody(rw, { usePercent: summary.diskAlarm.usePercent }),
+              priority: "medium",
+            });
+          } catch (err) {
+            rw.issue = { created: false, reason: `issue filing failed: ${String(err.message).slice(0, 200)}` };
+          }
+        }
+      }
+    }
+  }
+
   finishDf();
   return summary;
 }
@@ -2496,6 +2742,40 @@ function printBackups(summary) {
   );
   for (const p of c.backups.prunedPaths || []) console.log(`  ${verb}: ${p}`);
   for (const p of c.backups.unverifiedPaths || []) console.log(`  ${verb} (failed content verification): ${p}`);
+}
+
+function printRefillWatch(summary) {
+  const rw = summary.refillWatch;
+  if (!rw) return;
+  console.log("");
+  console.log("refill watch (REPORT-ONLY: nothing is deleted by these checks, with or without --apply):");
+  const w = rw.work;
+  console.log(
+    `  ~/work dirs > ${bytesToHuman(CONFIG.REFILL_WORK_MIN_BYTES)}, idle >= ${CONFIG.REFILL_WORK_IDLE_DAYS}d, no ${CONFIG.KEEP_MARKER_NAME}: ${w.findings.length} of ${w.scanned} scanned` +
+      (w.error ? ` (${w.error})` : ""),
+  );
+  for (const f of w.findings) console.log(`    ${f.name}  ${bytesToHuman(f.sizeBytes)}  ${f.ageDays}d idle  (${f.path})`);
+  if ((w.unsized || []).length) console.log(`    size unknown (du over ${Math.round(CONFIG.REFILL_DU_TIMEOUT_MS / 60000)} min, not flagged): ${w.unsized.join(", ")}`);
+  const b = rw.backups;
+  console.log(
+    `  backups dir: ${b.recognizedCount} recognized dumps (max ${b.maxCount}), ${bytesToHuman(b.totalBytes)} (max ${bytesToHuman(b.maxBytes)}): ` +
+      (b.tooMany || b.tooBig ? "OVER" : "ok") +
+      (b.error ? ` (${b.error})` : ""),
+  );
+  const d = rw.diskRise;
+  console.log(
+    d.baselinePercent === undefined
+      ? `  root fs rise in 24 h: not evaluated (${d.reason})`
+      : `  root fs rise in 24 h: ${d.risePoints >= 0 ? "+" : ""}${d.risePoints} points (${d.baselinePercent}% -> ${d.usePercent}%, flag at >= ${d.thresholdPoints}): ${d.flagged ? "FLAGGED" : "ok"}`,
+  );
+  if (rw.findings.length === 0) console.log("  no findings");
+  else if (rw.wouldFileIssue) console.log(`  ${rw.findings.length} finding(s): would file/bump an issue titled "${CONFIG.REFILL_ISSUE_TITLE_MARKER} ..." (dry-run: no network call made)`);
+  else if (rw.issue) {
+    const a = rw.issue;
+    if (a.created) console.log(`  ${rw.findings.length} finding(s): filed issue ${a.identifier} (assigned ${a.assigneeAgentId}, todo)`);
+    else if (a.identifier) console.log(`  ${rw.findings.length} finding(s): open issue ${a.identifier}: reassigned=${a.reassigned} daily-comment=${a.commented}`);
+    else console.log(`  ${rw.findings.length} finding(s): no issue filed: ${a.reason}`);
+  }
 }
 
 export function printSummary(summary) {
@@ -2660,6 +2940,7 @@ export function printSummary(summary) {
   } else {
     console.log(`disk alarm:  OK -- ${d.usePercent}% used (threshold ${d.threshold}%)`);
   }
+  printRefillWatch(summary);
   printDf(summary);
   if (summary.mode !== "apply") {
     console.log("");
@@ -2678,6 +2959,13 @@ if (isMainModule()) {
     console.log(JSON.stringify(summary, null, 2));
   } else {
     printSummary(summary);
+  }
+  // PLA-14720: one root-fs sample per run (hourly --only=backups runs included)
+  // is the baseline of the 24 h rise check. State file only; best effort.
+  try {
+    recordDiskSample(CONFIG, Date.now(), checkDiskUsage(CONFIG.DISK_ALARM_PATH).usePercent);
+  } catch {
+    // df failed: no sample this run
   }
   try {
     mkdirSync(CONFIG.STATE_DIR, { recursive: true });

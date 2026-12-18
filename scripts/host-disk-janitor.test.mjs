@@ -156,7 +156,8 @@ test("parseBackupTimestamp accepts uncompressed .sql and rejects unrecognized na
 
 // The live default is BACKUPS_KEEP_HOURLY 6 (a dump is about 1 GB). The retention
 // math tests below pin 24 so they keep checking the tier logic, not the default.
-const RETENTION_24H = { ...CONFIG, BACKUPS_KEEP_HOURLY: 24 };
+// PLA-14720: the live default is now 6 hourly + 3 daily + weekly off; the tier tests pin the old 24/7/4 shape.
+const RETENTION_24H = { ...CONFIG, BACKUPS_KEEP_HOURLY: 24, BACKUPS_KEEP_DAILY: 7, BACKUPS_KEEP_WEEKLY: 4 };
 
 test("default config keeps 6 hourly backups (operator 2026-11-11)", () => {
   assert.equal(CONFIG.BACKUPS_KEEP_HOURLY, 6);
@@ -1195,7 +1196,9 @@ function buildSandbox() {
   const config = {
     ...CONFIG,
     BACKUPS_DIR: backupsDir,
-    BACKUPS_KEEP_HOURLY: 24, // fixture math below assumes 24 (live default is 6)
+    BACKUPS_KEEP_HOURLY: 24, // fixture math below assumes 24/7/4 (live default is 6/3/0, PLA-14720)
+    BACKUPS_KEEP_DAILY: 7,
+    BACKUPS_KEEP_WEEKLY: 4,
     RUN_LOGS_DIR: runLogsDir,
     WORKTREE_SCAN_DIRS: [workDir],
     WORKTREE_HOME_GLOB_ROOT: home,
@@ -1237,10 +1240,11 @@ test("run() dry-run reports correct candidates without touching disk", async () 
   const summary = await run({ apply: false, config, loadRegistered: testRegistered(), loadAllowlistFn: testAllowlist([path.join(home, "work", "stale-safe-repo")]) });
 
   assert.equal(summary.categories.backups.totalFiles, 30);
-  // 24 kept by the hourly bucket, +1 by daily (newest of the single
-  // remaining calendar day), +1 by weekly (newest of the single remaining
-  // ISO week not already covered) = 26 kept, 4 pruned.
-  assert.equal(summary.categories.backups.prunedFiles, 4);
+  // 24 kept by the hourly bucket. The single remaining calendar day already
+  // has a dump in the hourly window, so it takes no daily slot (PLA-14720: a
+  // day is never kept twice). +1 by weekly (newest of the single remaining
+  // ISO week not already covered) = 25 kept, 5 pruned.
+  assert.equal(summary.categories.backups.prunedFiles, 5);
   assert.equal(summary.categories.runLogs.prunedFiles, 1);
   // Only stale-safe-repo (allowlisted, clean, pushed, old). derived-extract is
   // an old not-a-repo dir: never eligible.
@@ -1262,8 +1266,8 @@ test("run() --apply deletes eligible items and excludes live/dirty ones (AC3 reg
   const { home, remotes, config } = buildSandbox();
   const summary = await run({ apply: true, config, loadRegistered: testRegistered(), loadAllowlistFn: testAllowlist([path.join(home, "work", "stale-safe-repo")]) });
 
-  assert.equal(summary.categories.backups.prunedFiles, 4);
-  assert.equal(readdirSync(config.BACKUPS_DIR).length, 26);
+  assert.equal(summary.categories.backups.prunedFiles, 5);
+  assert.equal(readdirSync(config.BACKUPS_DIR).length, 25);
 
   const remainingWork = readdirSync(path.join(home, "work"));
   assert.ok(remainingWork.includes("derived-extract"), "an old not-a-repo dir is never deleted");
