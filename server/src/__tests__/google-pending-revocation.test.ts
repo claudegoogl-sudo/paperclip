@@ -256,10 +256,10 @@ describeEmbeddedPostgres("retrying an unconfirmed Google access removal", () => 
     it.each([1, 2])("finds the live copy past the first page of candidates (page size %i)", async (pageSize) => {
       const { fixture, pending } = await queueFromRevokedGrant();
       const copy = await copyOfToken(fixture.company.id);
-      // The check pages by secret id. Add other-token secrets until one sorts before the copy,
-      // so the copy cannot be on the first page.
-      const others = [await copyOfToken(fixture.company.id, `other-token-${randomUUID()}`)];
-      while (!others.some((other) => other.id < copy.id) || others.length <= pageSize) {
+      // The check pages by secret id. Add other-token secrets until at least `pageSize` of them
+      // sort before the copy, so the copy cannot be on the first page whatever the random ids are.
+      const others: Array<{ id: string }> = [];
+      while (others.filter((other) => other.id < copy.id).length < pageSize) {
         others.push(await copyOfToken(fixture.company.id, `other-token-${randomUUID()}`));
       }
       const refs = [...others, copy].map((secret) => refreshRefTo(secret.id)[0]);
