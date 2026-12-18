@@ -45,4 +45,21 @@ describe("wake recovery deferral", () => {
     expect(f.recordWait).toHaveBeenCalledExactlyOnceWith({ request, condition, nextAction: input.nextAction, coalesce: true });
     expect(f.insertDeferred).not.toHaveBeenCalled();
   });
+
+  it("saves a handoff wake as a deferred receipt through the handoff hook, not as a wait record", async () => {
+    const f = fixture();
+    const deferHandoff = vi.fn().mockResolvedValue(undefined);
+    await expect(f.defer({ ...input, contextSnapshot: {}, deferHandoff })).resolves.toEqual({ kind: "deferred", admitted: true });
+    expect(deferHandoff).toHaveBeenCalledOnce();
+    expect(f.recordWait).not.toHaveBeenCalled();
+    expect(f.insertDeferred).not.toHaveBeenCalled();
+  });
+
+  it("keeps a requested receipt update ahead of the handoff hook", async () => {
+    const f = fixture();
+    f.updateWait.mockResolvedValue(true);
+    const deferHandoff = vi.fn();
+    await f.defer({ ...input, existingRequestId: "existing", deferHandoff });
+    expect(deferHandoff).not.toHaveBeenCalled();
+  });
 });

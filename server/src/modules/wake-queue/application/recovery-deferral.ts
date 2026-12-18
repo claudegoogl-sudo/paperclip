@@ -22,7 +22,7 @@ export function createWakeRecoveryDeferral<Publication>(
   store: WakeRecoveryDeferralStore<Publication>,
 ) {
   return async function defer({
-    request, existingRequestId, commentId, contextSnapshot, condition, nextAction, coalesce, publications,
+    request, existingRequestId, commentId, contextSnapshot, condition, nextAction, coalesce, publications, deferHandoff,
   }: {
     request: ReceiptSeed;
     existingRequestId?: string;
@@ -32,6 +32,8 @@ export function createWakeRecoveryDeferral<Publication>(
     nextAction: string;
     coalesce: boolean;
     publications: Publication[];
+    /** Saves a handoff wake as a deferred receipt (instead of a wait record) while the previous owner's process exits. */
+    deferHandoff?: () => Promise<void>;
   }): Promise<{ kind: "deferred"; admitted?: true }> {
     if (existingRequestId) {
       const saved = await store.updateWait({ requestId: existingRequestId, agentId: request.agentId, condition, publications });
@@ -48,6 +50,8 @@ export function createWakeRecoveryDeferral<Publication>(
           executionWait: condition,
         }, commentIds),
       });
+    } else if (deferHandoff) {
+      await deferHandoff();
     } else {
       await store.recordWait({ request, condition, nextAction, coalesce });
     }

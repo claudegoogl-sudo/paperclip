@@ -12,7 +12,9 @@ import {
   readdirSync,
   symlinkSync,
   chmodSync,
+  linkSync,
 } from "node:fs";
+import { gzipSync } from "node:zlib";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -55,6 +57,12 @@ import {
   extractPathsFromUnit,
   parseKeepList,
   findReferenceOverlap,
+  runAgentCheckouts,
+  classifyAgentCheckout,
+  releasableBytes,
+  inodeRecords,
+  formatDfDelta,
+  readApiCredential,
   findDenylistOverlap,
   parseDenylistText,
   parseAdapterPluginsJson,
@@ -84,6 +92,15 @@ function testRegistered(paths = []) {
 function testReferences(refs = []) {
   return async () => ({ status: "ok", refs, errors: [] });
 }
+// PLA-14639: run() also walks the agent-checkout roots and gear-camera dir under the
+// REAL $HOME (slow, and an --apply sandbox run could delete a real checkout when
+// ~/.config/host-disk-janitor/agent-checkouts.enabled exists). Every run() in this
+// file is therefore forced onto empty roots; agent-checkout rules are tested by
+// calling runAgentCheckouts() directly with a sandbox config.
+const NO_AGENT_ROOTS = { AGENT_CHECKOUT_ROOTS: [], GEAR_CAMERA_DIR: "/nonexistent/gear-camera-app" };
+function hermeticRun(opts = {}) {
+  return { ...opts, config: { ...(opts.config || CONFIG), ...NO_AGENT_ROOTS } };
+}
 
 // 2026-12-15 default-deny fix: run() also needs the live-runtime denylist, the
 // explicit allowlist and the registered-git-worktree registry. Same
@@ -108,7 +125,7 @@ const GUARD_STUBS = () => ({
   loadRegistryFn: testRegistry(),
 });
 function run(opts = {}) {
-  return runRaw({ loadReferences: testReferences(), ...GUARD_STUBS(), ...opts });
+  return runRaw({ loadReferences: testReferences(), ...GUARD_STUBS(), ...hermeticRun(opts) });
 }
 
 function touch(filePath, { mtime } = {}) {
@@ -137,6 +154,14 @@ test("parseBackupTimestamp accepts uncompressed .sql and rejects unrecognized na
   assert.equal(parseBackupTimestamp("paperclip-bad-name.sql"), null);
 });
 
+// The live default is BACKUPS_KEEP_HOURLY 6 (a dump is about 1 GB). The retention
+// math tests below pin 24 so they keep checking the tier logic, not the default.
+const RETENTION_24H = { ...CONFIG, BACKUPS_KEEP_HOURLY: 24 };
+
+test("default config keeps 6 hourly backups (operator 2026-11-11)", () => {
+  assert.equal(CONFIG.BACKUPS_KEEP_HOURLY, 6);
+});
+
 test("classifyBackups keeps at most 24 hourly + 7 daily + 4 weekly, prunes the rest", () => {
   // Build 74 hourly dumps counting back from now, matching the real
   // data/backups shape (74 files, no retention) described in the ticket.
@@ -151,7 +176,7 @@ test("classifyBackups keeps at most 24 hourly + 7 daily + 4 weekly, prunes the r
     entries.push({ name, sizeBytes: 280_000_000 });
   }
 
-  const { keep, prune, unrecognized } = classifyBackups(entries, CONFIG);
+  const { keep, prune, unrecognized } = classifyBackups(entries, RETENTION_24H);
   assert.equal(unrecognized.length, 0);
   // 24 hourly are always kept. Since the fixture is hourly for 74 hours
   // (~3 days), the daily bucket picks up at most a handful of additional
@@ -174,7 +199,7 @@ test("classifyBackups spans hourly/daily/weekly across a long history", () => {
     const name = `paperclip-${t.toISOString().slice(0, 10).replace(/-/g, "")}-000000.sql.gz`;
     entries.push({ name, sizeBytes: 1000 });
   }
-  const { keep, prune } = classifyBackups(entries, CONFIG);
+  const { keep, prune } = classifyBackups(entries, RETENTION_24H);
   // 1/day means "hourly" bucket just grabs the newest 24 distinct days,
   // daily grabs the next 7 distinct days, weekly grabs up to 4 more distinct
   // ISO weeks beyond that -- so keep count is bounded well under the full
@@ -188,7 +213,7 @@ test("classifyBackups never drops unrecognized filenames (conservative default)"
     { name: "paperclip-20260731-210804.sql.gz", sizeBytes: 100 },
     { name: "some-other-file.txt", sizeBytes: 50 },
   ];
-  const { prune, unrecognized } = classifyBackups(entries, CONFIG);
+  const { prune, unrecognized } = classifyBackups(entries, RETENTION_24H);
   assert.equal(unrecognized.length, 1);
   assert.equal(unrecognized[0].name, "some-other-file.txt");
   assert.ok(!prune.some((e) => e.name === "some-other-file.txt"));
@@ -208,7 +233,7 @@ test("classifyBackups excludes unverified archives from keep slots (AC7)", () =>
       .replace(/:/g, "")}.sql.gz`;
     entries.push({ name, sizeBytes: 280_000_000, verified: i !== 0 });
   }
-  const { keep, unverified } = classifyBackups(entries, CONFIG);
+  const { keep, unverified } = classifyBackups(entries, RETENTION_24H);
   // The newest entry is unverified, so it must not occupy a keep slot.
   const newestName = entries[0].name;
   assert.ok(!keep.some((e) => e.name === newestName), "unverified archive must not be in keep");
@@ -229,7 +254,7 @@ test("classifyBackups treats undefined `verified` as verified (purity default)",
     { name: "paperclip-20260730-210804.sql.gz", sizeBytes: 100, verified: true },
     { name: "paperclip-20260729-210804.sql.gz", sizeBytes: 100, verified: false },
   ];
-  const { keep, unverified } = classifyBackups(entries, CONFIG);
+  const { keep, unverified } = classifyBackups(entries, RETENTION_24H);
   const keepNames = new Set(keep.map((e) => e.name));
   assert.ok(keepNames.has("paperclip-20260731-210804.sql.gz"), "undefined verified keeps slot");
   assert.ok(keepNames.has("paperclip-20260730-210804.sql.gz"), "verified:true keeps slot");
@@ -733,7 +758,7 @@ function ddSandbox() {
     TMP_DIR: path.join(home, "tmp-unused"),
     TMP_SCRATCH_PATTERNS: [],
     STATE_DIR: path.join(home, "state"),
-    PAPERCLIP_AUTH_JSON_PATH: path.join(home, "no-such-auth.json"),
+    PAPERCLIP_KEY_FILE_PATH: path.join(home, "no-such.key"),
     SELF_SCRIPT_PATH: path.join(home, "__self_not_under_any_candidate__", "host-disk-janitor.mjs"),
     OWNER_DECISION_GLOBS: [],
     OWNER_DECISION_PATHS: [],
@@ -940,7 +965,120 @@ test("registry: main worktree of the store is never a registered (deletable) wor
   const missing = loadWorktreeRegistry({ config: { ...sb.config, WORKTREE_OBJECT_STORE_DIR: path.join(sb.home, "nope") } });
   assert.equal(missing.status, "partial");
   assert.deepEqual(missing.worktrees, []);
-  assert.deepEqual(parseWorktreeListPorcelain("worktree /a\nHEAD x\nbranch y\n\nworktree /b\nHEAD z\ndetached\n\n"), ["/b"]);
+  assert.deepEqual(
+    parseWorktreeListPorcelain("worktree /a\nHEAD x\nbranch y\n\nworktree /b\nHEAD z\ndetached\n\n"),
+    [{ path: "/b", locked: false, prunable: false }],
+  );
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+// PLA-14679 hardening follow-ups (SecurityEngineer review of PLA-14633).
+
+test("PLA-14679 locked: parseWorktreeListPorcelain reads `locked`, `locked <reason>` and `prunable`", () => {
+  const text =
+    "worktree /main\nHEAD a\nlocked main-is-ignored\n\n" + // idx 0 stays the main worktree
+    "worktree /l1\nHEAD b\ndetached\nlocked\n\n" +
+    "worktree /l2\nHEAD c\ndetached\nlocked reason with spaces\n\n" +
+    "worktree /p\nHEAD d\ndetached\nprunable gitdir file points to non-existent location\n\n" +
+    "worktree /plain\nHEAD e\nbranch refs/heads/x\n\n";
+  assert.deepEqual(parseWorktreeListPorcelain(text), [
+    { path: "/l1", locked: true, prunable: false },
+    { path: "/l2", locked: true, prunable: false },
+    { path: "/p", locked: false, prunable: true },
+    { path: "/plain", locked: false, prunable: false },
+  ]);
+});
+
+test("PLA-14679 locked: an old clean pushed LOCKED worktree is kept (even if allowlisted); the same worktree unlocked is deleted", async () => {
+  const sb = ddSandbox();
+  const dir = path.join(sb.workDir, "old-worktree");
+  git(["worktree", "lock", "--reason", "operator keep", dir], sb.config.WORKTREE_OBJECT_STORE_DIR);
+  const reg = loadWorktreeRegistry({ config: sb.config });
+  assert.equal(reg.worktrees.find((w) => path.basename(w.path) === "old-worktree").locked, true);
+
+  const ev = evaluateWorktree(dir, Date.now(), sb.config, [], [], { gitWorktrees: reg.worktrees, allowlist: [dir] });
+  assert.equal(ev.eligible, false);
+  assert.equal(ev.skipReason, "locked-worktree");
+  assert.equal(ev.allowRule, null);
+
+  const kept = await ddRun(sb, { loadAllowlistFn: testAllowlist([dir]) });
+  assert.ok(existsSync(dir), "locked worktree must survive --apply");
+  assert.ok(kept.categories.worktrees.skipped.some((x) => x.path === dir && x.reason === "locked-worktree"));
+  assert.ok(!kept.categories.worktrees.eligiblePaths.includes(dir));
+
+  git(["worktree", "unlock", dir], sb.config.WORKTREE_OBJECT_STORE_DIR);
+  const gone = await ddRun(sb);
+  assert.ok(!existsSync(dir), "same worktree unlocked is deleted");
+  assert.deepEqual(gone.categories.worktrees.eligiblePaths.map((x) => path.basename(x)), ["old-worktree"]);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("PLA-14679 stale guards: a path added to adapter-plugins.json between scan and delete is kept", async () => {
+  const sb = ddSandbox();
+  const dir = path.join(sb.workDir, "old-worktree");
+  let calls = 0;
+  const loadDenylistFn = (args) => {
+    const res = loadDenylist(args);
+    if (++calls === 1) {
+      // run-start snapshot is taken; THEN the live runtime registers this path
+      writeFileSync(sb.config.ADAPTER_PLUGINS_FILE, JSON.stringify([{ packageName: "x", localPath: dir, type: "prime_local" }]));
+    }
+    return res;
+  };
+  const s = await ddRun(sb, { loadDenylistFn });
+  assert.equal(calls, 2, "denylist is reloaded once right before the delete loop");
+  assert.ok(existsSync(dir), "path denylisted after the scan must not be deleted");
+  assert.equal(s.categories.worktrees.eligible, 0);
+  assert.equal(s.categories.worktrees.skippedAtDelete.length, 1);
+  assert.match(s.categories.worktrees.skippedAtDelete[0].reason, /^denylist \(adapter-plugins /);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("PLA-14679 stale guards: a denylist that cannot be reloaded at delete time deletes nothing", async () => {
+  const sb = ddSandbox();
+  const dir = path.join(sb.workDir, "old-worktree");
+  let calls = 0;
+  const loadDenylistFn = (args) => (++calls === 1 ? loadDenylist(args) : { status: "unavailable", entries: [], errors: ["injected reload failure"] });
+  const s = await ddRun(sb, { loadDenylistFn });
+  assert.ok(existsSync(dir));
+  assert.equal(s.categories.worktrees.eligible, 0);
+  assert.deepEqual(s.categories.worktrees.skippedAtDelete, [{ path: dir, reason: "denylist-reload-failed" }]);
+  assert.equal(s.worktreeGuards.atDelete.denylist.status, "unavailable");
+  // control: with a healthy reload the same sandbox deletes it
+  const ok = await ddRun(sb);
+  assert.ok(!existsSync(dir));
+  assert.equal(ok.worktreeGuards.atDelete.denylist.status, "ok");
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("PLA-14679 stale guards: a worktree locked between scan and delete is kept", async () => {
+  const sb = ddSandbox();
+  const dir = path.join(sb.workDir, "old-worktree");
+  let calls = 0;
+  const loadRegistryFn = (args) => {
+    const res = loadWorktreeRegistry(args);
+    if (++calls === 1) git(["worktree", "lock", dir], sb.config.WORKTREE_OBJECT_STORE_DIR);
+    return res;
+  };
+  const s = await ddRun(sb, { loadRegistryFn });
+  assert.ok(existsSync(dir));
+  assert.deepEqual(s.categories.worktrees.skippedAtDelete, [{ path: dir, reason: "locked-worktree" }]);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("PLA-14679 glob lines: a denylist line with * ? [ ] fails closed (unavailable) instead of protecting a literal name", async () => {
+  for (const line of ["/home/paperclip/work/foo-*", "/home/paperclip/work/foo-?", "/home/paperclip/work/[ab]", "~/work/x]"]) {
+    assert.throws(() => parseDenylistText(`${line}\n`, "/home/paperclip"), /glob characters/, line);
+  }
+  const sb = ddSandbox();
+  writeFileSync(sb.config.DENYLIST_FILE, "/home/paperclip/work/foo-*\n");
+  const dl = loadDenylist({ config: sb.config });
+  assert.equal(dl.status, "unavailable");
+  assert.match(dl.errors.join("\n"), /glob characters/);
+  const dir = path.join(sb.workDir, "old-worktree");
+  const s = await ddRun(sb);
+  assert.ok(existsSync(dir), "unreadable denylist => worktree category deletes nothing");
+  assert.equal(s.categories.worktrees.eligible, 0);
   rmSync(sb.home, { recursive: true, force: true });
 });
 
@@ -1057,6 +1195,7 @@ function buildSandbox() {
   const config = {
     ...CONFIG,
     BACKUPS_DIR: backupsDir,
+    BACKUPS_KEEP_HOURLY: 24, // fixture math below assumes 24 (live default is 6)
     RUN_LOGS_DIR: runLogsDir,
     WORKTREE_SCAN_DIRS: [workDir],
     WORKTREE_HOME_GLOB_ROOT: home,
@@ -1073,10 +1212,10 @@ function buildSandbox() {
     // never find a real credential. The real host this suite runs on can be
     // at or above the alarm threshold at any given time (it was at 92% when
     // this was written) -- without this, an --apply sandbox test would read
-    // the operator's actual ~/.paperclip/auth.json and file a real
+    // the scoped ~/.paperclip/keys/janitor.key and file a real
     // production issue purely as a side effect of the disk being full,
     // which is exactly the kind of blast radius this janitor must not have.
-    PAPERCLIP_AUTH_JSON_PATH: path.join(home, "no-such-auth.json"),
+    PAPERCLIP_KEY_FILE_PATH: path.join(home, "no-such.key"),
     SELF_SCRIPT_PATH: path.join(home, "__self_not_under_any_candidate__", "host-disk-janitor.mjs"),
     // Report-only owner-decision scan must never walk the real $HOME in tests.
     OWNER_DECISION_GLOBS: [],
@@ -1190,7 +1329,7 @@ test("run() --apply prunes stale git-worktree registrations after deleting eligi
     TMP_DIR: path.join(home, "tmp-unused"),
     TMP_SCRATCH_PATTERNS: [],
     STATE_DIR: path.join(home, "state"),
-    PAPERCLIP_AUTH_JSON_PATH: path.join(home, "no-such-auth.json"),
+    PAPERCLIP_KEY_FILE_PATH: path.join(home, "no-such.key"),
     SELF_SCRIPT_PATH: path.join(home, "__self_not_under_any_candidate__", "host-disk-janitor.mjs"),
   };
 
@@ -1768,7 +1907,7 @@ function refSandbox({ crontab = "", units = {}, db = { routines: [], agents: [] 
 }
 
 async function refRun(sb, apply = true) {
-  return runRaw({ apply, config: sb.config, loadRegistered: testRegistered(), loadReferences: sb.loadReferences, ...GUARD_STUBS(), ...(sb.guards || {}) });
+  return runRaw({ ...hermeticRun({ apply, config: sb.config }), loadRegistered: testRegistered(), loadReferences: sb.loadReferences, ...GUARD_STUBS(), ...(sb.guards || {}) });
 }
 
 test("extractPathsFromText expands ~ / $HOME / %h and ignores URL fragments", () => {
@@ -1888,4 +2027,127 @@ test("isPkgManagerBusy: same-uid npm/pnpm/npx only", () => {
   assert.equal(isPkgManagerBusy([{ uid: 1, comm: "node", args: ["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "i"] }], 1), true);
   assert.equal(isPkgManagerBusy([{ uid: 1, comm: "node", args: ["node", "/usr/bin/pnpm", "store"] }], 1), true);
   assert.equal(isPkgManagerBusy([{ uid: 2, comm: "npm", args: ["npm"] }], 1), false);
+});
+
+// ---- Deployed-lineage features (PLA-14639: backfilled so the repo owns their tests) ----
+
+function onlyBackupsFixture(n) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "janitor-only-"));
+  for (let i = 0; i < n; i++) {
+    const d = new Date(Date.UTC(2026, 0, 1, 0, 0, 0) + i * 3600e3);
+    const stamp = d.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+    writeFileSync(path.join(dir, `paperclip-${stamp}.sql.gz`), gzipSync(Buffer.from("x".repeat(100))));
+  }
+  writeFileSync(path.join(dir, "notes.txt"), "keep me");
+  return dir;
+}
+
+test("--only=backups runs only the backup rule, keeps newest 32 + unrecognized", async () => {
+  const dir = onlyBackupsFixture(40);
+  const names = readdirSync(dir).filter((n) => n.endsWith(".sql.gz"));
+  let loads = 0;
+  const config = { ...CONFIG, BACKUPS_DIR: dir, DISK_ALARM_PATH: dir };
+  const s = await run({ apply: true, only: "backups", config, loadRegistered: async () => { loads++; return { status: "ok", paths: [] }; }, loadReferences: async () => { loads++; return { status: "ok", refs: [], errors: [] }; } });
+  assert.deepEqual(Object.keys(s.categories), ["backups"]);
+  assert.equal(loads, 0);
+  // Retention logic unchanged: same keep set as the pure classifier (24h/7d/4w tiers, <= 32).
+  const expected = classifyBackups(names.map((name) => ({ name, sizeBytes: 1, verified: true })), config);
+  assert.equal(s.categories.backups.keptFiles, expected.keep.length);
+  assert.equal(s.categories.backups.prunedFiles, 40 - expected.keep.length);
+  const left = readdirSync(dir).sort();
+  assert.equal(left.length, expected.keep.length + 1);
+  assert.ok(left.length <= 33);
+  assert.ok(left.includes("notes.txt"));
+  assert.ok(left.includes("paperclip-20260102-150000.sql.gz"), "newest kept");
+  assert.equal(typeof s.df.deltaBytes, "number");
+  rmSync(dir, { recursive: true });
+});
+
+test("--only rejects unknown modes", async () => {
+  await assert.rejects(run({ only: "tmp" }), /unsupported/);
+});
+
+test("releasableBytes counts an inode only when all its links are deleted", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "janitor-links-"));
+  const a = path.join(dir, "a"), b = path.join(dir, "b"), c = path.join(dir, "c");
+  writeFileSync(a, Buffer.alloc(1000)); linkSync(a, b); writeFileSync(c, Buffer.alloc(500));
+  assert.equal(releasableBytes(inodeRecords([a, c])), 500);
+  assert.equal(releasableBytes(inodeRecords([a, b, c])), 1500);
+  assert.equal(releasableBytes(inodeRecords([path.join(dir, "missing")])), 0);
+  rmSync(dir, { recursive: true });
+});
+
+test("formatDfDelta reports real freed space from statvfs", () => {
+  assert.match(formatDfDelta(1024 ** 3, 3 * 1024 ** 3), /^df delta: free 1\.00GB -> 3\.00GB \(\+2\.00GB real\)/);
+  assert.match(formatDfDelta(null, 1), /unavailable/);
+});
+
+function oldDir(p, bytes = 10) {
+  mkdirSync(p, { recursive: true });
+  const f = path.join(p, "f"); writeFileSync(f, Buffer.alloc(bytes));
+  const old = new Date(Date.now() - 40 * 86400000); utimesSync(f, old, old); utimesSync(p, old, old);
+}
+
+test("agent checkouts: pla* dir without .git is kept (not-git), never deleted", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "janitor-ac-"));
+  const evid = path.join(root, "pla4453-evidence"); oldDir(evid);
+  const gear = path.join(root, "gear"); oldDir(path.join(gear, "test-builds", "x"));
+  const cfg = { ...CONFIG, AGENT_CHECKOUT_ROOTS: [root], GEAR_CAMERA_DIR: gear };
+  const summary = { categories: {} };
+  runAgentCheckouts(summary, { apply: true, nowMs: Date.now(), config: cfg, registeredPaths: [], guardsActive: true, referencedPaths: [] });
+  const c = summary.categories.agentCheckouts;
+  assert.ok(existsSync(evid));
+  assert.equal(c.eligible, 0);
+  assert.ok(c.review.some((r) => r.path === evid && r.state === "not-git"));
+  rmSync(root, { recursive: true });
+});
+
+test("gear-camera cleanup honors guardsActive, keep-marker and byte cap", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "janitor-gc-"));
+  const gear = path.join(root, "gear");
+  oldDir(path.join(gear, "test-builds", "big"), 100);
+  const cfg = { ...CONFIG, AGENT_CHECKOUT_ROOTS: [root], GEAR_CAMERA_DIR: gear, AGENT_CHECKOUT_MAX_DELETE_BYTES: 10 };
+  const mk = () => ({ categories: {} });
+  let s = mk();
+  runAgentCheckouts(s, { apply: true, nowMs: Date.now(), config: cfg, registeredPaths: [], guardsActive: false, referencedPaths: [] });
+  assert.equal(s.categories.gearCamera.eligible, 0, "guards inactive");
+  s = mk();
+  runAgentCheckouts(s, { apply: true, nowMs: Date.now(), config: cfg, registeredPaths: [], guardsActive: true, referencedPaths: [] });
+  assert.equal(s.categories.gearCamera.eligible, 0, "over cap");
+  assert.ok(existsSync(path.join(gear, "test-builds", "big")));
+  rmSync(root, { recursive: true });
+});
+
+test("classifyAgentCheckout keeps full clones with extra local branch or stash", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const g = (cwd, ...a) => execFileSync("git", ["-c", "user.email=a@b", "-c", "user.name=t", ...a], { cwd, stdio: "ignore" });
+  const root = mkdtempSync(path.join(os.tmpdir(), "janitor-cls-"));
+  const origin = path.join(root, "o.git");
+  g(root, "init", "-q", "--bare", origin);
+  const mk = (n) => { const d = path.join(root, n); g(root, "clone", "-q", origin, d); return d; };
+  const seed = mk("seed");
+  writeFileSync(path.join(seed, "f"), "1");
+  g(seed, "add", "."); g(seed, "commit", "-qm", "c1"); g(seed, "push", "-q", "origin", "HEAD:refs/heads/main");
+  const c = mk("c"); g(c, "checkout", "-q", "main");
+  assert.equal(classifyAgentCheckout(c).state, "safe");
+  g(c, "checkout", "-qb", "side"); writeFileSync(path.join(c, "g"), "2"); g(c, "add", "."); g(c, "commit", "-qm", "c2"); g(c, "checkout", "-q", "main");
+  assert.equal(classifyAgentCheckout(c).state, "unpushed");
+  const d = mk("d"); g(d, "checkout", "-q", "main"); writeFileSync(path.join(d, "f"), "x"); g(d, "stash");
+  assert.equal(classifyAgentCheckout(d).state, "unpushed");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("readApiCredential: scoped key file, fail-closed, no auth.json fallback (PLA-11601)", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "janitor-key-"));
+  const good = path.join(dir, "janitor.key");
+  writeFileSync(good, "tok-abc123\n");
+  assert.equal(readApiCredential({ ...CONFIG, PAPERCLIP_KEY_FILE_PATH: good }).token, "tok-abc123");
+  assert.equal(readApiCredential({ ...CONFIG, PAPERCLIP_KEY_FILE_PATH: path.join(dir, "missing.key") }), null);
+  const empty = path.join(dir, "empty.key"); writeFileSync(empty, "\n");
+  assert.equal(readApiCredential({ ...CONFIG, PAPERCLIP_KEY_FILE_PATH: empty }), null);
+  const json = path.join(dir, "j.key"); writeFileSync(json, '{"credentials":{}}');
+  assert.equal(readApiCredential({ ...CONFIG, PAPERCLIP_KEY_FILE_PATH: json }), null);
+  assert.equal(CONFIG.PAPERCLIP_KEY_FILE_PATH.endsWith("keys/janitor.key"), true);
+  assert.equal(JSON.stringify(CONFIG).includes("auth.json"), false);
+  rmSync(dir, { recursive: true });
 });

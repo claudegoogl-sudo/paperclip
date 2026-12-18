@@ -137,22 +137,70 @@ describe("activity gated work", () => {
     await worker.stop();
   });
 
-  it("retries a failed run after the failure delay without activity, until it succeeds, then goes silent", async () => {
+  it("retries a failed run without activity, with a delay that doubles per failure in a row, until it succeeds, then goes silent", async () => {
     const s = setup();
     s.run.mockRejectedValueOnce(new Error("db down")).mockRejectedValueOnce(new Error("db down"));
     const worker = register(s, { failureRetryMs: 60_000 });
     await worker.ready;
     expect(s.onError).toHaveBeenCalledOnce();
+    expect(s.onError).toHaveBeenLastCalledWith(expect.any(Error), { consecutiveFailures: 1, retryInMs: 60_000 });
     await vi.advanceTimersByTimeAsync(59_000);
     expect(s.run).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(s.run).toHaveBeenCalledTimes(2);
     expect(s.onError).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.onError).toHaveBeenLastCalledWith(expect.any(Error), { consecutiveFailures: 2, retryInMs: 120_000 });
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(s.run).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(s.run).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(8 * 60 * 60_000);
     expect(s.run).toHaveBeenCalledTimes(3);
     expect(s.coordinator.nextWakeAt()).toBeNull();
+    await worker.stop();
+  });
+
+  it("grows the retry delay up to the cap while a run keeps failing, and starts again at the base delay after a success", async () => {
+    const s = setup();
+    const failures = (n: number) => { for (let i = 0; i < n; i += 1) s.run.mockRejectedValueOnce(new Error("statement timeout")); };
+    // Base 5 minutes, cap 30 minutes (the interval is 15 minutes, so raise it to let the cap show).
+    failures(6);
+    const worker = registerActivityGatedWork(s.coordinator, DELIVERY_QUEUES.egressPostureSweep, {
+      intervalMs: 60 * 60_000, run: s.run, onError: s.onError, failureRetryMs: 5 * 60_000, failureRetryMaxMs: 30 * 60_000,
+    });
+    await worker.ready;
+    // Failure 1 at t=0 -> wait 5; failure 2 -> 10; failure 3 -> 20; failure 4 -> 30 (cap); failures 5 and 6 -> 30.
+    const waits = [5, 10, 20, 30, 30, 30];
+    let calls = 1;
+    for (const [i, minutes] of waits.entries()) {
+      expect(s.onError).toHaveBeenLastCalledWith(expect.any(Error), { consecutiveFailures: i + 1, retryInMs: minutes * 60_000 });
+      await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+      expect(s.run).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(1);
+      calls += 1;
+      expect(s.run).toHaveBeenCalledTimes(calls);
+    }
+    // The seventh run succeeded (default mock). The run is reconciled: no timer.
+    expect(s.coordinator.nextWakeAt()).toBeNull();
+    // A new failure after that success starts again at the base delay, not at the cap.
+    s.run.mockRejectedValueOnce(new Error("statement timeout"));
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await activity();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.onError).toHaveBeenLastCalledWith(expect.any(Error), { consecutiveFailures: 1, retryInMs: 5 * 60_000 });
+    await worker.stop();
+  });
+
+  it("never waits longer than the interval between retries, and never shorter than the base delay", async () => {
+    const s = setup();
+    s.run.mockRejectedValue(new Error("down"));
+    // Interval 15 minutes (see setup): the default 60 minute cap is held to the interval.
+    const worker = register(s, { failureRetryMs: 5 * 60_000 });
+    await worker.ready;
+    for (const minutes of [5, 10, 15, 15]) {
+      expect(s.onError).toHaveBeenLastCalledWith(expect.any(Error), expect.objectContaining({ retryInMs: minutes * 60_000 }));
+      await vi.advanceTimersByTimeAsync(minutes * 60_000);
+    }
     await worker.stop();
   });
 

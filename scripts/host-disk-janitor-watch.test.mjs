@@ -116,25 +116,42 @@ test("parseDiskUsage: rejects garbage", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Unit: readApiCredential honors the auth.json override (no real auth.json)
+// Unit: readApiCredential uses ONLY the alarm key (PLA-9666), no board file
 // ---------------------------------------------------------------------------
 
-test("readApiCredential: loads token from a sandbox auth.json (in-process only)", () => {
+test("readApiCredential: loads key from a sandbox alarm.env (in-process only)", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "watch-auth-"));
+  const saved = process.env.PAPERCLIP_ALARM_KEY; delete process.env.PAPERCLIP_ALARM_KEY;
   try {
-    const authPath = path.join(dir, "auth.json");
-    writeFileSync(authPath, JSON.stringify({ credentials: { "http://localhost:3100": { token: "sandbox-fake-token" } } }));
-    const cred = readApiCredential({ ...CONFIG, PAPERCLIP_AUTH_JSON_PATH: authPath });
+    const envPath = path.join(dir, "alarm.env");
+    writeFileSync(envPath, "# comment\nPAPERCLIP_ALARM_KEY='sandbox-fake-key'\n");
+    const cred = readApiCredential({ ...CONFIG, ALARM_ENV_PATH: envPath, API_BASE_OVERRIDE: "", API_TOKEN_OVERRIDE: "" });
     assert.ok(cred);
-    assert.equal(cred.apiBase, "http://localhost:3100");
-    assert.equal(typeof cred.token, "string");
+    assert.equal(cred.apiBase, "http://127.0.0.1:3100");
+    assert.equal(cred.token, "sandbox-fake-key");
   } finally {
+    if (saved !== undefined) process.env.PAPERCLIP_ALARM_KEY = saved;
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("readApiCredential: missing auth.json returns null", () => {
-  assert.equal(readApiCredential({ ...CONFIG, PAPERCLIP_AUTH_JSON_PATH: "/nonexistent/auth.json" }), null);
+test("readApiCredential: env PAPERCLIP_ALARM_KEY wins over the file", () => {
+  const saved = process.env.PAPERCLIP_ALARM_KEY; process.env.PAPERCLIP_ALARM_KEY = "env-fake-key";
+  try {
+    const cred = readApiCredential({ ...CONFIG, ALARM_ENV_PATH: "/nonexistent/alarm.env", API_BASE_OVERRIDE: "", API_TOKEN_OVERRIDE: "" });
+    assert.equal(cred.token, "env-fake-key");
+  } finally {
+    if (saved === undefined) delete process.env.PAPERCLIP_ALARM_KEY; else process.env.PAPERCLIP_ALARM_KEY = saved;
+  }
+});
+
+test("readApiCredential: missing alarm key returns null (no board-file fallback)", () => {
+  const saved = process.env.PAPERCLIP_ALARM_KEY; delete process.env.PAPERCLIP_ALARM_KEY;
+  try {
+    assert.equal(readApiCredential({ ...CONFIG, ALARM_ENV_PATH: "/nonexistent/alarm.env", API_BASE_OVERRIDE: "", API_TOKEN_OVERRIDE: "" }), null);
+  } finally {
+    if (saved !== undefined) process.env.PAPERCLIP_ALARM_KEY = saved;
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -213,8 +230,8 @@ function makeSandbox({ ageHours }) {
       JSON.stringify({ mode: "apply", timestamp: new Date(Date.now() - ageHours * HOUR_MS).toISOString() }),
     );
   }
-  writeFileSync(path.join(dir, "auth.json"), JSON.stringify({ credentials: { "http://localhost:3100": { token: "sandbox-fake-token" } } }));
-  return { dir, stateDir, authPath: path.join(dir, "auth.json") };
+  writeFileSync(path.join(dir, "alarm.env"), "PAPERCLIP_ALARM_KEY=sandbox-fake-token\n");
+  return { dir, stateDir, alarmEnvPath: path.join(dir, "alarm.env") };
 }
 
 // Async on purpose: the mock API server runs in THIS process, so a
@@ -224,7 +241,7 @@ async function runWatchdog(mock, sandbox, args) {
   const env = {
     ...process.env,
     PLA_JANITOR_STATE_DIR: sandbox.stateDir,
-    PLA_JANITOR_AUTH_JSON: sandbox.authPath,
+    PLA_ALARM_ENV: sandbox.alarmEnvPath, PAPERCLIP_ALARM_KEY: "",
     PLA_JANITOR_WATCH_API_BASE: `http://127.0.0.1:${mock.port}`,
     PLA_JANITOR_WATCH_JANITOR_PATH: SCRIPT_PATH, // sibling "janitor" that exists
     PLA_JANITOR_WATCH_STALE_HOURS: "26",
@@ -277,7 +294,7 @@ test("integration: fresh state files nothing and exits clean (AC7b)", async () =
   }
 });
 
-test("integration: recovery closes the open alarm, then a new death can alarm again (AC7c)", async () => {
+test("integration: recovery logs locally (no auto-close), human closes, then a new death can alarm again (AC7c)", async () => {
   const mock = await startMockApi();
   try {
     // 1. Stale -> alarm filed.
@@ -290,11 +307,12 @@ test("integration: recovery closes the open alarm, then a new death can alarm ag
     sandbox = makeSandbox({ ageHours: 0.5 });
     const recovery = await runWatchdog(mock, sandbox, ["--apply", "--json"]);
     assert.equal(recovery.action.kind, "recovery");
-    assert.deepEqual(recovery.action.closed, [alarmId]);
-    const patch = mock.requests.find((r) => r.method === "PATCH");
-    assert.equal(patch.body.status, "done");
-    assert.match(patch.body.comment, /Recovered: host-disk-janitor ran/);
-    assert.equal(mock.issues.find((i) => i.identifier === alarmId).status, "done");
+    assert.deepEqual(recovery.action.closeByHand, [alarmId]);
+    // D1 create-only: no PATCH / comment; a human closes the alarm.
+    assert.equal(mock.requests.filter((r) => r.method === "PATCH").length, 0);
+    const a = mock.issues.find((i) => i.identifier === alarmId);
+    assert.notEqual(a.status, "done");
+    a.status = "done"; // operator closes by hand
 
     // 3. Janitor dies again -> a NEW alarm is filed (dedup did not stick).
     sandbox = makeSandbox({ ageHours: 30 });
@@ -337,7 +355,7 @@ test("integration: API unreachable while stale exits nonzero (failure is visible
   const env = {
     ...process.env,
     PLA_JANITOR_STATE_DIR: sandbox.stateDir,
-    PLA_JANITOR_AUTH_JSON: sandbox.authPath,
+    PLA_ALARM_ENV: sandbox.alarmEnvPath, PAPERCLIP_ALARM_KEY: "",
     PLA_JANITOR_WATCH_API_BASE: "http://127.0.0.1:1", // nothing listens here
     PLA_JANITOR_WATCH_JANITOR_PATH: SCRIPT_PATH,
   };

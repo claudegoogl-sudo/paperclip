@@ -3760,6 +3760,13 @@
       "when": 1794395558305,
       "tag": "0724_strip_secret_value_digests",
       "breakpoints": true
+    },
+    {
+      "idx": 725,
+      "version": "7",
+      "when": 1794399158305,
+      "tag": "0725_heartbeat_runs_fk_support_indexes",
+      "breakpoints": true
     }
   ]
 }

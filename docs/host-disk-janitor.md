@@ -18,11 +18,18 @@ is deletion-eligible only if ALL of these hold:
    explicit allowlist `~/.config/host-disk-janitor/delete-allowlist.txt` (one
    absolute path per line; exact match; missing file = empty). A plain clone that
    is not a registered worktree is kept: `skipped: unregistered-clone`.
+   A worktree locked with `git worktree lock` counts as NOT registered, and the
+   lock also beats an allowlist line: `skipped: locked-worktree`. Unlock it
+   (`git worktree unlock <dir>`) to let the janitor reclaim it.
 4. It is not on the live-runtime denylist (below).
 
 With `--apply` every deleted path is logged with the rule that allowed it:
 `deleted: <dir>  [rule: registered-git-worktree (store <dir>)]` or `[rule: allowlist]`.
-The rules are re-checked immediately before each delete.
+The rules are re-checked immediately before each delete, against guards
+reloaded for the delete step (denylist, `adapter-plugins.json`, allowlist and
+worktree registry; the run-start snapshot can be minutes old after sizing). If
+the denylist cannot be reloaded then, nothing is deleted:
+`skipped at delete (denylist-reload-failed)`.
 
 Even then it is kept when any of these hold:
 
@@ -42,7 +49,10 @@ References at or above a scan root (for example an agent `cwd` of `$HOME`)
 are ignored, because they would shield everything.
 
 **Denylist file format:** one absolute path per line, `#` comments, `~/` allowed.
-A relative path is an error (fail closed). A denylist entry at, inside, or
+A relative path is an error (fail closed). So is any glob character
+(`*`, `?`, `[`, `]`): entries are literal paths, a `foo-*` line would protect
+nothing, so the whole denylist is reported unavailable and nothing is deleted.
+A denylist entry at, inside, or
 containing a candidate keeps the candidate (symlinks are resolved).
 
 **Fail closed:** if the denylist file or `adapter-plugins.json` is missing,
@@ -65,3 +75,26 @@ its absolute path to `~/.config/host-disk-janitor/delete-allowlist.txt`.
 To protect a live runtime path, add it to `~/.config/host-disk-janitor/denylist.txt`.
 
 Check the effect with a dry-run: `node scripts/host-disk-janitor.mjs`.
+
+## Other rules (reconciled with the deployed copy, PLA-14639)
+
+| Rule | Behavior |
+|---|---|
+| Backups | Keeps the newest 6 hourly dumps (`BACKUPS_KEEP_HOURLY`; a dump is about 1 GB), then the daily and weekly tiers. `--only=backups` runs only this rule (hourly cron) and writes `last-run-backups.json`, so the liveness watchdog keeps tracking `last-run.json`. Freed space = inodes whose last link is deleted (hardlinks count once). |
+| `/tmp/pv-*` | Test roots of `run-vitest-stable.mjs`. Deleted after 24 hours, unless a live process uses the dir (cwd, root, mmap or open fd). If the live-process scan fails, nothing is deleted (PLA-13758). |
+| Agent checkouts | `cop*_wt` and `pla*` checkouts under `instances/default/workspaces/*` and `~/.paperclip-worktrees/*`, idle 14+ days. Any dirty file or unpushed commit keeps the checkout. Deletes only if `~/.config/host-disk-janitor/agent-checkouts.enabled` exists. Cap: 5 GB per run (PLA-10159). |
+| gear-camera-app | Stale children of `test-builds/` and `.cache/` only, same guards and byte cap. |
+| Alarm credential | Scoped key file `~/.paperclip/keys/janitor.key` (raw token; override `PLA_JANITOR_KEY_FILE`). Missing, empty or malformed file: no alarm, no fallback to `auth.json` (PLA-11601). |
+| Disk report | Every run prints `df delta: free A -> B (+C real)` (statvfs), so reported and real freed space can be compared. |
+
+## Deploying
+
+The repo copy is the source of truth. Nothing edits `/home/paperclip/scripts/host-disk-janitor*.mjs` by hand.
+After a merge, ops copies the files from the merged commit and checks the digest:
+
+```bash
+git -C <checkout> show <merge-sha>:scripts/host-disk-janitor.mjs | sha256sum
+sha256sum /home/paperclip/scripts/host-disk-janitor.mjs   # must match
+```
+
+The same applies to `host-disk-janitor-watch.mjs` (alarm key `PAPERCLIP_ALARM_KEY` or `alarm.env`, PLA-9666; no auto-close).

@@ -2480,6 +2480,112 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
   });
 
+  describe("handoff wake while the interrupted run's process is still exiting", () => {
+    // The handoff cancels the previous run at once; its provider process can live on for seconds.
+    // Entry: enqueueWakeup -> deferBlockedExecution. Guard: getConversationOwnershipBlocker (execution_owner_active).
+    // Re-dispatch: resumeDeferredHandoffWakes via resumeQueuedRuns / the deferred receipt worker.
+    async function seedHandoffFixture(wakeReason: string) {
+      const child = spawnAliveProcess();
+      childProcesses.add(child);
+      const previous = await seedRunFixture({
+        agentStatus: "idle", runStatus: "cancelled", runErrorCode: "issue_reassigned", processPid: child.pid!,
+      });
+      const { companyId, issueId, runId } = previous;
+      await db.update(heartbeatRuns).set({ resultJson: { conversationContinuation: "continue_conversation_v1" } })
+        .where(eq(heartbeatRuns.id, runId));
+      const targetId = randomUUID();
+      await db.insert(agents).values(recoveryAgentRow(targetId, companyId, "HandoffTarget", "engineer", "idle"));
+      const participant = { type: "agent", agentId: targetId, userId: null };
+      const stageId = randomUUID();
+      const changes = wakeReason === "execution_changes_requested";
+      const inReview = wakeReason === "execution_review_requested";
+      await db.update(issues).set({
+        assigneeAgentId: targetId, executionRunId: null, checkoutRunId: null,
+        status: inReview ? "in_review" : "in_progress",
+        ...(inReview || changes ? { executionState: {
+          status: changes ? "changes_requested" : "pending", currentStageId: stageId, currentStageIndex: 0,
+          currentStageType: "review", currentParticipant: changes ? null : participant, returnAssignee: participant,
+          reviewRequest: null, completedStageIds: [], lastDecisionId: changes ? randomUUID() : null,
+          lastDecisionOutcome: changes ? "changes_requested" : null,
+        } } : {}),
+      }).where(eq(issues.id, issueId));
+      return { ...previous, child, targetId, wake: {
+        source: "assignment" as const, triggerDetail: "system" as const, reason: wakeReason,
+        payload: { issueId, mutation: "update", interruptedRunId: runId },
+        requestedByActorType: "agent" as const, requestedByActorId: previous.agentId,
+        contextSnapshot: { issueId, taskId: issueId, wakeReason, source: "issue.execution_stage", interruptedRunId: runId },
+      } };
+    }
+    const dueNow = (companyId: string, agentId: string) => db.update(agentWakeupRequests)
+      .set({ updatedAt: new Date(Date.now() - 60_000) }).where(and(eq(agentWakeupRequests.companyId, companyId),
+        eq(agentWakeupRequests.agentId, agentId), eq(agentWakeupRequests.status, "deferred_issue_execution")));
+    const liveRuns = (agentId: string) => db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.agentId, agentId),
+      sql`${heartbeatRuns.status} <> 'cancelled'`));
+
+    it.each([
+      "execution_review_requested", "execution_changes_requested", "issue_assigned", "issue_continuation_needed",
+    ])("defers a %s wake behind the live process and runs once after it exits", async wakeReason => {
+      const f = await seedHandoffFixture(wakeReason);
+      const heartbeat = heartbeatService(db);
+      expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ runId: f.runId, cause: "execution_owner_active" });
+
+      expect(await heartbeat.wakeup(f.targetId, f.wake)).toBeNull();
+      const [saved, ...others] = await selectRecoveryWakesByAgent(f.targetId);
+      expect(others).toHaveLength(0);
+      expect(saved).toMatchObject({ status: "deferred_issue_execution", reason: wakeReason, runId: null });
+      expect(saved.error).toContain("still running");
+      // The same handoff repeated during the window is one saved wake, not two.
+      expect(await heartbeat.wakeup(f.targetId, f.wake)).toBeNull();
+      expect(await selectRecoveryWakesByAgent(f.targetId)).toHaveLength(1);
+
+      // Safety: while the process lives the target has no run, however often the worker looks.
+      await dueNow(f.companyId, f.targetId);
+      await heartbeat.resumeQueuedRuns();
+      expect(isPidAlive(f.child.pid)).toBe(true);
+      expect(await liveRuns(f.targetId)).toHaveLength(0);
+      expect((await selectRecoveryWakesByAgent(f.targetId))[0].status).toBe("deferred_issue_execution");
+
+      f.child.kill("SIGTERM");
+      expect(await waitForPidExit(f.child.pid!)).toBe(true);
+      await dueNow(f.companyId, f.targetId);
+      await heartbeat.resumeQueuedRuns();
+      await dueNow(f.companyId, f.targetId);
+      await heartbeat.resumeQueuedRuns();
+      const runs = await liveRuns(f.targetId);
+      expect(runs).toHaveLength(1);
+      expect(runs[0].contextSnapshot).toMatchObject({ issueId: f.issueId, wakeReason });
+      const wakes = await selectRecoveryWakesByAgent(f.targetId);
+      expect(wakes.filter(wake => wake.status === "deferred_issue_execution")).toHaveLength(0);
+      expect(wakes.filter(wake => wake.status === "skipped")).toHaveLength(0);
+    });
+
+    it("ends a wake whose process never exits in a visible skipped receipt, not a loop", async () => {
+      const f = await seedHandoffFixture("execution_review_requested");
+      const heartbeat = heartbeatService(db);
+      expect(await heartbeat.wakeup(f.targetId, f.wake)).toBeNull();
+      await db.update(agentWakeupRequests).set({
+        updatedAt: new Date(Date.now() - 60_000),
+        payload: sql`jsonb_set(${agentWakeupRequests.payload}, '{executionWait,firstDeferredAt}', to_jsonb(${new Date(Date.now() - 16 * 60_000).toISOString()}::text))`,
+      }).where(and(eq(agentWakeupRequests.agentId, f.targetId), eq(agentWakeupRequests.status, "deferred_issue_execution")));
+      await heartbeat.resumeQueuedRuns();
+      expect(isPidAlive(f.child.pid)).toBe(true);
+      expect(await liveRuns(f.targetId)).toHaveLength(0);
+      const [receipt] = await selectRecoveryWakesByAgent(f.targetId);
+      expect(receipt).toMatchObject({ status: "skipped", reason: "execution_reconciliation_required" });
+      expect(receipt.error).toContain("Gave up re-dispatching");
+    });
+
+    it("does not save a wake that is not a handoff; the live process still blocks it", async () => {
+      const f = await seedHandoffFixture("issue_assigned");
+      const heartbeat = heartbeatService(db);
+      expect(await heartbeat.wakeup(f.targetId, { ...f.wake, reason: "heartbeat_timer", source: "timer", triggerDetail: "system",
+        requestedByActorType: "system", requestedByActorId: "timer" })).toBeNull();
+      const wakes = await selectRecoveryWakesByAgent(f.targetId);
+      expect(wakes.filter(wake => wake.status === "deferred_issue_execution")).toHaveLength(0);
+      expect(await liveRuns(f.targetId)).toHaveLength(0);
+    });
+  });
+
   it("waits for a terminal predecessor's environment lease to be released", async () => {
     const { companyId, issueId, runId } = await seedRunFixture({ agentStatus: "idle", runStatus: "interrupted" });
     await db.update(heartbeatRuns).set({ resultJson: { conversationContinuation: "continue_conversation_v1" } }).where(eq(heartbeatRuns.id, runId));
