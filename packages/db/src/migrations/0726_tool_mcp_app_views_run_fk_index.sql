@@ -1,3 +1,4 @@
+-- paperclip:migration-compat online_compatible: tool_mcp_app_views is created by an upstream 1207 migration in this same release, so the previous release never reads or writes it and the table is empty or tiny; the plain index build holds no long lock and the previous release ignores the index.
 -- Index tool_mcp_app_views.run_id, the one foreign key to heartbeat_runs(id) that the
 -- upstream v2026.1202.0/v2026.1207.0 sync brought in after 0725 was written (0725 covers
 -- every foreign key that existed on master when it was made).
