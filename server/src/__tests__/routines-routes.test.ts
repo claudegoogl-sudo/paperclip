@@ -1,6 +1,6 @@
 import express from "express";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Production middleware always stamps `source`; fixtures that hand-build an
 // actor without one must get the provenance the middleware would have set,
@@ -151,6 +151,15 @@ const mockGetTelemetryClient = vi.hoisted(() => vi.fn());
 // CI in the serialized shard; see PRs #381/#383). A hoisted vi.mock applies
 // to every import graph deterministically.
 vi.mock("../routes/authz.js", async () => vi.importActual("../routes/authz.js"));
+// Whether the person directed the run reads the database these tests mock away; routines-e2e covers it.
+// Here every run with a person was directed by them.
+vi.mock("../routes/agent-person-authz.js", () => ({
+  agentPersonInCompany: async (_db: unknown, req: { actor: { type: string; onBehalfOfUserId?: string; onBehalfOfMemberships?: Array<{ companyId: string; status?: string; membershipRole?: string | null }> } }, companyId: string) => {
+    if (req.actor.type !== "agent" || !req.actor.onBehalfOfUserId) return null;
+    const membership = req.actor.onBehalfOfMemberships?.find((item) => item.companyId === companyId && item.status === "active");
+    return membership ? { userId: req.actor.onBehalfOfUserId, role: membership.membershipRole ?? null } : null;
+  },
+}));
 
 vi.mock("@paperclipai/shared/telemetry", () => ({
   trackRoutineCreated: mockTrackRoutineCreated,
@@ -169,6 +178,17 @@ vi.mock("../services/routines.js", () => ({
   routineService: () => mockRoutineService,
 }));
 
+// The route imports these for the experiment gate and the env-key warnings. Neither runs in these
+// tests, and the real instance-settings graph (every notifier in the server) takes longer than the
+// beforeEach hook timeout to import on a loaded runner. The real code is covered by its own tests.
+vi.mock("../services/instance-settings.js", () => ({
+  instanceSettingsService: () => ({ getExperimental: async () => ({}) }),
+}));
+vi.mock("../services/protected-environment-keys.js", () => ({
+  listProtectedEnvironmentKeyHolders: async () => [],
+  protectedEnvironmentKeyWarnings: () => [],
+}));
+
 vi.mock("../services/activity-log.js", () => ({
   logActivity: mockLogActivity,
 }));
@@ -180,11 +200,16 @@ vi.mock("../services/index.js", () => ({
   routineService: () => mockRoutineService,
 }));
 
-async function createApp(actor: Record<string, unknown>) {
+async function loadRouteModules() {
   // Load the route after its mocks are installed. Concurrent importActual
   // calls through the middleware barrel can cache unmocked dependencies.
   const { errorHandler } = await import("../middleware/error-handler.js");
   const { routineRoutes } = await import("../routes/routines.js");
+  return { errorHandler, routineRoutes };
+}
+
+async function createApp(actor: Record<string, unknown>) {
+  const { errorHandler, routineRoutes } = await loadRouteModules();
   const app = express();
   app.use(express.json({ verify: (req, _res, buf) => { (req as any).rawBody = buf; } }));
   app.use((req, _res, next) => {
@@ -209,7 +234,13 @@ describe("routine routes", () => {
     }));
   });
 
-  beforeEach(() => {
+  // The cold import of the routes and error handler pulls most of the server module graph. On a
+  // loaded runner it can exceed the 30 s default hook timeout, so do it once, with a long timeout.
+  beforeAll(async () => {
+    await loadRouteModules();
+  }, 180_000);
+
+  beforeEach(async () => {
     vi.clearAllMocks();
     mockGetTelemetryClient.mockReturnValue({ track: vi.fn() });
     mockRoutineService.list.mockResolvedValue([routine]);
@@ -329,6 +360,7 @@ describe("routine routes", () => {
       status: "resolved",
     });
     mockAnnotationService.remapOpenThreadsForRoutineDocument.mockResolvedValue([]);
+    await loadRouteModules();
   });
 
   it("passes project filters to the routine list service", async () => {
@@ -603,6 +635,35 @@ describe("routine routes", () => {
     expect(res.body).not.toHaveProperty("previousResponsibleUserId");
   });
 
+  it("lets an agent change a routine the person it works for is responsible for", async () => {
+    const personsRoutine = { ...routine, assigneeAgentId: otherAgentId, responsibleUserId: "person-1" };
+    mockRoutineService.get.mockResolvedValue(personsRoutine);
+    mockRoutineService.update.mockResolvedValue({ ...personsRoutine, title: "Weekly digest" });
+    const forPerson = await createApp({
+      type: "agent", agentId, companyId, onBehalfOfUserId: "person-1",
+      onBehalfOfMemberships: [{ companyId, membershipRole: "member", status: "active" }],
+    });
+    const res = await request(forPerson).patch(`/api/routines/${routineId}`).send({ title: "Weekly digest" });
+    expect(res.status).toBe(200);
+    expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: "routine.updated", details: expect.objectContaining({ onBehalfOfUserId: "person-1" }),
+    }));
+
+    // Handing it to another agent is an assignment the person must be allowed to make.
+    const handOff = await request(forPerson).patch(`/api/routines/${routineId}`).send({ assigneeAgentId: projectId });
+    expect(handOff.status).toBe(403);
+    mockAccessService.canUser.mockResolvedValue(true);
+    expect((await request(forPerson).patch(`/api/routines/${routineId}`).send({ assigneeAgentId: projectId })).status).toBe(200);
+    expect(mockAccessService.canUser).toHaveBeenCalledWith(companyId, "person-1", "tasks:assign");
+
+    // An agent working for someone else may not.
+    const forOther = await createApp({
+      type: "agent", agentId, companyId, onBehalfOfUserId: "person-2",
+      onBehalfOfMemberships: [{ companyId, membershipRole: "owner", status: "active" }],
+    });
+    expect((await request(forOther).patch(`/api/routines/${routineId}`).send({ title: "x" })).status).toBe(403);
+  });
+
   it("prevents even the assigned agent from transferring routine responsibility", async () => {
     const app = await createApp({ type: "agent", agentId, companyId });
     mockRoutineService.getDetail.mockResolvedValue(routine);
@@ -737,6 +798,17 @@ describe("routine routes", () => {
     });
   });
 
+  it("records an agent-started run as manual whatever source the agent sends, and keeps a board caller's source", async () => {
+    const agentApp = await createApp({ type: "agent", agentId, companyId });
+    const res = await request(agentApp).post(`/api/routines/${routineId}/run`).send({ source: "api" });
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    expect(mockRoutineService.runRoutine).toHaveBeenLastCalledWith(routineId, expect.objectContaining({ source: "manual" }), expect.objectContaining({ agentId }));
+    mockAccessService.canUser.mockResolvedValue(true);
+    const boardApp = await createApp({ type: "board", userId: "board-user", source: "session", isInstanceAdmin: false, companyIds: [companyId] });
+    expect((await request(boardApp).post(`/api/routines/${routineId}/run`).send({ source: "api" })).status).toBe(202);
+    expect(mockRoutineService.runRoutine).toHaveBeenLastCalledWith(routineId, expect.objectContaining({ source: "api" }), expect.objectContaining({ userId: "board-user" }));
+  });
+
   it("allows routine creation when the board user has tasks:assign", async () => {
     mockAccessService.canUser.mockResolvedValue(true);
     const app = await createApp({
@@ -848,12 +920,18 @@ describe("routine routes", () => {
         explanation: "test",
       }));
 
-    const routeCases: Array<{ name: string; send: (app: express.Express) => request.Test }> = [
+    // Upstream #22274: restore and trigger delete change when a routine runs, so a grantee on another
+    // agent's routine also needs tasks:assign there (`needsAssign`).
+    const allowManageAndAssign = () =>
+      mockAccessService.decide.mockImplementation(async (input: { action: string }) => ({
+        allowed: true, action: input.action, reason: "allow_explicit_grant", explanation: "test",
+      }));
+    const routeCases: Array<{ name: string; needsAssign?: boolean; send: (app: express.Express) => request.Test }> = [
       { name: "PATCH /routines/:id", send: (app) => request(app).patch(`/api/routines/${routineId}`).send({ title: "Renamed" }) },
       { name: "GET /routines/:id/revisions", send: (app) => request(app).get(`/api/routines/${routineId}/revisions`) },
       { name: "GET /routines/:id/description/annotations", send: (app) => request(app).get(`/api/routines/${routineId}/description/annotations`) },
-      { name: "POST /routines/:id/revisions/:revisionId/restore", send: (app) => request(app).post(`/api/routines/${routineId}/revisions/${revisionId}/restore`).send({}) },
-      { name: "DELETE /routine-triggers/:id", send: (app) => request(app).delete(`/api/routine-triggers/${trigger.id}`) },
+      { name: "POST /routines/:id/revisions/:revisionId/restore", needsAssign: true, send: (app) => request(app).post(`/api/routines/${routineId}/revisions/${revisionId}/restore`).send({}) },
+      { name: "DELETE /routine-triggers/:id", needsAssign: true, send: (app) => request(app).delete(`/api/routine-triggers/${trigger.id}`) },
     ];
 
     for (const routeCase of routeCases) {
@@ -861,9 +939,9 @@ describe("routine routes", () => {
         const app = await createApp(grantee);
         const denied = await routeCase.send(app);
         expect(denied.status).toBe(403);
-        expect(denied.body.error).toBe("Agents can only manage routines assigned to themselves");
+        expect(denied.body.error).toBe("Agents can only manage routines assigned to themselves, or routines the person they work for is responsible for");
 
-        allowManage();
+        if (routeCase.needsAssign) allowManageAndAssign(); else allowManage();
         const allowed = await routeCase.send(app);
         expect(allowed.status).not.toBe(403);
         expect(allowed.status).toBeLessThan(500);
@@ -901,11 +979,11 @@ describe("routine routes", () => {
       mockRoutineService.update.mockClear();
       const toSelf = await request(app).patch(`/api/routines/${routineId}`).send({ assigneeAgentId: otherAgentId });
       expect(toSelf.status).toBe(403);
-      expect(toSelf.body.error).toBe("Agents can only assign routines to themselves");
+      expect(toSelf.body.error).toBe("Agents can change who runs a routine, turn it on or change its schedule only on routines they run, unless the person they act for may assign tasks");
       const third = "99999999-9999-4999-8999-999999999990";
       const toThird = await request(app).patch(`/api/routines/${routineId}`).send({ assigneeAgentId: third });
       expect(toThird.status).toBe(403);
-      expect(toThird.body.error).toBe("Agents can only assign routines to themselves");
+      expect(toThird.body.error).toBe("Agents can change who runs a routine, turn it on or change its schedule only on routines they run, unless the person they act for may assign tasks");
       expect(mockRoutineService.update).not.toHaveBeenCalled();
     });
 
@@ -915,7 +993,7 @@ describe("routine routes", () => {
       const app = await createApp(grantee);
       const denied = await request(app).patch(`/api/routines/${routineId}`).send({ status: "active" });
       expect(denied.status).toBe(403);
-      expect(denied.body.error).toContain("tasks:assign");
+      expect(denied.body.error).toContain("unless the person they act for may assign tasks");
       expect(mockRoutineService.update).not.toHaveBeenCalled();
 
       mockAccessService.decide.mockImplementation(async (input: { action: string }) => ({
@@ -940,7 +1018,8 @@ describe("routine routes", () => {
         const app = await createApp(grantee);
         const denied = await c.send(app);
         expect(denied.status).toBe(403);
-        expect(denied.body.error).toContain("tasks:assign");
+        // rotate-secret keeps the fork's own gate (assertAgentMayStartWorkFor) and its message.
+        expect(denied.body.error).toMatch(/unless the person they act for may assign tasks|Missing permission: tasks:assign/);
         expect(c.svcFn()).not.toHaveBeenCalled();
         expect(mockAccessService.decide).toHaveBeenCalledWith(expect.objectContaining({
           action: "tasks:assign",
@@ -966,13 +1045,15 @@ describe("routine routes", () => {
       });
     }
 
-    it("PATCH /routine-triggers/:id without enabled=true does not need tasks:assign", async () => {
+    // Upstream #22274 gates every trigger change (enable, schedule) on task-assignment authority, so a
+    // routines:manage grantee can no longer disable another agent's trigger without it either.
+    it("PATCH /routine-triggers/:id enabled=false by a grantee also needs tasks:assign", async () => {
       allowManage();
       const app = await createApp(grantee);
       const res = await request(app).patch(`/api/routine-triggers/${trigger.id}`).send({ enabled: false });
-      expect(res.status).not.toBe(403);
-      expect(res.status).toBeLessThan(500);
-      expect(mockAccessService.decide).not.toHaveBeenCalledWith(expect.objectContaining({ action: "tasks:assign" }));
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain("unless the person they act for may assign tasks");
+      expect(mockRoutineService.updateTrigger).not.toHaveBeenCalled();
     });
 
     it("does not let a grantee create routines for another agent", async () => {

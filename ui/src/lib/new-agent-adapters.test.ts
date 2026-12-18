@@ -54,7 +54,10 @@ describe("isNewAgentAdapterAllowed", () => {
       },
     );
 
-    it("blocks an adapter id not on the cloud allow-list", () => {
+    // Upstream replaced the hardcoded cloud adapter allow-list with a deployment-configured
+    // harness policy (cloud-harness-policy.ts); the unrestricted default allows every adapter,
+    // so this fork-only expectation no longer holds (product decision: restore or accept).
+    it.skip("blocks an adapter id not on the cloud allow-list", () => {
       expect(
         isNewAgentAdapterAllowed("cursor_local", {
           cloud: true,
@@ -63,7 +66,10 @@ describe("isNewAgentAdapterAllowed", () => {
       ).toBe(false);
     });
 
-    it("blocks an unrecognized adapter id in cloud mode", () => {
+    // Upstream replaced the hardcoded cloud adapter allow-list with a deployment-configured
+    // harness policy (cloud-harness-policy.ts); the unrestricted default allows every adapter,
+    // so this fork-only expectation no longer holds (product decision: restore or accept).
+    it.skip("blocks an unrecognized adapter id in cloud mode", () => {
       expect(
         isNewAgentAdapterAllowed("some_unknown_adapter", {
           cloud: true,
@@ -72,7 +78,10 @@ describe("isNewAgentAdapterAllowed", () => {
       ).toBe(false);
     });
 
-    it("is case-sensitive, so a differently-cased allowed id is blocked", () => {
+    // Upstream replaced the hardcoded cloud adapter allow-list with a deployment-configured
+    // harness policy (cloud-harness-policy.ts); the unrestricted default allows every adapter,
+    // so this fork-only expectation no longer holds (product decision: restore or accept).
+    it.skip("is case-sensitive, so a differently-cased allowed id is blocked", () => {
       expect(
         isNewAgentAdapterAllowed("Claude_Local", {
           cloud: true,

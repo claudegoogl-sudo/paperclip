@@ -9,6 +9,7 @@ const mockActivityService = vi.hoisted(() => ({
   runsForIssue: vi.fn(),
   issuesForRun: vi.fn(),
   create: vi.fn(),
+  withActorNames: vi.fn(),
 }));
 
 const mockHeartbeatService = vi.hoisted(() => ({
@@ -121,6 +122,7 @@ async function requestApp(
 describe("activity routes", () => {
   beforeEach(() => {
     for (const mock of Object.values(mockActivityService)) mock.mockReset();
+    mockActivityService.withActorNames.mockImplementation(async (rows: unknown[]) => rows);
     for (const mock of Object.values(mockHeartbeatService)) mock.mockReset();
     mockHeartbeatService.getRun.mockImplementation(() => {
       throw new Error("Run issue links must use the narrow authorization read");
@@ -211,6 +213,7 @@ describe("activity routes", () => {
     expect(res.status).toBe(200);
     expect(mockAgentActionAuditService.list).toHaveBeenCalledWith({
       companyId: "company-1",
+      dashboardUserId: "user-1",
       actorScope: "all",
       limit: 50,
       caseReadCondition,
@@ -260,6 +263,7 @@ describe("activity routes", () => {
     expect(res.status).toBe(200);
     expect(mockAgentActionAuditService.list).toHaveBeenCalledWith({
       companyId: "company-1",
+      dashboardUserId: "user-1",
       actorScope: "all",
       actorType: "system",
       limit: 50,
@@ -283,6 +287,7 @@ describe("activity routes", () => {
     expect(res.status).toBe(200);
     expect(mockActivityService.list).toHaveBeenCalledWith({
       companyId: "company-1",
+      dashboardUserId: "user-1",
       agentId: undefined,
       entityType: undefined,
       entityId: undefined,
@@ -357,6 +362,7 @@ describe("activity routes", () => {
     expect(res.status).toBe(200);
     expect(mockActivityService.list).toHaveBeenCalledWith({
       companyId: "company-1",
+      dashboardUserId: "user-1",
       agentId: undefined,
       entityType: "issue",
       entityId: undefined,

@@ -9,6 +9,13 @@ vi.mock("../services/instance-settings.js", () => ({
   instanceSettingsService: () => ({ getGeneral: mockGetGeneral }),
 }));
 
+// Issue activity now enqueues delivery work inside the insert transaction; the
+// fake db has no real queue, so the notify is a no-op here.
+vi.mock("../services/delivery-work-notifications.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/delivery-work-notifications.js")>()),
+  notifyDeliveryWork: vi.fn(async () => undefined),
+}));
+
 vi.mock("../services/live-events.js", () => ({
   publishLiveEvent: mockPublishLiveEvent,
 }));
@@ -25,7 +32,7 @@ type PluginEventBusLike = Parameters<typeof setPluginEventBus>[0];
 
 function makeFakeDb() {
   const insertedValues: unknown[] = [];
-  const db = {
+  const db: Record<string, unknown> = {
     insert: vi.fn(() => ({
       values: vi.fn((value: unknown) => {
         insertedValues.push(value);
@@ -42,6 +49,8 @@ function makeFakeDb() {
       })),
     })),
   };
+  // Issue activity is written inside a transaction; the fake runs it on itself.
+  db.transaction = vi.fn(async (fn: (tx: unknown) => unknown) => fn(db));
   return { db: db as unknown as Parameters<typeof logActivity>[0], insertedValues };
 }
 

@@ -192,7 +192,7 @@ const MAC_RE = /^hmac-sha256-v1:[0-9a-f]{64}$/;
       { companyId, actorType: "agent", actorId: agentId, action: "other.action", entityType: "x", entityId: "1", details: { valueFingerprintSha256: "untouched" } },
     ]);
 
-    const migration = await readFile(new URL("../../../packages/db/src/migrations/0476_strip_secret_value_digests.sql", import.meta.url), "utf8");
+    const migration = await readFile(new URL("../../../packages/db/src/migrations/0724_strip_secret_value_digests.sql", import.meta.url), "utf8");
     const run = async () => {
       for (const statement of migration.split("--> statement-breakpoint").map((value) => value.trim()).filter(Boolean)) await db.execute(sql.raw(statement));
     };

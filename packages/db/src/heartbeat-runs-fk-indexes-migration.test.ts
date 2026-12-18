@@ -7,15 +7,15 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./test-embedded-postgres.js";
 
-// Migration 0477 indexes the referencing column of every foreign key that points at
-// heartbeat_runs. Without an index, deleting one run makes Postgres seq-scan each child
+// Migration 0725 indexes the referencing column of every foreign key that points at
+// heartbeat_runs (0726 adds tool_mcp_app_views.run_id, a table the 1207 sync brought in). Without an index, deleting one run makes Postgres seq-scan each child
 // table once (the referential-integrity probe), so the 1,000-row retention batch ran far
 // past the 15 s statement timeout (PLA-14631).
 //
 // The first test is the guard: it fails for ANY foreign key to heartbeat_runs(id), present
 // or added later, whose referencing column has no index the probe can use.
 
-const MIGRATION_URL = new URL("./migrations/0477_heartbeat_runs_fk_support_indexes.sql", import.meta.url);
+const MIGRATION_URL = new URL("./migrations/0725_heartbeat_runs_fk_support_indexes.sql", import.meta.url);
 
 const cleanups: Array<() => Promise<void>> = [];
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
@@ -74,7 +74,7 @@ const FK_COLUMNS_SQL = `
    WHERE con.contype = 'f'
    ORDER BY cl.relname, att.attname`;
 
-describeEmbeddedPostgres("heartbeat_runs foreign-key support indexes (migration 0477)", () => {
+describeEmbeddedPostgres("heartbeat_runs foreign-key support indexes (migration 0725)", () => {
   it(
     "every foreign key to heartbeat_runs(id) has an index on its referencing column",
     async () => {

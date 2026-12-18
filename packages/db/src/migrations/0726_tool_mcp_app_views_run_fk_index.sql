@@ -1,0 +1,13 @@
+-- paperclip:migration-compat online_compatible: tool_mcp_app_views is created by an upstream 1207 migration in this same release, so the previous release never reads or writes it and the table is empty or tiny; the plain index build holds no long lock and the previous release ignores the index.
+-- Index tool_mcp_app_views.run_id, the one foreign key to heartbeat_runs(id) that the
+-- upstream v2026.1202.0/v2026.1207.0 sync brought in after 0725 was written (0725 covers
+-- every foreign key that existed on master when it was made).
+--
+-- Why: deleting a heartbeat run makes Postgres probe each referencing table with
+-- `WHERE run_id = $1` (ON DELETE set null here). Without an index the probe seq-scans
+-- tool_mcp_app_views once per deleted run, the same cost PLA-14631 removed for 52 other
+-- columns. heartbeat-runs-fk-indexes-migration.test.ts fails for any such foreign key.
+--
+-- Partial on IS NOT NULL, like 0725: the probe is an equality lookup, which implies it.
+-- Idempotent: CREATE INDEX IF NOT EXISTS. No rows change. The table is new and small.
+CREATE INDEX IF NOT EXISTS "tool_mcp_app_views_run_id_idx" ON "tool_mcp_app_views" USING btree ("run_id") WHERE "run_id" IS NOT NULL;

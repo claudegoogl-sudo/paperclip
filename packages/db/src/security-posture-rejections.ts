@@ -6446,4 +6446,240 @@ export const SECURITY_POSTURE_REJECTIONS = [
     columns: ["classic_workspace_enabled", "coordinator_workspace_enabled", "created_at", "id", "updated_at", "user_id"],
     reason: "Reviewed (PLA-13849), v2026.1117.0 sync addition: Per-user workspace layout preference (classic versus coordinator) read by workspace-preferences.ts; a UI toggle with no access input.",
   },
+  // --- upstream v2026.1207.0 sync: reviewed (PLA-14539) ---
+  {
+    table: "agent_setup_progress",
+    columns: ["company_id", "created_at", "created_by_user_id", "id", "items", "purpose", "subject_id", "summary", "update_count", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Progress content shown to the setup UI (items, purpose, subject, summary, update counter, timestamps, creator, tenant key); access is decided by token_hash, expires_at and status, which are registered.",
+  },
+  {
+    table: "automatic_run_brakes",
+    columns: ["company_id", "next_creation_at", "next_probe_at", "opened_at", "probe_run_id", "probe_successes", "reason", "release_window_started_at", "release_window_starts", "state_changed_at", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Probe scheduling and window counters of the run brake (automatic-run-brake.ts: next_creation_at, next_probe_at, probe_run_id, probe_successes, release_window_*, reason, timestamps); they pace recovery probes and do not decide whether runs are held; the state column that does is registered; company_id is the row key.",
+  },
+  {
+    table: "board_events",
+    columns: ["actor_id", "actor_name", "actor_profile", "actor_type", "channel_id", "channel_path", "company_id", "created_at", "event_type", "identifier", "issue_id", "payload", "seq"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Append-only board event stream (actor labels, event type, payload, channel and issue links, seq) written by headless-board-events-write.ts and replayed by headless-board-event-stream.ts; no column is compared as an access decision, reads are authorized on the request and the channel gate.",
+  },
+  {
+    table: "budget_reservations",
+    columns: ["responsibility_summary_invocation_id"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Link from a budget reservation to the responsibility-summary invocation that made it (accounting attribution); the limit itself is enforced from budget_policies.",
+  },
+  {
+    table: "channel_access_members",
+    columns: ["company_id", "created_at", "id"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Row identity, tenant key and creation time of a membership row; the principal and channel columns that carry the grant are registered.",
+  },
+  {
+    table: "channels",
+    columns: ["archived_at", "company_id", "created_at", "created_by_agent_id", "created_by_profile", "created_by_user_id", "default_project_id", "description", "id", "last_activity_at", "path", "queue_config", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Channel naming and bookkeeping (path, description, queue_config tuning for the headless work queue, default_project_id, archived_at list filter, activity timestamps, creator attribution); the access gate visibility is registered.",
+  },
+  {
+    table: "cli_auth_challenges",
+    columns: ["requested_agent_name"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Requested_agent_name is the display name for the agent that is created on approval; the columns that decide which credential is minted are registered.",
+  },
+  {
+    table: "companies",
+    columns: ["budget_owner_user_id", "default_decision_owner_user_id"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Budget_owner_user_id and default_decision_owner_user_id are routing targets of attention items (attention.ts, after an active-membership check on write in routes/companies.ts) and a my-decisions history filter (decision-history.ts); neither is compared with the actor to authorize a write.",
+  },
+  {
+    table: "company_schemas",
+    columns: ["company_id", "created_at", "created_by_agent_id", "created_by_profile", "created_by_user_id", "description", "id", "json_schema", "name", "version"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Company-defined JSON schema documents for headless task payloads (name, version, json_schema, description, creator attribution); validation input, not an access decision.",
+  },
+  {
+    table: "company_workload_identity_keys",
+    columns: ["algorithm", "company_id", "created_at", "id", "status_changed_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Algorithm is checked against the fixed ES256 constant before signing and a mismatch fails closed (workload-identity.ts); the rest is row identity, tenant key and status_changed_at audit time; the status, key id and key material columns are registered.",
+  },
+  {
+    table: "controller_instances",
+    columns: ["dispatch_lease_expires_at", "dispatching_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Dispatch lease bookkeeping (dispatching_at, dispatch_lease_expires_at) that stops two workers dispatching one controller at once; a failure repeats work and does not widen access.",
+  },
+  {
+    table: "document_annotation_comment_reactions",
+    columns: ["actor_id", "actor_type", "comment_id", "company_id", "created_at", "id", "reaction", "removed_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Emoji reactions on document annotation comments (reaction, actor, removed_at); display data with no access input.",
+  },
+  {
+    table: "google_pending_revocations",
+    columns: ["attempts", "company_id", "connection_id", "created_at", "grant_id", "id", "last_outcome", "next_attempt_at", "profile", "reason", "source_secret_id", "subject", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Retry-queue bookkeeping of the Google token revocation (attempts, next_attempt_at, last_outcome, reason, profile, subject, links to connection, grant and source secret, timestamps); the digest, material and deadline that decide whether the token is revoked are registered.",
+  },
+  {
+    table: "heartbeat_runs",
+    columns: ["native_source_cursors"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Native_source_cursors is a replay cursor map for native run sources; it positions a reader and gates no access.",
+  },
+  {
+    table: "inbox_dismissals",
+    columns: ["fingerprint"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Fingerprint identifies which inbox item a dismissal covers; a user's own display preference.",
+  },
+  {
+    table: "issue_batch_idempotency_keys",
+    columns: ["company_id", "created_at", "id", "idempotency_key", "request_hash", "response_payload"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Idempotency record of a batch issue create (key, request hash, stored response payload, tenant key, time); it replays a result and does not authorize one.",
+  },
+  {
+    table: "issue_comments",
+    columns: ["actor_profile", "kv_labels", "no_sync", "schema_blocks"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Actor_profile, kv_labels, no_sync and schema_blocks are comment attribution and structured display content; no access decision reads them.",
+  },
+  {
+    table: "issue_connection_content_deletions",
+    columns: ["attempts", "company_id", "completed_at", "created_at", "id", "issue_id", "last_error", "not_before", "progress", "requested_at", "requested_by_actor_id", "requested_by_actor_type", "scope", "status", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Work queue of content deletions for an issue's tool connections (scope, progress, attempts, not_before, status, requester attribution); it drives a janitor, not access.",
+  },
+  {
+    table: "issue_recovery_deferrals",
+    columns: ["company_id", "due_at", "issue_id", "queue"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Scheduling data of recovery deferrals (queue, due_at, issue and company keys); it paces the recovery sweep.",
+  },
+  {
+    table: "issue_recovery_full_passes",
+    columns: ["company_id", "queue", "started_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Bookkeeping of the last full recovery pass per queue (queue, started_at, company key); it paces the recovery sweep.",
+  },
+  {
+    table: "issues",
+    columns: ["claim_attempt_count", "claim_holder_profile", "claim_holder_user_id", "claim_leased_at", "created_by_profile", "kv_labels", "result_schema_ref", "schema_blocks"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Claim_holder_user_id, claim_holder_profile, claim_leased_at and claim_attempt_count are attribution and retry counters written and cleared with the claim and not compared as predicates; kv_labels, schema_blocks, result_schema_ref and created_by_profile are structured content and attribution; the fencing and scope columns are registered.",
+  },
+  {
+    table: "link_previews",
+    columns: ["canonical_url", "channel", "checked_at", "expires_at", "id", "metadata", "resource_kind", "status"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Cached preview content (canonical_url, channel, resource_kind, metadata, status, checked_at, expires_at, id); viewer_id and company_id, which scope reads, are registered; expires_at only drives cache freshness and retention (link-preview-store.ts).",
+  },
+  {
+    table: "plugin_connector_legacy_access",
+    columns: ["claimed_at", "company_id", "completed_at", "connection_id", "created_at", "id", "plugin_key"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Migration queue that turns legacy plugin tool access into tool connections (claimed_at, completed_at, connection_id, plugin_key, company key); a retry finishes the same connection instead of adding another (plugin-connector-legacy-access.ts), so a rewrite repeats work and does not widen access.",
+  },
+  {
+    table: "plugin_lifecycle_resource_cursors",
+    columns: ["acknowledged_through_id", "company_id", "plugin_id", "resource_id", "resource_type", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Acknowledgement cursors of plugin lifecycle events (acknowledged_through_id, resource type and id, plugin and company keys); they position a replay and gate no access.",
+  },
+  {
+    table: "projects",
+    columns: ["decision_owner_user_id", "environment_id"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Decision_owner_user_id is an attention routing target (attention.ts) validated as a company member on write (routes/projects.ts); environment_id selects the execution environment, whose own posture columns are registered and which assertEnvironmentCompanyBinding re-checks.",
+  },
+  {
+    table: "responsibilities",
+    columns: ["area_id", "company_id", "confirmed_at", "created_at", "description", "evidence", "health_note", "health_override", "id", "metric_current", "metric_direction", "metric_high", "metric_kind", "metric_low", "metric_name", "metric_target", "metric_unit", "metric_updated_at", "proposed_by_agent_id", "sort_order", "source", "standard", "title", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Descriptive and metric content (title, description, evidence, standard, health_note, health_override, metric_*, sort_order, source, area and proposer links, confirmed_at, timestamps); the owner, status and runner columns that authorize writes are registered.",
+  },
+  {
+    table: "responsibility_areas",
+    columns: ["company_id", "created_at", "description", "id", "proposed_by_agent_id", "sort_order", "source", "status", "title", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Descriptive content (title, description, status, sort_order, source, proposer link, timestamps); owner_user_id, which scopes the dashboard, is registered; status only hides archived areas.",
+  },
+  {
+    table: "responsibility_dashboard_versions",
+    columns: ["actor_agent_id", "actor_user_id", "cause", "company_id", "created_at", "id", "interaction_id", "issue_id", "previous_version_id", "restored_from_version_id", "snapshot", "snapshot_hash", "summary"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Saved dashboard snapshots (snapshot, snapshot_hash, summary, cause, links to issue, interaction and parent versions, actor attribution); owner_user_id, which scopes history and restore, is registered.",
+  },
+  {
+    table: "responsibility_links",
+    columns: ["company_id", "created_at", "id", "issue_id", "project_id", "responsibility_id", "routine_id", "skill_id"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Links from a responsibility to an issue, project, routine or skill; the link grants nothing on the target.",
+  },
+  {
+    table: "responsibility_metric_readings",
+    columns: ["company_id", "created_at", "id", "metric_id", "note", "recorded_at", "recorded_by_agent_id", "recorded_by_user_id", "value"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Metric reading values with recorder attribution; reporting data.",
+  },
+  {
+    table: "responsibility_metrics",
+    columns: ["company_id", "created_at", "created_by_agent_id", "created_by_user_id", "description", "direction", "display", "id", "position", "responsibility_id", "status", "target", "title", "unit", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Metric definitions (title, display, unit, target, direction, position, status, creator attribution); reporting data.",
+  },
+  {
+    table: "responsibility_status_reports",
+    columns: ["agent_id", "company_id", "created_at", "detail", "id", "message", "responsibility_id", "status", "user_id"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Status reports filed under a responsibility (status, message, detail, reporter attribution); reporting data.",
+  },
+  {
+    table: "responsibility_summary_invocations",
+    columns: ["actor_id", "actor_type", "company_id", "connection_id", "cost_event_id", "duration_ms", "error_code", "feature", "finished_at", "grant_id", "id", "input_tokens", "model", "output_tokens", "owner_user_id", "prompt_version", "provider", "provider_request_id", "responsibility_id", "responsible_user_id", "started_at", "status"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Audit and accounting record of a summary-model invocation (provider, model, token counts, cost link, timing, error_code, status, prompt_version, feature, actor and owner attribution, grant and connection links); written by responsibility-summary-generator.ts and billing-reconciliation.ts after the grant was checked, and never read back as an access decision.",
+  },
+  {
+    table: "runner_api_response_reservations",
+    columns: ["pending_delete_object_key"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Pending_delete_object_key names an object the janitor deletes; deletion bookkeeping.",
+  },
+  {
+    table: "scheduled_board_posts",
+    columns: ["author_agent_id", "author_profile", "author_user_id", "channel_id", "company_id", "created_at", "id", "interval_ms", "issue_id", "kv_labels", "last_run_at", "message", "next_run_at", "post_only", "run_count", "schema_blocks", "status", "target", "until_at", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Schedule definition and bookkeeping of timed board posts (target, message, interval_ms, until_at, next_run_at, last_run_at, run_count, status, post_only, kv_labels, schema_blocks, author attribution, tenant key); post_only only suppresses the agent wake-up; the post is authorized when the schedule is created.",
+  },
+  {
+    table: "stored_object_deletions",
+    columns: ["attempts", "company_id", "created_at", "id", "kind", "last_error", "log_store", "not_before", "object_key"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Retention queue of stored objects awaiting deletion (kind, object_key, log_store, attempts, not_before, last_error); it gates a janitor, not access.",
+  },
+  {
+    table: "tailscale_connections",
+    columns: ["company_id", "created_at", "created_by_user_id", "id", "name", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Display and bookkeeping columns (name, creator, tenant key, timestamps); status, the device-login deadline and state binding, the secret link and the credential pin are registered.",
+  },
+  {
+    table: "tool_catalog_entries",
+    columns: ["icons", "ui_meta"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Ui_meta and icons are display metadata of a tool catalog entry; tool access is decided by the grant and the catalog entry's own registered columns.",
+  },
+  {
+    table: "tool_connection_content_deletions",
+    columns: ["attempts", "company_id", "completed_at", "connection_id", "created_at", "id", "last_error", "not_before", "progress", "reason", "requested_at", "requested_by_actor_id", "requested_by_actor_type", "status", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Work queue of content deletions for a tool connection (reason, progress, attempts, not_before, status, requester attribution); it drives a janitor, not access.",
+  },
+  {
+    table: "tool_gateway_sessions",
+    columns: ["created_by_user_id"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Created_by_user_id is attribution of the session creator; the session secret and expiry columns are registered elsewhere.",
+  },
+  {
+    table: "tool_invocations",
+    columns: ["progress"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Progress is the progress payload shown for a running tool call; display data.",
+  },
+  {
+    table: "tool_mcp_app_views",
+    columns: ["agent_id", "application_name", "catalog_entry_id", "company_id", "connection_id", "created_at", "id", "invocation_id", "issue_id", "model_context", "model_context_updated_at", "resource_uri", "responsible_user_id", "run_id", "tool_input", "tool_name", "tool_result", "upstream_tool_name"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Snapshot of an MCP app view (tool input and result, model context, resource uri, upstream tool name, attribution links); stored after the grant was checked, it is content and not a predicate.",
+  },
+  {
+    table: "tool_mcp_elicitations",
+    columns: ["agent_id", "arguments_identity", "call_identity", "catalog_tool_name", "claimed_until", "company_id", "connection_id", "created_at", "dedupe_key", "era", "id", "invocation_id", "issue_id", "questions", "run_id", "sealed_request_state", "sent_at", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Elicitation content and plumbing (questions, sealed_request_state, call and arguments identity, claimed_until single-flight claim, sent_at, links, era, timestamps); status, expiry and grant, which gate replies, are registered.",
+  },
+  {
+    table: "tool_mcp_skill_files",
+    columns: ["company_id", "connection_id", "content_base64", "created_at", "file_uri", "id", "size"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Cached bytes and metadata of skill files (content_base64, file_uri, size, links, timestamps); the digest that ties bytes to the approved manifest is registered.",
+  },
+  {
+    table: "tool_mcp_skills",
+    columns: ["company_id", "connection_id", "created_at", "description", "frontmatter", "id", "last_seen_at", "manifest", "name", "reviewed_at", "reviewed_by_user_id", "skill_uri", "status_reason", "updated_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Skill content and review attribution (name, description, frontmatter, manifest, skill_uri, status_reason, reviewed_at, reviewed_by_user_id, last_seen_at, links, timestamps); the approval and digest columns are registered.",
+  },
+  {
+    table: "tool_mcp_tasks",
+    columns: ["actor_type", "agent_id", "answered_input_keys", "arguments_identity", "catalog_tool_name", "company_id", "connection_id", "created_at", "created_by_user_id", "delivered_at", "error_code", "id", "identity_context_id", "input_wake_at", "input_wake_count", "invocation_id", "issue_id", "last_invocation_id", "last_polled_at", "lease_expires_at", "lease_owner", "next_poll_at", "poll_failures", "poll_interval_ms", "protocol_version", "responsible_user_id", "run_id", "sealed_caller_headers", "sealed_provider_task_id", "surfaced_input_keys", "ttl_ms", "updated_at", "wake_requested_at"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Task plumbing and content (lease_owner and lease_expires_at single-flight lease, poll scheduling and failure counters, input wake counters, answered and surfaced input keys, ttl_ms, protocol_version, sealed_provider_task_id and sealed_caller_headers which are encrypted at rest, error_code, delivered_at, attribution and run links); the lease stops duplicate polling and does not widen access; the status, expiry, grant, actor and binding hashes are registered.",
+  },
+  {
+    table: "user_workspace_preferences",
+    columns: ["time_zone"],
+    reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Time_zone is a per-user display preference with no access input.",
+  },
 ];

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // `characterSlot` holds module-level singleton state (`owner`, `listeners`).
 // Reset it between tests by re-importing the module fresh via
 // `vi.resetModules()`, since the module exposes no reset function.
+// The snapshot is the set of current owners (upstream widened the single owner to a set).
 async function loadFreshCharacterSlot() {
   vi.resetModules();
   const mod = await import("./agent-character-slot");
@@ -18,11 +19,11 @@ describe("characterSlot", () => {
     const characterSlot = await loadFreshCharacterSlot();
     const id = Symbol("agent-a");
 
-    expect(characterSlot.getSnapshot()).toBeNull();
+    expect(characterSlot.getSnapshot()).toEqual(new Set());
     const acquired = characterSlot.acquire(id);
 
     expect(acquired).toBe(true);
-    expect(characterSlot.getSnapshot()).toBe(id);
+    expect(characterSlot.getSnapshot()).toEqual(new Set([id]));
   });
 
   it("fails to acquire an already-held slot and leaves the original owner in place", async () => {
@@ -34,7 +35,7 @@ describe("characterSlot", () => {
     const acquiredBySecond = characterSlot.acquire(second);
 
     expect(acquiredBySecond).toBe(false);
-    expect(characterSlot.getSnapshot()).toBe(first);
+    expect(characterSlot.getSnapshot()).toEqual(new Set([first]));
   });
 
   it("releases the slot and allows another holder to acquire it", async () => {
@@ -45,9 +46,9 @@ describe("characterSlot", () => {
     expect(characterSlot.acquire(first)).toBe(true);
     characterSlot.release(first);
 
-    expect(characterSlot.getSnapshot()).toBeNull();
+    expect(characterSlot.getSnapshot()).toEqual(new Set());
     expect(characterSlot.acquire(second)).toBe(true);
-    expect(characterSlot.getSnapshot()).toBe(second);
+    expect(characterSlot.getSnapshot()).toEqual(new Set([second]));
   });
 
   it("ignores a release request from an id that does not hold the slot", async () => {
@@ -59,16 +60,16 @@ describe("characterSlot", () => {
     characterSlot.release(impostor);
 
     // The real owner should still hold the slot; the bogus release is a no-op.
-    expect(characterSlot.getSnapshot()).toBe(owner);
+    expect(characterSlot.getSnapshot()).toEqual(new Set([owner]));
   });
 
   it("ignores a release call when the slot is already free", async () => {
     const characterSlot = await loadFreshCharacterSlot();
     const id = Symbol("agent-a");
 
-    expect(characterSlot.getSnapshot()).toBeNull();
+    expect(characterSlot.getSnapshot()).toEqual(new Set());
     expect(() => characterSlot.release(id)).not.toThrow();
-    expect(characterSlot.getSnapshot()).toBeNull();
+    expect(characterSlot.getSnapshot()).toEqual(new Set());
   });
 
   it("notifies subscribers on acquire and on release", async () => {

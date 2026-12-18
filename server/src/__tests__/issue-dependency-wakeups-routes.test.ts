@@ -48,6 +48,8 @@ vi.mock("../services/index.js", () => ({
       reason: "allow_test_read",
       explanation: "The fixture actor can read the task.",
     })),
+    // Relation edges are filtered through one batched read (upstream filterIssuesForActor).
+    decideReads: vi.fn(async (_actor: unknown, resources: unknown[]) => resources.map(() => ({ allowed: true }))),
     hasPermission: vi.fn(),
   }),
   agentService: () => ({

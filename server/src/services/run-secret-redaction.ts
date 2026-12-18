@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { heartbeatRuns } from "@paperclipai/db";
 import { REDACTED_EVENT_VALUE } from "../redaction.js";
@@ -6,10 +6,29 @@ import { getSecretProvider } from "../secrets/provider-registry.js";
 import type { StoredSecretVersionMaterial } from "../secrets/types.js";
 import { credentialAccessConnectionNameSql } from "./credential-access-visibility.js";
 import { secretValueMac } from "./secret-value-mac.js";
+import { readRunFailureCause, withoutSqlStatementText } from "@paperclipai/shared";
+
+/**
+ * A run row's `error` without SQL statement text. Rows saved before run errors
+ * were cleaned at settlement can still carry a Drizzle `Failed query:` statement
+ * and its parameters; every run read that passes through here drops them.
+ */
+function withoutSqlRunError<T>(value: T): T {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  if (typeof record.error !== "string") return value;
+  const error = withoutSqlStatementText(record.error, readRunFailureCause(record.resultJson));
+  return error === record.error ? value : { ...record, error } as T;
+}
 
 const REGISTRY_KEY = "paperclipSecretRedactions";
+const OUTPUT_SECRET_KEY = "paperclipOutputSecretRedactions";
 // Project only the registry: run contexts can contain megabytes of prompt data.
 const registrySnapshot = sql`jsonb_build_object('paperclipSecretRedactions', ${heartbeatRuns.contextSnapshot} -> 'paperclipSecretRedactions')`;
+
+export function runSecretRedactionVersionSql() {
+  return sql<string>`md5(coalesce((${heartbeatRuns.contextSnapshot}->${REGISTRY_KEY})::text, ''))`;
+}
 
 // valueMac is a keyed MAC bound to the run id (dedupe key only). Entries written
 // before it existed carry fingerprintSha256 = sha256(value) instead (migration
@@ -25,9 +44,9 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function registryEntries(contextSnapshot: unknown): RegistryEntry[] {
+function registryEntries(contextSnapshot: unknown, key = REGISTRY_KEY): RegistryEntry[] {
   const context = asRecord(contextSnapshot);
-  const raw = context?.[REGISTRY_KEY];
+  const raw = context?.[key];
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((value) => {
     const entry = asRecord(value);
@@ -59,11 +78,75 @@ export function redactRegisteredSecretValues<T>(input: T, values: string[], cred
   if (!record) return input;
   return Object.fromEntries(
     Object.entries(record)
-      .filter(([key]) => key !== REGISTRY_KEY && key !== "nativeControllerRecovery" && key !== "nativeTaskSessionPublication" && key !== "legacyProcessSettlement")
+      .filter(([key]) => key !== REGISTRY_KEY && key !== OUTPUT_SECRET_KEY && key !== "nativeControllerRecovery" && key !== "nativeTaskSessionPublication" && key !== "legacyProcessSettlement")
       .map(([key, value]) => [key, key === "credentialAccess"
         ? (credentialConnectionName ? { connectionName: redactText(credentialConnectionName, values) } : {})
         : redactRegisteredSecretValues(value, values, credentialConnectionName)]),
   ) as T;
+}
+
+async function registerEncryptedValues(db: Db, key: string, companyId: string, runId: string, values: readonly string[]) {
+  const provider = getSecretProvider("local_encrypted");
+  const uniqueValues = [...new Set(values.filter(Boolean))];
+  if (uniqueValues.length === 0) return;
+  await db.transaction(async (tx) => {
+    const row = await tx.select({ contextSnapshot: heartbeatRuns.contextSnapshot })
+      .from(heartbeatRuns)
+      .where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId)))
+      .for("update")
+      .then((rows) => rows[0] ?? null);
+    if (!row) throw new Error("Heartbeat run redaction registration failed");
+    const existing = registryEntries(row.contextSnapshot, key);
+    const registered = new Set(existing.flatMap((entry) => entry.valueMac ? [entry.valueMac] : []));
+    const added: RegistryEntry[] = [];
+    for (const value of uniqueValues) {
+      const valueMac = secretValueMac("run-redaction", runId, value);
+      if (registered.has(valueMac)) continue;
+      // Entries without a MAC (old format) cannot be matched by key: compare the resolved value.
+      let legacyMatch = false;
+      for (const entry of existing) {
+        if (entry.valueMac) continue;
+        const resolvedValue = await provider.resolveVersion({ material: entry.material, externalRef: null }).catch(() => null);
+        if (resolvedValue === value) { legacyMatch = true; break; }
+      }
+      if (legacyMatch) continue;
+      const prepared = await provider.createSecret({ value });
+      registered.add(valueMac);
+      added.push({ valueMac, material: prepared.material });
+    }
+    if (added.length === 0) return;
+    const contextSnapshot = asRecord(row.contextSnapshot) ?? {};
+    const currentEntries = Array.isArray(contextSnapshot[key])
+      ? contextSnapshot[key]
+      : [];
+    await tx.update(heartbeatRuns)
+      .set({
+        contextSnapshot: { ...contextSnapshot, [key]: [...currentEntries, ...added] },
+        updatedAt: new Date(),
+      })
+      .where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId)));
+  });
+}
+
+export function withRunRedactionHistory<T extends Record<string, unknown>>(next: T, current: unknown): T {
+  const locked = asRecord(current) ?? {};
+  const preserved = [REGISTRY_KEY, OUTPUT_SECRET_KEY].filter((key) => Array.isArray(locked[key]));
+  return preserved.length === 0 ? next : { ...next, ...Object.fromEntries(preserved.map((key) => [key, locked[key]])) };
+}
+
+export function createRunOutputSecretStore(db: Db) {
+  const provider = getSecretProvider("local_encrypted");
+  const snapshot = sql`jsonb_build_object('paperclipOutputSecretRedactions', ${heartbeatRuns.contextSnapshot} -> 'paperclipOutputSecretRedactions')`;
+  return {
+    registerAll: (companyId: string, runId: string, values: readonly string[]) =>
+      registerEncryptedValues(db, OUTPUT_SECRET_KEY, companyId, runId, values),
+    valuesForRun: async (companyId: string, runId: string) => {
+      const rows = await db.select({ contextSnapshot: snapshot }).from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId)));
+      return Promise.all(rows.flatMap((row) => registryEntries(row.contextSnapshot, OUTPUT_SECRET_KEY))
+        .map((entry) => provider.resolveVersion({ material: entry.material, externalRef: null })));
+    },
+  };
 }
 
 export function createRunSecretRedactionRegistry(db: Db) {
@@ -101,41 +184,38 @@ export function createRunSecretRedactionRegistry(db: Db) {
     return valuesForRuns(rows);
   }
 
+  async function notificationValuesForIssue(companyId: string, issueId: string) {
+    const maxRuns = 128;
+    const maxValues = 64;
+    const maxMaterialBytes = 64 * 1024;
+    const boundedSnapshot = sql`case when octet_length(coalesce((${heartbeatRuns.contextSnapshot}->'paperclipSecretRedactions')::text, '')) <= 16384
+      then ${registrySnapshot} else null end`;
+    const rowsById = new Map<string, { contextSnapshot: unknown }>();
+    for (const [binding, order] of [
+      [sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`, desc(heartbeatRuns.createdAt)],
+      [sql`${heartbeatRuns.contextSnapshot}->'paperclipIssue'->>'id' = ${issueId}`, sql`${heartbeatRuns.createdAt} desc nulls last`],
+    ]) {
+      const rows = await db.select({ id: heartbeatRuns.id, contextSnapshot: boundedSnapshot }).from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.companyId, companyId), binding))
+        .orderBy(order).limit(maxRuns + 1);
+      if (rows.length > maxRuns || rows.some(row => row.contextSnapshot === null)) throw new Error("Task notification redaction budget exceeded");
+      for (const row of rows) rowsById.set(row.id, row);
+      if (rowsById.size > maxRuns) throw new Error("Task notification redaction budget exceeded");
+    }
+    const rows = [...rowsById.values()];
+    const entries = new Map(rows.flatMap(row => registryEntries(row.contextSnapshot)).map(entry => [entryKey(entry), entry]));
+    if (entries.size > maxValues || [...entries.values()].reduce((bytes, entry) => bytes + Buffer.byteLength(JSON.stringify(entry.material)), 0) > maxMaterialBytes) {
+      throw new Error("Task notification redaction budget exceeded");
+    }
+    return valuesForRuns(rows);
+  }
+
   return {
     redactionValuesForRun: async (companyId: string, runId: string) => valuesForRuns(await db
       .select({ contextSnapshot: registrySnapshot }).from(heartbeatRuns)
       .where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId)))),
-    register: async (companyId: string, runId: string, value: string) => {
-      await db.transaction(async (tx) => {
-        const row = await tx.select({ contextSnapshot: heartbeatRuns.contextSnapshot })
-          .from(heartbeatRuns)
-          .where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId)))
-          .for("update")
-          .then((rows) => rows[0] ?? null);
-        if (!row) throw new Error("Heartbeat run redaction registration failed");
-        const valueMac = secretValueMac("run-redaction", runId, value);
-        const existing = registryEntries(row.contextSnapshot);
-        if (existing.some((entry) => entry.valueMac === valueMac)) return;
-        // Entries without a MAC (old format) cannot be matched by key: compare the resolved value.
-        for (const entry of existing) {
-          if (entry.valueMac) continue;
-          const resolvedValue = await provider.resolveVersion({ material: entry.material, externalRef: null }).catch(() => null);
-          if (resolvedValue === value) return;
-        }
-        const prepared = await provider.createSecret({ value });
-        const entry: RegistryEntry = { valueMac, material: prepared.material };
-        const contextSnapshot = asRecord(row.contextSnapshot) ?? {};
-        const currentEntries = Array.isArray(contextSnapshot[REGISTRY_KEY])
-          ? contextSnapshot[REGISTRY_KEY]
-          : [];
-        await tx.update(heartbeatRuns)
-          .set({
-            contextSnapshot: { ...contextSnapshot, [REGISTRY_KEY]: [...currentEntries, entry] },
-            updatedAt: new Date(),
-          })
-          .where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId)));
-      });
-    },
+    register: (companyId: string, runId: string, value: string) =>
+      registerEncryptedValues(db, REGISTRY_KEY, companyId, runId, [value]),
     redactForRuns: async <T extends { id: string }>(companyId: string, runs: T[], viewerUserId: string | null = null): Promise<T[]> => {
       if (runs.length === 0) return [];
       const rows = await db.select({ id: heartbeatRuns.id, contextSnapshot: registrySnapshot, credentialConnectionName: credentialAccessConnectionNameSql(viewerUserId) })
@@ -158,13 +238,19 @@ export function createRunSecretRedactionRegistry(db: Db) {
       })));
       return runs.map((run) => {
         const disclosure = valuesByRun.get(run.id);
-        return redactRegisteredSecretValues(run, disclosure?.values ?? [], disclosure?.credentialConnectionName ?? null);
+        return redactRegisteredSecretValues(withoutSqlRunError(run), disclosure?.values ?? [], disclosure?.credentialConnectionName ?? null);
       });
+    },
+    redactorForRun: async (companyId: string, runId: string, viewerUserId: string | null = null) => {
+      const disclosure = await valuesForRun(companyId, runId, viewerUserId);
+      return <T>(value: T): T => redactRegisteredSecretValues(withoutSqlRunError(value), disclosure.values, disclosure.credentialConnectionName);
     },
     redactForRun: async <T>(companyId: string, runId: string, value: T, viewerUserId: string | null = null): Promise<T> => {
       const disclosure = await valuesForRun(companyId, runId, viewerUserId);
-      return redactRegisteredSecretValues(value, disclosure.values, disclosure.credentialConnectionName);
+      return redactRegisteredSecretValues(withoutSqlRunError(value), disclosure.values, disclosure.credentialConnectionName);
     },
+    redactForIssueNotification: async <T>(companyId: string, issueId: string, value: T): Promise<T> =>
+      redactRegisteredSecretValues(value, await notificationValuesForIssue(companyId, issueId)),
     redactForIssue: async <T>(companyId: string, issueId: string, value: T): Promise<T> =>
       redactRegisteredSecretValues(value, await valuesForIssue(companyId, issueId)),
   };

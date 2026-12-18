@@ -332,7 +332,7 @@ describeEmbeddedPostgres("plugin-loader install/reinstall capability gate", () =
     const loader = makeLoader(gateway);
     await loader.installPlugin({ localPath: pkg });
     const pluginId = filed[0]!.pluginId;
-    const lifecycle = pluginLifecycleManager(db, loader);
+    const lifecycle = pluginLifecycleManager(db, { loader });
     await expect(lifecycle.enable(pluginId)).rejects.toThrow(/upgrade_pending/);
     const r = await row(pluginId);
     expect(r?.status).toBe("upgrade_pending");
@@ -350,7 +350,7 @@ describeEmbeddedPostgres("plugin-loader install/reinstall capability gate", () =
     expect(filed[0]).toMatchObject({ packagePath: newPkg });
     expect((await row(pluginId))?.packagePath).toBe(oldPkg);
 
-    const lifecycle = pluginLifecycleManager(db, loader);
+    const lifecycle = pluginLifecycleManager(db, { loader });
     await expect(lifecycle.enable(pluginId)).rejects.toThrow(/upgrade_pending/);
     expect((await row(pluginId))?.packagePath).toBe(oldPkg);
     expect((await row(pluginId))?.status).toBe("upgrade_pending");
