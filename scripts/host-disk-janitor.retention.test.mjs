@@ -398,3 +398,30 @@ test("PLA-14801: a failed create writes no receipt; a corrupt receipt does not b
   assert.equal(existsSync(path.join(state, CONFIG.REFILL_ISSUE_RECEIPT_FILE)), false, "disk alarm path writes no receipt");
   rmSync(state, { recursive: true });
 });
+
+test("PLA-14801: the rise window ends at the measurement time, not at the run start", () => {
+  const cfg = { ...CONFIG, STATE_DIR: mkdtempSync(path.join(os.tmpdir(), "janitor-state-")) };
+  const runStart = Date.parse("2026-12-17T02:00:00Z");
+  const measured = Date.parse("2026-12-17T02:40:00Z");
+  // the one previous sample (Dec 16 02:30) is inside 24 h of the run start but older than 24 h at the later reading
+  const samples = [{ ts: "2026-12-16T02:30:00Z", usePercent: 70 }];
+  const bySummary = {};
+  const viaRunStart = runRefillWatch(bySummary, { nowMs: runStart, usePercent: 80, samples, config: cfg, sizeFn: () => 0, mtimeFn: () => runStart });
+  assert.equal(viaRunStart.diskRise.flagged, true, "sanity: inside the window from the run start");
+  const late = runRefillWatch({}, { nowMs: runStart, measuredAtMs: measured + 60 * 60e3, usePercent: 80, samples, config: cfg, sizeFn: () => 0, mtimeFn: () => runStart });
+  assert.equal(late.diskRise.flagged, false, "the window follows measuredAtMs: the 02:30 sample is older than 24 h at 03:40");
+  rmSync(cfg.STATE_DIR, { recursive: true });
+});
+
+test("PLA-14801: the creation receipt carries the day of the call, so a run that crosses midnight is not mis-dated", async () => {
+  const state = mkdtempSync(path.join(os.tmpdir(), "janitor-state-"));
+  const cfg = { ...CONFIG, STATE_DIR: state };
+  const cred = { apiBase: "http://x", token: "t" };
+  const f = fakeFetch(null);
+  // the caller passes the time of the filing call (the day after the run start)
+  await fileDiskAlarmIssue({ usePercent: 80, threshold: 85, companyId: "c", credential: cred, fetchImpl: f.impl, config: cfg, nowMs: Date.UTC(2026, 11, 18, 0, 20), marker: CONFIG.REFILL_ISSUE_TITLE_MARKER, receiptFile: CONFIG.REFILL_ISSUE_RECEIPT_FILE });
+  assert.equal(JSON.parse(readFileSync(path.join(state, CONFIG.REFILL_ISSUE_RECEIPT_FILE), "utf8")).day, "2026-12-18");
+  const src = readFileSync(new URL("./host-disk-janitor.mjs", import.meta.url), "utf8");
+  assert.match(src, /nowMs: Date\.now\(\),\n\s+config,\n\s+marker: config\.REFILL_ISSUE_TITLE_MARKER/, "run() passes the filing time, not the run start, to the refill filing");
+  rmSync(state, { recursive: true });
+});

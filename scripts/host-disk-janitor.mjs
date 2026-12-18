@@ -1988,10 +1988,11 @@ export function recordDiskSample(config, nowMs, usePercent) {
 }
 
 /** Runs the three report-only checks and stores the result in summary.refillWatch. */
-export function runRefillWatch(summary, { nowMs = Date.now(), config = CONFIG, usePercent = null, samples = null, sizeFn = null, mtimeFn = newestLeafMtimeMs } = {}) {
+export function runRefillWatch(summary, { nowMs = Date.now(), measuredAtMs = null, config = CONFIG, usePercent = null, samples = null, sizeFn = null, mtimeFn = newestLeafMtimeMs } = {}) {
   const work = checkWorkDirsOverBudget({ nowMs, config, mtimeFn, ...(sizeFn ? { sizeFn } : {}) });
   const backups = checkBackupsGrowth({ config, ...(sizeFn ? { sizeFn } : {}) });
-  const diskRise = checkRootDiskRise({ usePercent, nowMs, samples: samples || loadDiskSamples(config), config });
+  // The rise window ends at the time of the df reading, not at the run start (PLA-14801).
+  const diskRise = checkRootDiskRise({ usePercent, nowMs: Number.isFinite(measuredAtMs) ? measuredAtMs : nowMs, samples: samples || loadDiskSamples(config), config });
   const findings = [];
   for (const w of work.findings) findings.push(`~/work/${w.name}: ${bytesToHuman(w.sizeBytes)}, untouched ${w.ageDays}d, no ${config.KEEP_MARKER_NAME}`);
   if (backups.tooMany) findings.push(`backups dir holds ${backups.recognizedCount} recognized dumps (max ${backups.maxCount})`);
@@ -2735,7 +2736,7 @@ export async function run({
 
   // -- refill watch (PLA-14720): REPORT-ONLY. Never deletes; --apply only files/bumps one issue. --
   {
-    const rw = runRefillWatch(summary, { nowMs, config, usePercent: summary.diskAlarm.usePercent });
+    const rw = runRefillWatch(summary, { nowMs, measuredAtMs: Date.parse(summary.diskAlarm.measuredAt), config, usePercent: summary.diskAlarm.usePercent });
     rw.issue = null;
     if (rw.findings.length) {
       if (!apply) {
@@ -2751,7 +2752,8 @@ export async function run({
               threshold: config.DISK_ALARM_THRESHOLD_PCT,
               companyId: config.DISK_ALARM_COMPANY_ID,
               credential,
-              nowMs,
+              // creation time, not the run start: the receipt day and the daily-bump day must be the day of the call (PLA-14801)
+              nowMs: Date.now(),
               config,
               marker: config.REFILL_ISSUE_TITLE_MARKER,
               title: `${config.REFILL_ISSUE_TITLE_MARKER} disk can refill silently: ${rw.findings.length} finding(s) (report-only)`,
