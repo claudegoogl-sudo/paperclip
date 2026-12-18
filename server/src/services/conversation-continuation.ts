@@ -93,13 +93,38 @@ export function conversationRecoveryActionPredicate() {
 }
 
 /** OS liveness probes do not signal or stop the process. Unknown ownership holds. */
-function processMayBeAlive(pid: number): boolean {
+function processMayBeAlive(pid: number, kill: (pid: number, signal: 0) => unknown = process.kill): boolean {
   try {
-    process.kill(pid, 0);
+    kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    const code = (error as NodeJS.ErrnoException).code;
+    // EPERM on a process GROUP means no member accepts our signal: the group
+    // belongs to another user. The provider process was started by this user,
+    // so a group of another user is a reused id, not the previous owner. A
+    // single pid that answers EPERM still exists and stays conservative.
+    if (code === "EPERM" && pid < 0) return false;
+    return code !== "ESRCH";
   }
+}
+
+/** A provider process group is led by the process it was started as, so its id
+ * equals the leader pid. A recycled group id has a leader with another start
+ * time. A missing or unreadable leader proves nothing: members of the original
+ * group can outlive the leader, so the hold stays. */
+export async function processGroupMayBeAlive(
+  processGroupId: number,
+  expected: { processPid: number | null; processStartedAt: Date | null },
+  deps: {
+    kill?: (pid: number, signal: 0) => unknown;
+    readStartedAt?: (pid: number) => Promise<string | Date | null>;
+  } = {},
+): Promise<boolean> {
+  if (!processMayBeAlive(-processGroupId, deps.kill)) return false;
+  if (!expected.processStartedAt || expected.processPid !== processGroupId) return true;
+  const observed = await (deps.readStartedAt ?? readProcessStartedAt)(processGroupId).catch(() => null);
+  if (observed && new Date(observed).getTime() !== expected.processStartedAt.getTime()) return false;
+  return true;
 }
 
 /** A terminal conversation row does not prove that its execution authority ended.
@@ -158,7 +183,7 @@ export async function getConversationOwnershipBlocker(db: Db, companyId: string,
       const observed = await readProcessStartedAt(run.processPid!).catch(() => null);
       if (observed && new Date(observed).getTime() !== run.processStartedAt.getTime()) pidAlive = false;
     }
-    const groupAlive = run.processGroupId !== null && processMayBeAlive(-run.processGroupId);
+    const groupAlive = run.processGroupId !== null && await processGroupMayBeAlive(run.processGroupId, run);
     if (pidAlive || groupAlive || leaseHeld) {
       return {
         runId: run.id,

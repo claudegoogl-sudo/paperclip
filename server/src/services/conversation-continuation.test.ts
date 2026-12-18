@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { agents, companies, createDb, heartbeatRuns, issues, issueRecoveryActions, type Db } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
-import { conversationRecoveryActionPredicate, getConversationOwnershipBlocker } from "./conversation-continuation.js";
+import { conversationRecoveryActionPredicate, getConversationOwnershipBlocker, processGroupMayBeAlive } from "./conversation-continuation.js";
 import { deliverExecutionStatuses } from "./execution-status-delivery.js";
 
 const support = await getEmbeddedPostgresTestSupport();
@@ -77,5 +77,40 @@ describePostgres("execution identity query contracts", () => {
     expect(result.delivered).toBe(expected.size);
     expect(seen).toEqual(expected);
     expect(await deliverExecutionStatuses(db, { publish: () => { throw new Error("duplicate delivery"); } })).toEqual({ scanned: 0, delivered: 0 });
+  });
+});
+
+describe("processGroupMayBeAlive", () => {
+  const started = new Date("2026-12-16T10:00:00.000Z");
+  const errno = (code: string) => Object.assign(new Error(code), { code });
+  const alive = () => undefined;
+  const gone = () => { throw errno("ESRCH"); };
+  const foreignGroup = () => { throw errno("EPERM"); };
+
+  it("holds while the group exists and its leader has the recorded start time", async () => {
+    expect(await processGroupMayBeAlive(4100, { processPid: 4100, processStartedAt: started },
+      { kill: alive, readStartedAt: async () => started.toISOString() })).toBe(true);
+  });
+  it("releases a group id that no process uses", async () => {
+    expect(await processGroupMayBeAlive(4100, { processPid: 4100, processStartedAt: started }, { kill: gone })).toBe(false);
+  });
+  it("releases a reused group id: the leader started at another time", async () => {
+    const kill = vi.fn(alive);
+    expect(await processGroupMayBeAlive(4100, { processPid: 4100, processStartedAt: started },
+      { kill, readStartedAt: async () => new Date(started.getTime() + 60_000).toISOString() })).toBe(false);
+    expect(kill).toHaveBeenCalledWith(-4100, 0);
+  });
+  it("does not count EPERM on a group as alive: the group belongs to another user", async () => {
+    expect(await processGroupMayBeAlive(4100, { processPid: 4100, processStartedAt: null }, { kill: foreignGroup })).toBe(false);
+  });
+  it("keeps the hold when the leader is gone or unreadable: members of the original group may live", async () => {
+    const expected = { processPid: 4100, processStartedAt: started };
+    expect(await processGroupMayBeAlive(4100, expected, { kill: alive, readStartedAt: async () => null })).toBe(true);
+    expect(await processGroupMayBeAlive(4100, expected, { kill: alive, readStartedAt: async () => { throw new Error("unreadable"); } })).toBe(true);
+  });
+  it("makes no start-time claim when the group id is not the recorded pid", async () => {
+    const readStartedAt = vi.fn(async () => new Date(0).toISOString());
+    expect(await processGroupMayBeAlive(4100, { processPid: 4200, processStartedAt: started }, { kill: alive, readStartedAt })).toBe(true);
+    expect(readStartedAt).not.toHaveBeenCalled();
   });
 });

@@ -62,6 +62,7 @@ import { taskChatRetrySourceCleanupPending } from "../chat-channels/task-retry-a
 import { validateNativeWorkspaceReconstruction } from "../native-runtime/native-workspace-reconstruction.js";
 import { isConversationAdapter } from "../conversation-continuation.js";
 import { recordExecutionWait } from "../execution-wait.js";
+import { isDeferrableHandoffWake, resumeDeferredHandoffWakes, saveDeferredHandoffWake } from "./handoff-wake-deferral.js";
 import {
   getNativeReviewAssignment,
   readNativeReviewAssignmentContext,
@@ -1795,6 +1796,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   async function resumeDeferredExecutionReceipts(scope: DeferredReceiptRecoveryOptions = {}) {
     if ((await getSchedulingSuppression()).suppressed) return;
     await resumeExecutionWaitComments(scope);
+    await resumeDeferredHandoffWakes(db, enqueueWakeup as Parameters<typeof resumeDeferredHandoffWakes>[1], scope);
     const cutoff = await getWorktreeExecutionCutoff();
     const pendingInterrupts = await db.select({ id: agentWakeupRequests.id, companyId: agentWakeupRequests.companyId })
       .from(agentWakeupRequests).innerJoin(companies, eq(companies.id, agentWakeupRequests.companyId))
@@ -3607,7 +3609,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           let continuationWait = { reason: "execution_recovery", message: "Waiting for execution recovery. Your message is saved." };
           let continuationBlocked = false;
           const deferBlockedExecution = async (
-            executionBlocker: Pick<NonNullable<Awaited<ReturnType<typeof getExecutionBlocker>>>, "recoveryActionId" | "cause" | "nextAction">,
+            executionBlocker: Pick<NonNullable<Awaited<ReturnType<typeof getExecutionBlocker>>>, "recoveryActionId" | "cause" | "nextAction"> & { runId?: string | null },
           ) => {
             if (caseRequest) waitForCaseAdmission("execution_reconciliation_required", executionBlocker.nextAction);
             opts.issueStateGuard?.onExecutionDeferred?.(executionBlocker.cause);
@@ -3637,6 +3639,24 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 requestedByActorType: opts.requestedByActorType ?? null,
                 requestedByActorId: opts.requestedByActorId ?? null,
                 idempotencyKey: opts.idempotencyKey ?? null,
+              });
+            } else if (isDeferrableHandoffWake(reason, executionBlocker.cause)) {
+              // A handoff cancels the previous run at once, but its provider
+              // process can outlive that cancel by seconds. Keep the wake as a
+              // deferred receipt; resumeDeferredHandoffWakes re-dispatches it
+              // after the process is gone (never a terminal skip).
+              await saveDeferredHandoffWake(tx as unknown as Db, {
+                issueId: issue.id, condition, blocker: executionBlocker,
+                issueStateGuard: issueStateGuard && issueStateGuard.monitorNextCheckAt === undefined
+                  ? { statuses: issueStateGuard.statuses, assigneeAgentId: issueStateGuard.assigneeAgentId } : null,
+                payload: { ...payload, [DEFERRED_WAKE_CONTEXT_KEY]: enrichedContextSnapshot },
+                request: {
+                  ...durableReceiptFields,
+                  companyId: agent.companyId, agentId, source, triggerDetail, reason,
+                  requestedByActorType: opts.requestedByActorType ?? null,
+                  requestedByActorId: opts.requestedByActorId ?? null,
+                  idempotencyKey: opts.idempotencyKey ?? null,
+                },
               });
             } else {
               await recordExecutionWait(tx as unknown as Db, {
