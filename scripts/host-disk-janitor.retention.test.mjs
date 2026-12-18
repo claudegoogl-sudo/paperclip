@@ -237,7 +237,7 @@ test("disk samples: record, trim to 3 d, seed from last-run.json, survive a corr
   const cfg = { ...CONFIG, STATE_DIR: state };
   const now = Date.parse("2026-12-17T02:00:00Z");
   assert.deepEqual(loadDiskSamples(cfg), []);
-  writeFileSync(path.join(state, "last-run.json"), JSON.stringify({ timestamp: "2026-12-16T02:00:05.000Z", diskAlarm: { usePercent: 80 } }));
+  writeFileSync(path.join(state, "last-run.json"), JSON.stringify({ timestamp: "2026-12-16T02:00:05.000Z", diskAlarm: { usePercent: 80, measuredAt: "2026-12-16T02:00:05.000Z" } }));
   assert.deepEqual(loadDiskSamples(cfg), [{ ts: "2026-12-16T02:00:05.000Z", usePercent: 80 }]);
   assert.equal(checkRootDiskRise({ usePercent: 85, nowMs: now, samples: loadDiskSamples(cfg) }).flagged, true, "last-run.json seeds the baseline");
   writeFileSync(path.join(state, cfg.REFILL_SAMPLES_FILE), JSON.stringify([{ ts: "2026-12-10T00:00:00Z", usePercent: 50 }, { ts: "2026-12-16T20:00:00Z", usePercent: 81 }]));
@@ -336,4 +336,65 @@ test("boundedDuBytes: niced du returns the tree size; missing dir gives null", (
   assert.ok(n >= 200 * 1024 && n < 1024 * 1024, `size ${n}`);
   assert.equal(boundedDuBytes(path.join(dir, "missing"), 60000), null);
   rmSync(dir, { recursive: true });
+});
+
+test("PLA-14801: last-run.json seeds the baseline only from the measurement time, never from the run start", () => {
+  const state = mkdtempSync(path.join(os.tmpdir(), "janitor-state-"));
+  const cfg = { ...CONFIG, STATE_DIR: state };
+  // run started 02:00, df was read 02:40: the seed must carry 02:40
+  writeFileSync(path.join(state, "last-run.json"), JSON.stringify({ timestamp: "2026-12-16T02:00:00.000Z", diskAlarm: { usePercent: 80, measuredAt: "2026-12-16T02:40:00.000Z" } }));
+  assert.deepEqual(loadDiskSamples(cfg), [{ ts: "2026-12-16T02:40:00.000Z", usePercent: 80 }]);
+  // no recorded measurement time (older file, or df failed): no seed at all
+  writeFileSync(path.join(state, "last-run.json"), JSON.stringify({ timestamp: "2026-12-16T02:00:00.000Z", diskAlarm: { usePercent: 80 } }));
+  assert.deepEqual(loadDiskSamples(cfg), []);
+  writeFileSync(path.join(state, "last-run.json"), JSON.stringify({ timestamp: "2026-12-16T02:00:00.000Z", diskAlarm: { usePercent: 80, measuredAt: "not a date" } }));
+  assert.deepEqual(loadDiskSamples(cfg), []);
+  writeFileSync(path.join(state, "last-run.json"), JSON.stringify({ timestamp: "2026-12-16T02:00:00.000Z", diskAlarm: { usePercent: null, measuredAt: null } }));
+  assert.deepEqual(loadDiskSamples(cfg), []);
+  rmSync(state, { recursive: true });
+});
+
+test("PLA-14801: one refill issue per UTC day even when it was closed; next day files again", async () => {
+  const state = mkdtempSync(path.join(os.tmpdir(), "janitor-state-"));
+  const cfg = { ...CONFIG, STATE_DIR: state };
+  const cred = { apiBase: "http://x", token: "t" };
+  const args = (f, nowMs) => ({ usePercent: 80, threshold: 85, companyId: "c", credential: cred, fetchImpl: f.impl, config: cfg, nowMs, marker: CONFIG.REFILL_ISSUE_TITLE_MARKER, title: "[host-disk-refill-watch] t", description: "d", dailyBody: "b", priority: "medium", receiptFile: CONFIG.REFILL_ISSUE_RECEIPT_FILE });
+  const morning = Date.UTC(2026, 11, 17, 8);
+  const f1 = fakeFetch(null);
+  const r1 = await fileDiskAlarmIssue(args(f1, morning));
+  assert.equal(r1.created, true);
+  assert.equal(JSON.parse(readFileSync(path.join(state, CONFIG.REFILL_ISSUE_RECEIPT_FILE), "utf8")).day, "2026-12-17");
+  // the issue is closed; the open-issue search returns nothing; same UTC day rerun
+  const f2 = fakeFetch(null);
+  const r2 = await fileDiskAlarmIssue(args(f2, Date.UTC(2026, 11, 17, 20)));
+  assert.equal(r2.created, false);
+  assert.match(r2.reason, /already filed today/);
+  assert.equal(r2.identifier, "PLA-1");
+  assert.equal(f2.calls.filter((c) => c.method === "POST").length, 0, "no second issue");
+  // next UTC day: files again and the receipt moves
+  const f3 = fakeFetch(null);
+  const r3 = await fileDiskAlarmIssue(args(f3, Date.UTC(2026, 11, 18, 0, 1)));
+  assert.equal(r3.created, true);
+  assert.equal(JSON.parse(readFileSync(path.join(state, CONFIG.REFILL_ISSUE_RECEIPT_FILE), "utf8")).day, "2026-12-18");
+  rmSync(state, { recursive: true });
+});
+
+test("PLA-14801: a failed create writes no receipt; a corrupt receipt does not block filing; the alarm path has no receipt", async () => {
+  const state = mkdtempSync(path.join(os.tmpdir(), "janitor-state-"));
+  const cfg = { ...CONFIG, STATE_DIR: state };
+  const cred = { apiBase: "http://x", token: "t" };
+  const now = Date.UTC(2026, 11, 17, 8);
+  const failing = { impl: async (url, opts = {}) => ((opts.method || "GET") === "POST" ? { ok: false, status: 500, json: async () => ({}) } : { ok: true, status: 200, json: async () => [] }) };
+  const rf = await fileDiskAlarmIssue({ usePercent: 80, threshold: 85, companyId: "c", credential: cred, fetchImpl: failing.impl, config: cfg, nowMs: now, marker: CONFIG.REFILL_ISSUE_TITLE_MARKER, receiptFile: CONFIG.REFILL_ISSUE_RECEIPT_FILE });
+  assert.equal(rf.created, false);
+  assert.equal(existsSync(path.join(state, CONFIG.REFILL_ISSUE_RECEIPT_FILE)), false, "no receipt after a failed create");
+  writeFileSync(path.join(state, CONFIG.REFILL_ISSUE_RECEIPT_FILE), "{not json");
+  const f = fakeFetch(null);
+  const ok = await fileDiskAlarmIssue({ usePercent: 80, threshold: 85, companyId: "c", credential: cred, fetchImpl: f.impl, config: cfg, nowMs: now, marker: CONFIG.REFILL_ISSUE_TITLE_MARKER, receiptFile: CONFIG.REFILL_ISSUE_RECEIPT_FILE });
+  assert.equal(ok.created, true);
+  rmSync(path.join(state, CONFIG.REFILL_ISSUE_RECEIPT_FILE));
+  const fa = fakeFetch(null);
+  await fileDiskAlarmIssue({ usePercent: 91, threshold: 85, companyId: "c", credential: cred, fetchImpl: fa.impl, config: cfg, nowMs: now });
+  assert.equal(existsSync(path.join(state, CONFIG.REFILL_ISSUE_RECEIPT_FILE)), false, "disk alarm path writes no receipt");
+  rmSync(state, { recursive: true });
 });

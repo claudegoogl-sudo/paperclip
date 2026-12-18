@@ -317,6 +317,7 @@ export const CONFIG = {
   REFILL_DISK_WINDOW_MS: DAY_MS,              // ... within this window
   REFILL_SAMPLES_KEEP_MS: 3 * DAY_MS,         // samples older than this are dropped from the state file
   REFILL_DU_TIMEOUT_MS: 20 * 60 * 1000,       // one `du` per ~/work dir; over this the dir is listed as "size unknown", not flagged
+  REFILL_ISSUE_RECEIPT_FILE: "refill-issue-receipt.json", // in STATE_DIR: {day (UTC), identifier}; one refill issue per UTC day even if it was closed
   REFILL_SAMPLES_FILE: "disk-samples.json",   // in STATE_DIR: [{ts (ISO), usePercent}]
   REFILL_ISSUE_TITLE_MARKER: "[host-disk-refill-watch]",
 
@@ -1708,6 +1709,11 @@ export async function fileDiskAlarmIssue({
   description: descriptionOverride = null,
   dailyBody: dailyBodyOverride = null,
   priority = "high",
+  // PLA-14801: name of a state file (in config.STATE_DIR) that records the
+  // UTC day of the last CREATE. The open-issue search cannot see an issue that
+  // was closed the same day, so without the receipt a rerun would create a
+  // second one. Default null keeps the disk-alarm behavior unchanged.
+  receiptFile = null,
 }) {
   const assignee = config.DISK_ALARM_ASSIGNEE_AGENT_ID;
   const createUrl = `${credential.apiBase}/api/companies/${companyId}/issues`;
@@ -1776,6 +1782,14 @@ export async function fileDiskAlarmIssue({
     return result;
   }
 
+  if (receiptFile) {
+    const day = new Date(nowMs).toISOString().slice(0, 10);
+    const receipt = readCreationReceipt(config, receiptFile);
+    if (receipt && receipt.day === day) {
+      return { created: false, reason: "already filed today (receipt)", identifier: receipt.identifier };
+    }
+  }
+
   const title = titleOverride !== null ? titleOverride : `${marker} host disk usage at ${usePercent}% (threshold ${threshold}%)`;
   const description = descriptionOverride !== null ? descriptionOverride : [
     `Automated alarm from scripts/host-disk-janitor.mjs.`,
@@ -1794,7 +1808,30 @@ export async function fileDiskAlarmIssue({
     return { created: false, reason: `issue creation failed: HTTP ${resp.status}` };
   }
   const created = await resp.json();
-  return { created: true, identifier: created.identifier || created.id, assigneeAgentId: assignee };
+  const identifier = created.identifier || created.id;
+  if (receiptFile) writeCreationReceipt(config, receiptFile, new Date(nowMs).toISOString().slice(0, 10), identifier);
+  return { created: true, identifier, assigneeAgentId: assignee };
+}
+
+/** Last creation receipt from the state dir, or null. Never throws. */
+export function readCreationReceipt(config, file) {
+  try {
+    const r = JSON.parse(readFileSync(path.join(config.STATE_DIR, file), "utf8"));
+    return r && typeof r.day === "string" ? r : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Best effort: a failed write only means a later same-day rerun may file again. */
+export function writeCreationReceipt(config, file, day, identifier) {
+  try {
+    mkdirSync(config.STATE_DIR, { recursive: true });
+    writeFileSync(path.join(config.STATE_DIR, file), JSON.stringify({ day, identifier: identifier ?? null }));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1908,7 +1945,11 @@ export function checkRootDiskRise({ usePercent, nowMs = Date.now(), samples = []
   };
 }
 
-/** Samples from the janitor state dir; last-run.json seeds a fresh file. Never throws. */
+/**
+ * Samples from the janitor state dir; last-run.json seeds a fresh file. Never throws.
+ * The seed uses diskAlarm.measuredAt (when df was read). summary.timestamp is the
+ * run START and can be far from the reading, so it is never used (PLA-14801).
+ */
 export function loadDiskSamples(config = CONFIG) {
   const out = [];
   try {
@@ -1919,8 +1960,9 @@ export function loadDiskSamples(config = CONFIG) {
   }
   try {
     const last = JSON.parse(readFileSync(path.join(config.STATE_DIR, "last-run.json"), "utf8"));
-    if (last && typeof last.timestamp === "string" && last.diskAlarm && typeof last.diskAlarm.usePercent === "number") {
-      out.push({ ts: last.timestamp, usePercent: last.diskAlarm.usePercent });
+    const d = last && last.diskAlarm;
+    if (d && typeof d.measuredAt === "string" && Number.isFinite(Date.parse(d.measuredAt)) && typeof d.usePercent === "number") {
+      out.push({ ts: d.measuredAt, usePercent: d.usePercent });
     }
   } catch {
     // no previous full run
@@ -2658,6 +2700,7 @@ export async function run({
   // -- disk alarm --
   {
     let disk;
+    const measuredAt = new Date().toISOString(); // PLA-14801: time of the df reading, not the run start
     try {
       disk = checkDiskUsage(config.DISK_ALARM_PATH);
     } catch (err) {
@@ -2682,6 +2725,7 @@ export async function run({
     }
     summary.diskAlarm = {
       usePercent: disk.usePercent,
+      measuredAt: disk.usePercent === null ? null : measuredAt,
       threshold: config.DISK_ALARM_THRESHOLD_PCT,
       alarmed,
       wouldFileIssue: alarmed && !apply,
@@ -2714,6 +2758,7 @@ export async function run({
               description: refillIssueBody(rw, { usePercent: summary.diskAlarm.usePercent }),
               dailyBody: refillIssueBody(rw, { usePercent: summary.diskAlarm.usePercent }),
               priority: "medium",
+              receiptFile: config.REFILL_ISSUE_RECEIPT_FILE,
             });
           } catch (err) {
             rw.issue = { created: false, reason: `issue filing failed: ${String(err.message).slice(0, 200)}` };
