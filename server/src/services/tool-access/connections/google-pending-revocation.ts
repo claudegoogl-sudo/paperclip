@@ -124,12 +124,13 @@ export async function tokenInLiveUse(
 ): Promise<boolean> {
   const pageSize = Math.max(1, Math.floor(candidateLimit));
   const selectedVersion = sql`case when ref.value->>'versionSelector' ~ '^[0-9]+$' then (ref.value->>'versionSelector')::integer else secret.latest_version end`;
-  let cursor: { secretId: string; valueSha256: string } | null = null;
+  type Candidate = { secretId: string; valueSha256: string };
+  let cursor: Candidate | null = null;
   for (;;) {
     const afterCursor = cursor
       ? sql`and (secret.id, version.value_sha256) > (${cursor.secretId}::uuid, ${cursor.valueSha256})`
       : sql``;
-    const rows = await db.execute<{ secretId: string; valueSha256: string }>(sql`
+    const rows: Candidate[] = await db.execute<Candidate>(sql`
       with live_refs as (
         select live_grant.credential_secret_refs as refs from ${connectionGrants} live_grant
           where live_grant.company_id = ${companyId}::uuid and live_grant.status <> 'revoked'
@@ -151,7 +152,7 @@ export async function tokenInLiveUse(
       limit ${pageSize}`);
     if (rows.some((row) => secretValueMacMatches("value", row.secretId, token, row.valueSha256))) return true;
     if (rows.length < pageSize) return false;
-    const last = rows[rows.length - 1]!;
+    const last: Candidate = rows[rows.length - 1]!;
     cursor = { secretId: last.secretId, valueSha256: last.valueSha256 };
   }
 }
