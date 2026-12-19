@@ -27,8 +27,17 @@ const repoRoot = resolve(scriptDir, "..", "..");
 // One distinctive, added-by-the-patch literal per patched bundled dependency.
 // `test(tarballEntryReader)` receives the bundled dep's directory inside the
 // extracted package and must throw if the patch content is missing.
-const PATCH_MARKERS = {
+export const PATCH_MARKERS = {
   acpx: (readEntry, listEntries) => {
+    // acpx 0.22 (server, adapter-utils after the v2026.1207.0 sync) carries the
+    // fork behaviour as stock hooks plus patches/acpx@0.22.0.patch; its marker
+    // is the `requestExtension` hook that the patch adds to dist/runtime.js.
+    // The live-checkpoint chunk below only exists in the 0.12.0 line.
+    const acpxVersion = JSON.parse(readEntry("package.json")).version;
+    if (acpxVersion === "0.22.0") {
+      if (!readEntry("dist/runtime.js").includes("requestExtension")) throw new Error("bundled acpx@0.22.0 dist/runtime.js is missing the requestExtension patch marker (pristine registry copy?)");
+      return;
+    }
     // The persisted-key-policy exemption that fixes the fork.37
     // claude_local ensure_session outage (sessionOptions.env). The chunk file
     // name carries a content hash that changes per acpx release, so find it.

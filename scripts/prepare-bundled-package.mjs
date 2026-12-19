@@ -411,6 +411,14 @@ export function copyPackageMetadata(sourceDir, destinationDir, rootDir = repoRoo
   }
 }
 
+// acpx version -> a string the patched dist/runtime.js must contain. 0.12.0 stays
+// for the fork-owned adapter-acpx-local (patches/acpx@0.12.0.patch); the release
+// build failed at staging when the table only listed 0.22.0.
+export const ACPX_PATCH_MARKERS = {
+  "0.12.0": "onAgentStderr",
+  "0.22.0": "requestExtension",
+};
+
 export function prepareBundledPackage(sourceDir, destinationDir, { sourceRoot = repoRoot } = {}) {
 
   const sourcePackagePath = resolve(sourceDir, "package.json");
@@ -458,9 +466,7 @@ export function prepareBundledPackage(sourceDir, destinationDir, { sourceRoot = 
     const acpxPackage = JSON.parse(
       readFileSync(resolve(destinationDir, "node_modules/acpx/package.json"), "utf8"),
     );
-    const expectedPatchMarker = {
-      "0.22.0": "requestExtension",
-    }[acpxPackage.version];
+    const expectedPatchMarker = ACPX_PATCH_MARKERS[acpxPackage.version];
     const acpxRuntime = readFileSync(
       resolve(destinationDir, "node_modules/acpx/dist/runtime.js"),
       "utf8",
