@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { bundledReleasePackages, tarballNameFor } from "./stage-bundled-packages.mjs";
-import { checkBundledTarballs } from "./gate-bundled-tarballs.mjs";
+import { PATCH_MARKERS, checkBundledTarballs } from "./gate-bundled-tarballs.mjs";
 import { copyPackageMetadata, createBundledInstallManifest, prepareBundledPackage } from "../prepare-bundled-package.mjs";
 
 const repoRoot = join(new URL("..", import.meta.url).pathname, "..");
@@ -380,4 +380,21 @@ test("the gate lists a tarball whose entry listing exceeds the default spawnSync
   };
   const { violations } = checkBundledTarballs({ repoRoot: root, outDir, version: "9.9.9-test", markers });
   assert.deepEqual(violations, []);
+});
+
+test("the real acpx gate marker is version-aware: 0.22.0 needs requestExtension in dist/runtime.js, 0.12.0 keeps the live-checkpoint check", () => {
+  const reader = (files) => (name) => {
+    if (!(name in files)) throw new Error(`missing ${name}`);
+    return files[name];
+  };
+  const run = (files) => PATCH_MARKERS.acpx(reader(files), () => Object.keys(files));
+  const v22 = (runtime) => ({ "package.json": JSON.stringify({ name: "acpx", version: "0.22.0" }), "dist/runtime.js": runtime });
+  run(v22("const hook = requestExtension;"));
+  assert.throws(() => run(v22("pristine runtime")), /requestExtension patch marker/);
+  const v12 = (checkpoint) => ({
+    "package.json": JSON.stringify({ name: "acpx", version: "0.12.0" }),
+    "dist/live-checkpoint-ClPCSdrW.js": checkpoint,
+  });
+  run(v12('const MAP_OBJECT_PATHS = /* @__PURE__ */ new Set(["request_token_usage", "acpx.session_options.env"]);'));
+  assert.throws(() => run(v12('const MAP_OBJECT_PATHS = /* @__PURE__ */ new Set(["request_token_usage"]);')), /session_options\.env/);
 });
