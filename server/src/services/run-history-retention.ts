@@ -12,6 +12,24 @@ import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 export const DEFAULT_RUN_HISTORY_RETENTION_DAYS = 14;
 
 /**
+ * Legacy terminal status written by older builds. It is NOT in
+ * HEARTBEAT_RUN_STATUSES and is deliberately NOT added to the shared
+ * TERMINAL_HEARTBEAT_RUN_STATUSES: that set also drives recovery, issue and
+ * heartbeat logic, so widening it would change their behavior. Retention only.
+ */
+const LEGACY_TERMINAL_HEARTBEAT_RUN_STATUS = "interrupted";
+
+/**
+ * Retention-local allowlist of heartbeat_runs statuses eligible for pruning:
+ * the shared terminal statuses plus the legacy status above. queued,
+ * scheduled_retry and running stay excluded.
+ */
+export const RETENTION_PRUNABLE_HEARTBEAT_RUN_STATUSES: readonly string[] = [
+  ...TERMINAL_HEARTBEAT_RUN_STATUSES,
+  LEGACY_TERMINAL_HEARTBEAT_RUN_STATUS,
+];
+
+/**
  * Rows deleted per statement. Small enough that each batch is a short
  * transaction holding few row locks, so a concurrent run-checkout never waits
  * long and WAL stays bounded. Each deleted run also cascades into
@@ -75,7 +93,8 @@ async function runBatchedDelete(
 }
 
 /**
- * Delete terminal heartbeat_runs rows older than the cutoff.
+ * Delete terminal heartbeat_runs rows (plus legacy `interrupted`) older than
+ * the cutoff.
  *
  * Non-terminal rows (queued, scheduled_retry, running) are never eligible
  * regardless of age -- the status list is an allowlist, so a status added later
@@ -97,7 +116,7 @@ export async function pruneHeartbeatRuns(
       DELETE FROM "heartbeat_runs"
       WHERE "id" IN (
         SELECT "id" FROM "heartbeat_runs"
-        WHERE "status" IN ${sql.raw(statusList(TERMINAL_HEARTBEAT_RUN_STATUSES))}
+        WHERE "status" IN ${sql.raw(statusList(RETENTION_PRUNABLE_HEARTBEAT_RUN_STATUSES))}
           AND "created_at" < ${cutoff.toISOString()}::timestamptz
         ORDER BY "created_at"
         LIMIT ${limit}
