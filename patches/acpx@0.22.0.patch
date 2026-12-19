@@ -460,14 +460,14 @@ index 006b80c..da31c11 100644
  			this.shutdownTask = this.shutdownOwnedClients();
  		}
  		return this.shutdownTask;
-@@ -1280,6 +1313,7 @@ var AcpRuntimeManager = class {
- 				},
+@@ -1281,6 +1314,7 @@ var AcpRuntimeManager = class {
  				saveRecord: async () => checkpoint.checkpoint(),
  				createClient: (options) => controlClient = this.createClient({
  					...options,
 +					sessionOptions: (() => { const spawnEnv = this.sessionSpawnEnvs.get(record.acpxRecordId); return spawnEnv && Object.keys(spawnEnv).length > 0 ? { ...options.sessionOptions, env: { ...options.sessionOptions?.env, ...spawnEnv } } : options.sessionOptions; })(),
  					processLifecycle: this.options.processLifecycle,
  					processLaunchScope: {
+ 						kind: "runtime-session",
 @@ -1327,6 +1361,7 @@ var AcpRuntimeManager = class {
  	async ensureSession(input) {
  		return await this.withEnsureSessionLock(input, async () => {
