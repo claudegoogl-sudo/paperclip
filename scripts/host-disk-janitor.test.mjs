@@ -13,6 +13,7 @@ import {
   symlinkSync,
   chmodSync,
   linkSync,
+  readFileSync,
 } from "node:fs";
 import { gzipSync } from "node:zlib";
 import net from "node:net";
@@ -71,6 +72,11 @@ import {
   loadWorktreeRegistry,
   parseWorktreeListPorcelain,
   printSummary,
+  parseOnly,
+  createIssueStatusSource,
+  issueKeyOfDirName,
+  realpathGuard,
+  jobLooksRunning,
 } from "./host-disk-janitor.mjs";
 
 function tmpdir(prefix) {
@@ -2167,4 +2173,550 @@ test("readApiCredential: scoped key file, fail-closed, no auth.json fallback (PL
   assert.equal(CONFIG.PAPERCLIP_KEY_FILE_PATH.endsWith("keys/janitor.key"), true);
   assert.equal(JSON.stringify(CONFIG).includes("auth.json"), false);
   rmSync(dir, { recursive: true });
+});
+
+
+// ---------------------------------------------------------------------------
+// PLA-14947: closed-issue dirs in <work>/wt + <work>/pa-ci/jobs age rule
+// Sandbox = real `git init` repos + a bare remote in a tmpdir. Nothing here
+// touches the real host: every root is derived from the sandbox work dir.
+// ---------------------------------------------------------------------------
+
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.com" };
+function g(args, cwd) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] });
+}
+/** Sets every file mtime (skipping .git) to `days` ago; also the top dir. */
+function ageTree(dir, days) {
+  const t = new Date(Date.now() - days * 86400000);
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.name === ".git") continue;
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (!e.isSymbolicLink()) utimesSync(p, t, t);
+    }
+  };
+  walk(dir);
+  utimesSync(dir, t, t);
+}
+
+const wrun = (opts = {}) => run({ loadRegistered: testRegistered(), ...opts });
+
+function wtSandbox() {
+  const home = tmpdir("janitor-wtc-");
+  const remote = path.join(home, "remote.git");
+  mkdirSync(remote);
+  g(["init", "--bare", "-q", "-b", "main"], remote);
+  const seed = path.join(home, "seed");
+  g(["clone", "-q", remote, seed], home);
+  writeFileSync(path.join(seed, "f.txt"), "x");
+  g(["add", "."], seed);
+  g(["commit", "-q", "-m", "c"], seed);
+  g(["push", "-q", "origin", "HEAD:main"], seed);
+  const workDir = path.join(home, "work");
+  const wt = path.join(workDir, "wt");
+  const jobs = path.join(workDir, "pa-ci", "jobs");
+  const ciRepo = path.join(workDir, "pa-ci", "repo");
+  mkdirSync(wt, { recursive: true });
+  mkdirSync(jobs, { recursive: true });
+  mkdirSync(ciRepo, { recursive: true });
+  const statusFile = path.join(home, "status.json");
+  const config = {
+    ...CONFIG,
+    WORKTREE_SCAN_DIRS: [workDir],
+    WORKTREE_HOME_GLOB_ROOT: home,
+    WORKTREE_HOME_GLOB_PATTERNS: [],
+    WORKTREE_OBJECT_STORE_DIR: seed,
+    ISSUE_STATUS_FILE: statusFile,
+    PROTECTED_PATHS: [path.join(home, "instance", "workspaces"), path.join(home, "instance", "data"), ciRepo],
+    SELF_SCRIPT_PATH: path.join(home, "__self__", "host-disk-janitor.mjs"),
+    STATE_DIR: path.join(home, "state"),
+    ...NO_AGENT_ROOTS,
+    // Hermetic: a sandbox --apply run must never reach real host state.
+    BACKUPS_DIR: path.join(home, "backups-unused"),
+    RUN_LOGS_DIR: path.join(home, "run-logs-unused"),
+    TMP_DIR: path.join(home, "tmp-unused"),
+    TMP_SCRATCH_PATTERNS: [],
+    TMP_UNMATCHED_DELETE: false,
+    TMP_AGE_LSTAT: leafOnlyLstat,
+    DOCKER_MOUNTS: () => ({ ok: true, paths: new Set() }),
+    DISK_ALARM_THRESHOLD_PCT: 101,
+    PAPERCLIP_KEY_FILE_PATH: path.join(home, "no-such.key"),
+    PKG_CACHE_DISK_PCT: 101,
+    PKG_CACHE_MAX_BYTES: Number.POSITIVE_INFINITY,
+    NPM_CACHE_DIR: path.join(home, "no-npm-cache"),
+    PNPM_STORE_DIR: path.join(home, "no-pnpm-store"),
+    OWNER_DECISION_GLOBS: [],
+    OWNER_DECISION_PATHS: [],
+    BUILTIN_DENYLIST: [],
+  };
+  const statuses = {};
+  const sb = {
+    home, remote, seed, workDir, wt, jobs, ciRepo, config, statuses,
+    setStatus: (obj) => { Object.assign(statuses, obj); writeFileSync(statusFile, JSON.stringify(statuses)); },
+    /** A clean, pushed, `ageDays`-old clone at wt/<name>. */
+    clone(name, ageDays = 10) {
+      const d = path.join(wt, name);
+      g(["clone", "-q", remote, d], home);
+      ageTree(d, ageDays);
+      return d;
+    },
+    wtRun: (over = {}) => wrun({ only: "wt-closed", config, ...over }),
+    byName: (summary) => Object.fromEntries(summary.categories.wtClosed.candidates.map((c) => [c.name, c])),
+  };
+  sb.setStatus({});
+  return sb;
+}
+const done = (...keys) => Object.fromEntries(keys.map((k) => [k, "done"]));
+
+test("wt-closed: key parsing maps a dir name to ONE issue key", () => {
+  assert.equal(issueKeyOfDirName("PLA-12759-base"), "PLA-12759");
+  assert.equal(issueKeyOfDirName("PLA-12726b"), "PLA-12726");
+  assert.equal(issueKeyOfDirName("ab-13979-pr"), null);
+  assert.equal(issueKeyOfDirName("x-PLA-1"), null);
+  assert.deepEqual([...parseOnly("wt-closed,pa-ci-jobs")], ["wt-closed", "pa-ci-jobs"]);
+  assert.equal(parseOnly(null), null);
+  assert.throws(() => parseOnly("wt-closed,nope"), /unsupported/);
+});
+
+test("wt-closed AC1: modified tracked file -> KEEP dirty", async () => {
+  const sb = wtSandbox();
+  const d = sb.clone("PLA-1-dirty");
+  const f = path.join(d, "f.txt");
+  writeFileSync(f, "changed");
+  ageTree(d, 10);
+  sb.setStatus(done("PLA-1"));
+  const s = await sb.wtRun({ apply: true });
+  const c = sb.byName(s)["PLA-1-dirty"];
+  assert.equal(c.action, "KEEP");
+  assert.equal(c.reason, "dirty");
+  assert.ok(existsSync(d));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC2: untracked-only file -> KEEP dirty", async () => {
+  const sb = wtSandbox();
+  const d = sb.clone("PLA-2-untracked");
+  writeFileSync(path.join(d, "new-file.txt"), "u");
+  ageTree(d, 10);
+  sb.setStatus(done("PLA-2"));
+  const s = await sb.wtRun({ apply: true });
+  const c = sb.byName(s)["PLA-2-untracked"];
+  assert.deepEqual([c.action, c.reason], ["KEEP", "dirty"]);
+  assert.ok(existsSync(path.join(d, "new-file.txt")));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC3: HEAD not on any remote branch -> KEEP unpushed", async () => {
+  const sb = wtSandbox();
+  const d = sb.clone("PLA-3-unpushed");
+  writeFileSync(path.join(d, "local.txt"), "l");
+  g(["add", "."], d);
+  g(["commit", "-q", "-m", "local only"], d);
+  ageTree(d, 10);
+  sb.setStatus(done("PLA-3"));
+  const s = await sb.wtRun({ apply: true });
+  const c = sb.byName(s)["PLA-3-unpushed"];
+  assert.deepEqual([c.action, c.reason], ["KEEP", "unpushed"]);
+  assert.ok(existsSync(d));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC4: a stash keeps the dir; for a linked worktree the stash is repo-wide", async () => {
+  const sb = wtSandbox();
+  const d = sb.clone("PLA-4-stash");
+  writeFileSync(path.join(d, "f.txt"), "to stash");
+  g(["stash", "push", "-q"], d);
+  ageTree(d, 10);
+  // linked worktree of the seed repo: clean + pushed, but the seed repo holds a stash
+  const linked = path.join(sb.wt, "PLA-5-linked");
+  g(["worktree", "add", "-q", "--detach", linked, "origin/main"], sb.seed);
+  ageTree(linked, 10);
+  sb.setStatus(done("PLA-4", "PLA-5"));
+  let s = await sb.wtRun({ apply: true });
+  assert.deepEqual([sb.byName(s)["PLA-4-stash"].action, sb.byName(s)["PLA-4-stash"].reason], ["KEEP", "stash"]);
+  assert.equal(sb.byName(s)["PLA-5-linked"].action, "DELETE", "sanity: seed repo has no stash yet");
+  assert.ok(!existsSync(linked), "linked worktree deleted when no shared stash exists");
+  // now a shared stash exists in the seed repo -> the next linked worktree is kept
+  writeFileSync(path.join(sb.seed, "f.txt"), "seed edit");
+  g(["stash", "push", "-q"], sb.seed);
+  const linked2 = path.join(sb.wt, "PLA-5-linked2");
+  g(["worktree", "add", "-q", "--detach", linked2, "origin/main"], sb.seed);
+  ageTree(linked2, 10);
+  s = await sb.wtRun({ apply: true });
+  assert.deepEqual([sb.byName(s)["PLA-5-linked2"].action, sb.byName(s)["PLA-5-linked2"].reason], ["KEEP", "stash"]);
+  assert.ok(existsSync(linked2));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC5: any open status keeps the dir (open-issue(status=...))", async () => {
+  const sb = wtSandbox();
+  const open = { "PLA-10": "in_progress", "PLA-11": "todo", "PLA-12": "in_review", "PLA-13": "blocked", "PLA-14": "backlog" };
+  for (const k of Object.keys(open)) sb.clone(`${k}-x`);
+  sb.setStatus(open);
+  const s = await sb.wtRun({ apply: true });
+  for (const [k, st] of Object.entries(open)) {
+    const c = sb.byName(s)[`${k}-x`];
+    assert.deepEqual([c.action, c.reason, c.issueStatus], ["KEEP", `open-issue(status=${st})`, st]);
+    assert.ok(existsSync(path.join(sb.wt, `${k}-x`)));
+  }
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC6: issue missing from the status map -> KEEP status-unknown", async () => {
+  const sb = wtSandbox();
+  sb.clone("PLA-20-unknown");
+  sb.setStatus(done("PLA-999"));
+  const s = await sb.wtRun({ apply: true });
+  assert.deepEqual([sb.byName(s)["PLA-20-unknown"].action, sb.byName(s)["PLA-20-unknown"].reason], ["KEEP", "status-unknown"]);
+  assert.ok(existsSync(path.join(sb.wt, "PLA-20-unknown")));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC7: young dir (< 3 d) -> KEEP young(<3d); WT_CLOSED_MIN_AGE_DAYS is honoured", async () => {
+  const sb = wtSandbox();
+  sb.clone("PLA-30-young", 1);
+  sb.clone("PLA-31-old", 4);
+  sb.setStatus(done("PLA-30", "PLA-31"));
+  const s = await sb.wtRun({ apply: true });
+  assert.deepEqual([sb.byName(s)["PLA-30-young"].action, sb.byName(s)["PLA-30-young"].reason], ["KEEP", "young(<3d)"]);
+  assert.equal(sb.byName(s)["PLA-31-old"].action, "DELETE");
+  assert.ok(!existsSync(path.join(sb.wt, "PLA-31-old")));
+  const s2 = await sb.wtRun({ config: { ...sb.config, WT_CLOSED_MIN_AGE_DAYS: 0.5 } });
+  assert.equal(sb.byName(s2)["PLA-30-young"].action, "DELETE", "1 day old is older than a 0.5 d threshold");
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC8: clean + pushed + closed + old -> dry-run keeps it, --apply deletes it, second apply is a no-op", async () => {
+  const sb = wtSandbox();
+  const d = sb.clone("PLA-40-base");
+  const cancelled = sb.clone("PLA-41-x");
+  sb.setStatus({ "PLA-40": "done", "PLA-41": "cancelled" });
+  const dry = await sb.wtRun();
+  assert.equal(dry.mode, "dry-run");
+  assert.equal(sb.byName(dry)["PLA-40-base"].action, "DELETE");
+  assert.equal(sb.byName(dry)["PLA-40-base"].reason, "closed-issue+clean+pushed");
+  assert.ok(existsSync(d) && existsSync(cancelled), "dry-run deletes nothing");
+  assert.ok(dry.categories.wtClosed.totals.wouldFreeBytes > 0);
+  const applied = await sb.wtRun({ apply: true });
+  assert.ok(!existsSync(d) && !existsSync(cancelled));
+  assert.equal(sb.byName(applied)["PLA-40-base"].result, "deleted");
+  assert.equal(applied.categories.wtClosed.totals.deleted, 2);
+  const again = await sb.wtRun({ apply: true });
+  assert.equal(again.categories.wtClosed.totals.scanned, 0);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC8b: a deleted linked worktree is pruned from the object store registry", async () => {
+  const sb = wtSandbox();
+  const linked = path.join(sb.wt, "PLA-42-linked");
+  g(["worktree", "add", "-q", "--detach", linked, "origin/main"], sb.seed);
+  ageTree(linked, 10);
+  sb.setStatus(done("PLA-42"));
+  assert.match(g(["worktree", "list"], sb.seed), /PLA-42-linked/);
+  const s = await sb.wtRun({ apply: true });
+  assert.ok(!existsSync(linked));
+  assert.ok(s.categories.wtClosed.registrationPrune.pruned >= 1);
+  assert.doesNotMatch(g(["worktree", "list"], sb.seed), /PLA-42-linked/);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC9: no-issue-key names and non-directory entries are KEEP and untouched", async () => {
+  const sb = wtSandbox();
+  const nokey = sb.clone("ab-13979-pr");
+  for (const f of ["PLA-50.sh", "PLA-50.json", "PLA-50.log"]) writeFileSync(path.join(sb.wt, f), "x");
+  sb.setStatus(done("PLA-50"));
+  const s = await sb.wtRun({ apply: true });
+  const by = sb.byName(s);
+  assert.deepEqual([by["ab-13979-pr"].action, by["ab-13979-pr"].reason], ["KEEP", "no-issue-key"]);
+  for (const f of ["PLA-50.sh", "PLA-50.json", "PLA-50.log"]) {
+    assert.deepEqual([by[f].action, by[f].reason], ["KEEP", "not-a-directory"]);
+    assert.ok(existsSync(path.join(sb.wt, f)));
+  }
+  assert.ok(existsSync(nokey));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC10: pa-ci/jobs removes the 8-day job, keeps 2-day and running jobs, never touches pa-ci/repo", async () => {
+  const sb = wtSandbox();
+  const mk = (name, days, files = { "run.log": "x" }) => {
+    const d = path.join(sb.jobs, name);
+    mkdirSync(d);
+    for (const [f, c] of Object.entries(files)) writeFileSync(path.join(d, f), c);
+    ageTree(d, days);
+    return d;
+  };
+  const old8 = mk("job-old8", 8, { DONE: "0", "run.log": "log" });
+  const new2 = mk("job-new2", 2);
+  const fresh = mk("job-fresh", 0.01); // < 1 h: looks running
+  const pidJob = mk("job-pid", 30, { "job.pid": String(process.pid) }); // old, pid alive
+  const stJob = mk("job-status", 30, { status: "running\n" });
+  const deadPid = mk("job-deadpid", 30, { pid: "999999999" });
+  writeFileSync(path.join(sb.ciRepo, "keep.txt"), "repo");
+  ageTree(sb.ciRepo, 400);
+  writeFileSync(path.join(sb.jobs, "loose.log"), "x");
+  const dry = await wrun({ only: "pa-ci-jobs", config: sb.config });
+  assert.ok(existsSync(old8), "dry-run deletes nothing");
+  const by = Object.fromEntries(dry.categories.paCiJobs.candidates.map((c) => [c.name, c]));
+  assert.deepEqual([by["job-old8"].action, by["job-old8"].reason], ["DELETE", "age>7d"]);
+  assert.deepEqual([by["job-new2"].action, by["job-new2"].reason], ["KEEP", "young(<7d)"]);
+  assert.match(by["job-fresh"].reason, /^running\(recent-activity\)/);
+  assert.match(by["job-pid"].reason, /^running\(pid-alive/);
+  assert.equal(by["job-status"].reason, "running(status-file)");
+  assert.equal(by["job-deadpid"].action, "DELETE", "a dead pid does not keep an old job");
+  assert.deepEqual([by["loose.log"].action, by["loose.log"].reason], ["KEEP", "not-a-directory"]);
+  await wrun({ only: "pa-ci-jobs", apply: true, config: sb.config });
+  assert.ok(!existsSync(old8) && !existsSync(deadPid));
+  for (const d of [new2, fresh, pidJob, stJob]) assert.ok(existsSync(d), d);
+  assert.equal(readFileSync(path.join(sb.ciRepo, "keep.txt"), "utf8"), "repo", "pa-ci/repo untouched even though 400 days old");
+  assert.ok(existsSync(path.join(sb.jobs, "loose.log")));
+  // CLI-style override: 1 day keeps nothing older than 1 day
+  const tight = await wrun({ only: "pa-ci-jobs", config: { ...sb.config, PA_CI_JOBS_MAX_AGE_DAYS: 1 } });
+  assert.equal(tight.categories.paCiJobs.candidates.find((c) => c.name === "job-new2").action, "DELETE");
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC11: a symlink in wt pointing outside is not followed; the target is untouched", async () => {
+  const sb = wtSandbox();
+  const outside = path.join(sb.home, "outside-target");
+  mkdirSync(outside);
+  writeFileSync(path.join(outside, "precious.txt"), "keep");
+  ageTree(outside, 100);
+  symlinkSync(outside, path.join(sb.wt, "PLA-60-link"));
+  // a deletable dir that CONTAINS a symlink to the outside: removing it must not follow the link
+  const d = sb.clone("PLA-61-has-link");
+  symlinkSync(outside, path.join(d, "escape"));
+  lutimesSync(path.join(d, "escape"), new Date(Date.now() - 10 * 86400000), new Date(Date.now() - 10 * 86400000)); // a fresh symlink mtime would count as activity
+  writeFileSync(path.join(d, ".git", "info", "exclude"), "escape\n"); // keep the checkout clean
+  // a job-dir symlink to pa-ci/repo
+  symlinkSync(sb.ciRepo, path.join(sb.jobs, "job-link"));
+  sb.setStatus(done("PLA-60", "PLA-61"));
+  const s = await sb.wtRun({ apply: true });
+  assert.deepEqual([sb.byName(s)["PLA-60-link"].action, sb.byName(s)["PLA-60-link"].reason], ["KEEP", "symlink(not-followed)"]);
+  assert.ok(lstatSync(path.join(sb.wt, "PLA-60-link")).isSymbolicLink());
+  assert.ok(!existsSync(d), "the real dir is deleted");
+  const j = await wrun({ only: "pa-ci-jobs", apply: true, config: sb.config });
+  assert.equal(j.categories.paCiJobs.candidates.find((c) => c.name === "job-link").reason, "symlink(not-followed)");
+  assert.equal(readFileSync(path.join(outside, "precious.txt"), "utf8"), "keep");
+  assert.ok(existsSync(sb.ciRepo));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC12: dry-run --json lists every dir with path, size (bytes + human), action and reason, plus per-rule totals", async () => {
+  const sb = wtSandbox();
+  sb.clone("PLA-70-del");
+  sb.clone("PLA-71-open");
+  sb.clone("zz-nokey");
+  writeFileSync(path.join(sb.wt, "notes.txt"), "n");
+  sb.setStatus({ "PLA-70": "done", "PLA-71": "todo" });
+  const jd = path.join(sb.jobs, "job-a");
+  mkdirSync(jd);
+  writeFileSync(path.join(jd, "run.log"), "x".repeat(2048));
+  ageTree(jd, 9);
+  const s = JSON.parse(JSON.stringify(await wrun({ only: "wt-closed,pa-ci-jobs", config: sb.config })));
+  const wc = s.categories.wtClosed;
+  assert.equal(wc.candidates.length, 4);
+  for (const c of [...wc.candidates, ...s.categories.paCiJobs.candidates]) {
+    assert.equal(typeof c.path, "string");
+    assert.ok(c.action === "DELETE" || c.action === "KEEP");
+    assert.ok(c.reason.length > 0);
+    assert.equal(typeof c.sizeBytes, "number");
+    assert.equal(typeof c.sizeHuman, "string");
+  }
+  const by = Object.fromEntries(wc.candidates.map((c) => [c.name, c.reason]));
+  assert.deepEqual(by, { "PLA-70-del": "closed-issue+clean+pushed", "PLA-71-open": "open-issue(status=todo)", "zz-nokey": "no-issue-key", "notes.txt": "not-a-directory" });
+  assert.equal(wc.totals.delete, 1);
+  assert.equal(wc.totals.keep, 3);
+  assert.ok(wc.totals.wouldFreeBytes > 0 && /B$/.test(wc.totals.wouldFreeHuman));
+  assert.equal(s.categories.paCiJobs.totals.delete, 1);
+  // text output carries the same lines + a totals line per rule
+  const lines = [];
+  const orig = console.log;
+  console.log = (m = "") => lines.push(String(m));
+  try { printSummary(await wrun({ only: "wt-closed,pa-ci-jobs", config: sb.config })); } finally { console.log = orig; }
+  const text = lines.join("\n");
+  assert.match(text, /DELETE\s+\S+\s+\S*PLA-70-del\s+\[closed-issue\+clean\+pushed\]/);
+  assert.match(text, /KEEP\s+\S+\s+\S*PLA-71-open\s+\[open-issue\(status=todo\)\]/);
+  assert.match(text, /total wt-closed: 4 dirs scanned, would delete 1, would free /);
+  assert.match(text, /total pa-ci-jobs: 1 dirs scanned, would delete 1, would free /);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed: no status source -> `skipped: no status source`, nothing deleted; a bad status file also skips", async () => {
+  const sb = wtSandbox();
+  const d = sb.clone("PLA-80-x");
+  const noSrc = { ...sb.config, ISSUE_STATUS_FILE: "" };
+  const s = await sb.wtRun({ apply: true, config: noSrc, issueStatusEnv: {} });
+  assert.equal(s.categories.wtClosed.skipped, "skipped: no status source");
+  assert.equal(s.categories.wtClosed.candidates.length, 0);
+  assert.ok(existsSync(d));
+  writeFileSync(sb.config.ISSUE_STATUS_FILE, "{not json");
+  const bad = await sb.wtRun({ apply: true });
+  assert.match(bad.categories.wtClosed.skipped, /^skipped: status file unreadable/);
+  assert.ok(existsSync(d));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed: live API lookup uses env only, keeps unknown/errored/other statuses, and never leaks the key", async () => {
+  const sb = wtSandbox();
+  sb.clone("PLA-90-done");
+  sb.clone("PLA-91-err");
+  sb.clone("PLA-92-open");
+  const TOKEN = "tok-SECRET-for-test-0123";
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url, auth: init.headers.Authorization });
+    if (url.endsWith("/PLA-90")) return { ok: true, json: async () => ({ status: "done" }) };
+    if (url.endsWith("/PLA-92")) return { ok: true, json: async () => ({ status: "in_progress" }) };
+    if (url.endsWith("/PLA-91")) throw new Error(`boom ${TOKEN}`);
+    return { ok: false, json: async () => ({}) };
+  };
+  const env = { PAPERCLIP_API_URL: "http://127.0.0.1:3100", PAPERCLIP_API_KEY: TOKEN };
+  const s = await sb.wtRun({ apply: true, config: { ...sb.config, ISSUE_STATUS_FILE: "" }, issueStatusEnv: env, issueFetch: fetchImpl });
+  const by = sb.byName(s);
+  assert.equal(by["PLA-90-done"].action, "DELETE");
+  assert.equal(by["PLA-91-err"].reason, "status-unknown");
+  assert.equal(by["PLA-92-open"].reason, "open-issue(status=in_progress)");
+  assert.ok(seen.every((r) => r.url.startsWith("http://127.0.0.1:3100/api/issues/PLA-") && r.auth === `Bearer ${TOKEN}`));
+  assert.equal(JSON.stringify(s).includes(TOKEN), false, "the key is never in the summary");
+  const src = createIssueStatusSource({ config: { ...CONFIG, ISSUE_STATUS_FILE: "" }, env: { PAPERCLIP_API_URL: "http://h/api", PAPERCLIP_API_KEY: "k" }, fetchImpl: async (u) => ({ ok: true, json: async () => ({ status: u }) }) });
+  assert.equal(await src.lookup("PLA-1"), "http://h/api/issues/pla-1", "a base that already ends in /api is not doubled");
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed: guards keep a closed, clean, old dir (live reference, keep marker, protected path, failed guard lookup)", async () => {
+  const sb = wtSandbox();
+  const ref = sb.clone("PLA-100-ref");
+  const marked = sb.clone("PLA-101-marked");
+  writeFileSync(path.join(marked, ".janitor-keep"), "");
+  ageTree(marked, 10);
+  const prot = sb.clone("PLA-102-prot");
+  const gone = sb.clone("PLA-103-gone");
+  sb.setStatus(done("PLA-100", "PLA-101", "PLA-102", "PLA-103"));
+  const config = { ...sb.config, PROTECTED_PATHS: [...sb.config.PROTECTED_PATHS, path.join(prot, "f.txt")] };
+  const s = await sb.wtRun({ apply: true, config, loadReferences: testReferences([{ path: ref, source: "agent adapter_config" }]) });
+  const by = sb.byName(s);
+  assert.equal(by["PLA-100-ref"].reason, "referenced(agent adapter_config)");
+  assert.equal(by["PLA-101-marked"].reason, "keep-marker");
+  assert.match(by["PLA-102-prot"].reason, /^protected-path\(/);
+  assert.equal(by["PLA-103-gone"].action, "DELETE");
+  assert.ok(!existsSync(gone) && existsSync(ref) && existsSync(marked) && existsSync(prot));
+  // a failing guard lookup fails closed: everything is KEEP guard-unavailable
+  const again = sb.clone("PLA-104-x");
+  sb.setStatus(done("PLA-104"));
+  const failed = await sb.wtRun({ apply: true, loadRegistered: async () => ({ status: "unavailable", paths: [], error: "db down" }) });
+  assert.match(sb.byName(failed)["PLA-104-x"].reason, /^guard-unavailable\(registered-paths\)/);
+  assert.ok(existsSync(again));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed: a candidate whose realpath is outside the root, or overlaps a protected path, is refused by the code guard", () => {
+  const sb = wtSandbox();
+  const inside = sb.clone("PLA-110-x");
+  assert.equal(realpathGuard(inside, sb.wt, sb.config).ok, true);
+  assert.equal(realpathGuard(sb.wt, sb.wt, sb.config).reason, "outside-root", "the root itself is never a candidate");
+  assert.equal(realpathGuard(sb.workDir, sb.wt, sb.config).reason, "outside-root");
+  assert.equal(realpathGuard(sb.ciRepo, sb.jobs, sb.config).reason, "outside-root");
+  const link = path.join(sb.wt, "PLA-111-link");
+  symlinkSync(sb.ciRepo, link);
+  assert.equal(realpathGuard(link, sb.wt, sb.config).reason, "outside-root", "a symlink resolving outside the root is refused");
+  const inst = path.join(sb.home, "instance", "workspaces");
+  mkdirSync(inst, { recursive: true });
+  const link2 = path.join(sb.wt, "PLA-112-link");
+  symlinkSync(inst, link2);
+  assert.equal(realpathGuard(link2, sb.wt, sb.config).reason, "outside-root");
+  assert.match(realpathGuard(inside, sb.wt, { ...sb.config, PROTECTED_PATHS: [path.join(inside, "f.txt")] }).reason, /^protected-path/);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed: the existing 30-day worktree rule can never delete <work>/wt or <work>/pa-ci as a whole", async () => {
+  const sb = wtSandbox();
+  // Worst case: `wt` and `pa-ci` are old, clean, pushed git checkouts AND allowlisted AND registered.
+  rmSync(sb.wt, { recursive: true });
+  rmSync(path.join(sb.workDir, "pa-ci"), { recursive: true });
+  g(["clone", "-q", sb.remote, sb.wt], sb.home);
+  g(["clone", "-q", sb.remote, path.join(sb.workDir, "pa-ci")], sb.home);
+  mkdirSync(path.join(sb.workDir, "pa-ci", "jobs"));
+  ageTree(sb.wt, 90);
+  ageTree(path.join(sb.workDir, "pa-ci"), 90);
+  const plain = path.join(sb.workDir, "plain-old");
+  g(["clone", "-q", sb.remote, plain], sb.home);
+  ageTree(plain, 90);
+  const targets = [sb.wt, path.join(sb.workDir, "pa-ci")];
+  const guards = { allowlist: [...targets, plain], gitWorktrees: [...targets, plain].map((p) => ({ path: p, store: "s" })) };
+  for (const dir of targets) {
+    const ev = evaluateWorktree(dir, Date.now(), sb.config, [], [], guards);
+    assert.equal(ev.skipReason, "protected-root", dir);
+    assert.equal(ev.eligible, false);
+  }
+  assert.equal(evaluateWorktree(plain, Date.now(), sb.config, [], [], guards).eligible, true, "sanity: a normal old dir is still eligible");
+  const s = await wrun({
+    apply: true,
+    config: sb.config,
+    loadAllowlistFn: testAllowlist(guards.allowlist),
+    loadRegistryFn: testRegistry(guards.allowlist),
+  });
+  assert.ok(existsSync(sb.wt) && existsSync(path.join(sb.workDir, "pa-ci")), "wt and pa-ci survive a full --apply run");
+  assert.ok(!existsSync(plain), "the unrelated old dir is deleted by the existing rule");
+  assert.ok(s.categories.worktrees.skipped.some((x) => x.reason === "protected-root" && x.path === sb.wt));
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed: the full run includes both rules, and --only keeps its old backups-only behavior", async () => {
+  const sb = wtSandbox();
+  sb.clone("PLA-120-x");
+  sb.setStatus(done("PLA-120"));
+  const s = await wrun({ config: sb.config });
+  assert.ok(s.categories.wtClosed && s.categories.paCiJobs);
+  assert.equal(s.categories.wtClosed.candidates[0].action, "DELETE");
+  const b = await wrun({ only: "backups", config: { ...sb.config, BACKUPS_DIR: path.join(sb.home, "none") } });
+  assert.deepEqual(Object.keys(b.categories), ["backups"]);
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed: CLI `--only wt-closed,pa-ci-jobs --json` (space form) and `--pa-ci-jobs-days N`, against a sandbox", () => {
+  const sb = wtSandbox();
+  sb.clone("PLA-130-x");
+  sb.setStatus(done("PLA-130"));
+  const jd = path.join(sb.jobs, "job-3d");
+  mkdirSync(jd);
+  writeFileSync(path.join(jd, "run.log"), "x");
+  ageTree(jd, 3);
+  writeFileSync(path.join(sb.home, "empty"), "");
+  writeFileSync(path.join(sb.home, "adapters.json"), "[]");
+  const env = {
+    ...process.env,
+    PLA_JANITOR_HOME_DIR: sb.home,
+    PLA_JANITOR_WORK_DIR: sb.workDir,
+    PLA_JANITOR_STATE_DIR: path.join(sb.home, "state"),
+    PLA_JANITOR_ISSUE_STATUS_FILE: sb.config.ISSUE_STATUS_FILE,
+    PLA_JANITOR_OBJECT_STORE_DIR: sb.seed,
+    PLA_JANITOR_REGISTERED_PATHS_JSON: "[]",
+    PLA_JANITOR_DB_REFS_JSON: '{"routines":[],"agents":[]}',
+    PLA_JANITOR_CRONTAB_FILE: path.join(sb.home, "empty"),
+    PLA_JANITOR_SYSTEMD_USER_DIR: path.join(sb.home, "no-systemd"),
+    PLA_JANITOR_KEEP_LIST_FILE: path.join(sb.home, "empty"),
+    PLA_JANITOR_DENYLIST_FILE: path.join(sb.home, "empty"),
+    PLA_JANITOR_ADAPTER_PLUGINS_FILE: path.join(sb.home, "adapters.json"),
+    PLA_JANITOR_ALLOWLIST_FILE: path.join(sb.home, "empty"),
+    PLA_JANITOR_EXTRA_STORES: "",
+  };
+  delete env.PAPERCLIP_API_KEY;
+  const script = path.join(path.dirname(new URL(import.meta.url).pathname), "host-disk-janitor.mjs");
+  const out = (args) => JSON.parse(execFileSync("node", [script, ...args], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }));
+  const dry = out(["--json", "--only", "wt-closed,pa-ci-jobs"]);
+  assert.equal(dry.mode, "dry-run");
+  assert.equal(dry.only, "wt-closed,pa-ci-jobs");
+  assert.deepEqual(Object.keys(dry.categories).sort(), ["paCiJobs", "wtClosed"]);
+  assert.equal(dry.categories.wtClosed.candidates[0].action, "DELETE");
+  assert.equal(dry.categories.paCiJobs.candidates[0].action, "KEEP", "3 days old < default 7");
+  assert.ok(existsSync(path.join(sb.wt, "PLA-130-x")), "CLI default is dry-run");
+  const tight = out(["--json", "--only=pa-ci-jobs", "--pa-ci-jobs-days", "2"]);
+  assert.equal(tight.categories.paCiJobs.maxAgeDays, 2);
+  assert.equal(tight.categories.paCiJobs.candidates[0].action, "DELETE");
+  assert.ok(existsSync(jd), "still dry-run");
+  assert.throws(() => execFileSync("node", [script, "--only", "bogus"], { env, stdio: "pipe" }), /unsupported/);
+  assert.throws(() => execFileSync("node", [script, "--pa-ci-jobs-days", "zero"], { env, stdio: "pipe" }), /positive number/);
+  rmSync(sb.home, { recursive: true, force: true });
 });

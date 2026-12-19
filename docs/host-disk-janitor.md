@@ -85,8 +85,47 @@ Check the effect with a dry-run: `node scripts/host-disk-janitor.mjs`.
 | `/tmp/pv-*` | Test roots of `run-vitest-stable.mjs`. Deleted after 24 hours, unless a live process uses the dir (cwd, root, mmap or open fd). If the live-process scan fails, nothing is deleted (PLA-13758). |
 | Agent checkouts | `cop*_wt` and `pla*` checkouts under `instances/default/workspaces/*` and `~/.paperclip-worktrees/*`, idle 14+ days. Any dirty file or unpushed commit keeps the checkout. Deletes only if `~/.config/host-disk-janitor/agent-checkouts.enabled` exists. Cap: 5 GB per run (PLA-10159). |
 | gear-camera-app | Stale children of `test-builds/` and `.cache/` only, same guards and byte cap. |
+| Closed-issue dirs (`wt-closed`, PLA-14947) | Direct subdirs of `~/work/wt` named `<ISSUE-KEY>...` (regex `^[A-Z]+-\d+`). Deleted only when ALL hold: the issue is `done` or `cancelled`; `git status --porcelain` is empty (untracked counts); `git stash list` is empty (for a linked worktree the stash is repo-wide); HEAD is on a remote branch; the newest file (not `.git`) is older than 3 days (`WT_CLOSED_MIN_AGE_DAYS`); no denylist / live-reference / keep-marker / DB-registered / locked-worktree hit. Names without a key, non-directories and symlinks are kept. Unknown issue, lookup error, any other status or any failing git command keeps the dir (fail closed). After a delete the object store gets `git worktree prune`. |
+| `pa-ci/jobs` age rule (`pa-ci-jobs`, PLA-14947) | Direct subdirs of `~/work/pa-ci/jobs` whose newest file is older than 7 days (`PA_CI_JOBS_MAX_AGE_DAYS`, or `--pa-ci-jobs-days N`). A job that looks running is kept: a `pid`/`*.pid` file with a live process, a `status` file that says `running`, or any file newer than 1 hour. `~/work/pa-ci/repo` and everything else in `~/work/pa-ci` is never touched. |
 | Alarm credential | Scoped key file `~/.paperclip/keys/janitor.key` (raw token; override `PLA_JANITOR_KEY_FILE`). Missing, empty or malformed file: no alarm, no fallback to `auth.json` (PLA-11601). |
 | Disk report | Every run prints `df delta: free A -> B (+C real)` (statvfs), so reported and real freed space can be compared. |
+
+## Closed-issue dirs and pa-ci jobs (PLA-14947)
+
+Two rules added for disk pressure (decision PLA-14944, option B). Both are part of the full run and can run alone:
+
+```bash
+node scripts/host-disk-janitor.mjs --only wt-closed,pa-ci-jobs            # dry-run (default)
+node scripts/host-disk-janitor.mjs --only wt-closed,pa-ci-jobs --json     # machine-readable
+node scripts/host-disk-janitor.mjs --only wt-closed,pa-ci-jobs --apply    # ops only, first live apply
+node scripts/host-disk-janitor.mjs --only pa-ci-jobs --pa-ci-jobs-days 3  # tighter age for one run
+```
+
+`--only` takes a comma list of `backups`, `wt-closed`, `pa-ci-jobs` (`--only=a,b` also works). A run with `--only` writes `last-run-<modes>.json`, not `last-run.json`.
+
+**Issue status source (rule `wt-closed`).** `auth.json` is never read. Order:
+
+1. `PLA_JANITOR_ISSUE_STATUS_FILE` = a JSON map `{"PLA-123":"done","PLA-124":"in_progress"}`. A key that is not in the map is `status-unknown` (KEEP). An unreadable file skips the rule.
+2. No file, but `PAPERCLIP_API_URL` and `PAPERCLIP_API_KEY` are in the environment: one `GET <url>/api/issues/<KEY>` per distinct key (10 s timeout; any error = `status-unknown`). The key is read from the environment only and is never printed, logged or stored.
+3. Neither: the rule prints `skipped: no status source` and deletes nothing.
+
+Build the file from the API with a read-only key, for example one `GET /api/issues/<KEY>` per directory key found in `~/work/wt`.
+
+**Output.** Every direct entry of each root is listed (text and `--json`) with `path`, `sizeBytes`, `sizeHuman`, `action` (`DELETE` or `KEEP`) and `reason`, then one totals line per rule (`would delete N, would free X`; with `--apply`: `deleted N, freed X`). Sizes come from `du` and can be higher than the real df gain when files are hardlinked (pnpm store). Check the `df delta` line.
+
+| Reason | Meaning |
+|---|---|
+| `closed-issue+clean+pushed` | DELETE (rule 1) |
+| `age>7d` | DELETE (rule 2) |
+| `no-issue-key`, `not-a-directory`, `symlink(not-followed)` | name or type not in scope |
+| `status-unknown`, `open-issue(status=...)` | issue not known / not closed |
+| `young(<3d)`, `young(<7d)` | newest file too new |
+| `dirty`, `stash`, `unpushed`, `not-a-repo`, `git-error(...)` | checkout not provably safe |
+| `denylist(...)`, `referenced(...)`, `keep-marker`, `db-registered`, `locked-worktree`, `self`, `guard-unavailable(...)` | same guards as the 30-day worktree rule |
+| `running(pid-alive/status-file/recent-activity)` | pa-ci job looks live |
+| `outside-root`, `protected-path(...)` | realpath guard |
+
+**Hard guards (code, tested).** A candidate is refused unless its realpath is strictly inside `~/work/wt` (rule 1) or `~/work/pa-ci/jobs` (rule 2). Symlinks are listed and never followed; removing a directory that contains a symlink removes the link, not the target. A candidate that overlaps `instances/default/{workspaces,db,data,backups,projects}` or `~/work/pa-ci/repo` is refused. Each delete re-checks the whole decision (and reloads denylist and worktree registry) right before `rmSync`. The existing 30-day rule skips `~/work/wt` and `~/work/pa-ci` themselves (`protected-root`), even if they were clean, old and allowlisted git checkouts.
 
 ## Deploying
 

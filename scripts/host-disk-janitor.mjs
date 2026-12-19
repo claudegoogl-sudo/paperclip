@@ -69,6 +69,10 @@
  * (<= 9 files; weekly off). A report-only "refill watch" (never deletes) names
  * big idle ~/work dirs, an over-full backups dir and a >= 5 point / 24 h rise of
  * root fs use; with --apply it files one deduped issue.
+ * PLA-14947: two more rules. `wt-closed` deletes `~/work/wt/<ISSUE-KEY>*` dirs whose issue is
+ * done/cancelled and that are clean, stash-free, pushed and idle 3+ days (status source: a JSON file or the
+ * Paperclip API via env; none = skipped). `pa-ci-jobs` deletes `~/work/pa-ci/jobs/*` older than 7 days that do
+ * not look running. Both list every candidate with action + reason; `--only wt-closed,pa-ci-jobs` runs just them.
  * All retention values live in one place: CONFIG below. Every path is also
  * overridable via environment variable so this script can be pointed at an
  * isolated sandbox directory tree for testing without touching production
@@ -105,6 +109,12 @@ import { fileURLToPath } from "node:url";
 // ---------------------------------------------------------------------------
 const HOME = process.env.PLA_JANITOR_HOME_DIR || os.homedir();
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Positive finite number from an env string, else the default (a bad value never disables a guard). */
+function positiveNumber(raw, dflt) {
+  const n = Number(raw);
+  return raw !== undefined && raw !== "" && Number.isFinite(n) && n > 0 ? n : dflt;
+}
 
 export const CONFIG = {
   // -- DB backup dumps: ~/.paperclip/instances/default/data/backups --
@@ -147,6 +157,29 @@ export const CONFIG = {
   // TMP_SCRATCH_PATTERNS.
   WORKTREE_HOME_GLOB_PATTERNS: [/^pla\d/],
   WORKTREE_MAX_AGE_DAYS: 30,
+  // -- closed-issue dirs in ~/work/wt (PLA-14947, option B of PLA-14944) --
+  // A direct subdir of <work>/wt named `<ISSUE-KEY>...` is deleted only when the
+  // issue is done/cancelled AND the checkout is clean, has no stash and its HEAD
+  // is on a remote branch AND it is idle for WT_CLOSED_MIN_AGE_DAYS. Unknown
+  // issue / lookup error / any other status keeps it (fail closed). null dirs =
+  // derived from WORKTREE_SCAN_DIRS[0] at run time, so a sandboxed config stays sandboxed.
+  WT_CLOSED_DIR: null, // null = <WORKTREE_SCAN_DIRS[0]>/wt
+  WT_CLOSED_MIN_AGE_DAYS: positiveNumber(process.env.PLA_JANITOR_WT_CLOSED_MIN_AGE_DAYS, 3),
+  WT_CLOSED_STATUSES: ["done", "cancelled"],
+  // Status source (a): JSON map {"PLA-123":"done",...}. Source (b) (optional, when no file):
+  // live GET <PAPERCLIP_API_URL>/api/issues/<KEY> with PAPERCLIP_API_KEY, read from the
+  // environment at call time only (never stored in CONFIG, never printed).
+  ISSUE_STATUS_FILE: process.env.PLA_JANITOR_ISSUE_STATUS_FILE || "",
+  ISSUE_LOOKUP_TIMEOUT_MS: 10 * 1000,
+  WT_GIT_TIMEOUT_MS: 2 * 60 * 1000,
+  WT_SIZE_TIMEOUT_MS: 10 * 60 * 1000,
+  // -- <work>/pa-ci/jobs age rule (PLA-14947) --
+  PA_CI_JOBS_DIR: null, // null = <WORKTREE_SCAN_DIRS[0]>/pa-ci/jobs
+  PA_CI_JOBS_MAX_AGE_DAYS: positiveNumber(process.env.PA_CI_JOBS_MAX_AGE_DAYS, 7),
+  PA_CI_JOBS_RUNNING_GRACE_MS: 60 * 60 * 1000, // newest mtime younger than this = looks running
+  // Hard exclusions for the two rules above (realpath overlap in either direction => KEEP).
+  // null = built-in list: instances/default/{workspaces,db,data,backups,projects} and <work>/pa-ci/repo.
+  PROTECTED_PATHS: null,
   // -- agent checkouts (PLA-10159): cop*_wt / pla* git checkouts under
   // instances/default/workspaces/* and ~/.paperclip-worktrees/*. Stricter than
   // the category above: ANY dirty file (untracked included) or unpushed commit
@@ -857,6 +890,9 @@ export function loadWorktreeRegistry({ config = CONFIG, git = runGit } = {}) {
  * `skipReason` is the first reason a dir is NOT eligible (null when eligible).
  */
 export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPaths = [], referencedPaths = [], guards = {}) {
+  // PLA-14947: `<work>/wt` and `<work>/pa-ci` are containers with their own rules
+  // (wt-closed, pa-ci-jobs). This 30-day rule must never delete one as a whole.
+  const protectedRoot = isProtectedWorkContainer(dirPath, config);
   const classification = classifyWorktree(dirPath);
   const cutoffMs = nowMs - config.WORKTREE_MAX_AGE_DAYS * DAY_MS;
   const isOldEnough = !directoryHasFileNewerThan(dirPath, cutoffMs, [".git"]);
@@ -876,7 +912,8 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
     else if (allowlisted) allowRule = "allowlist";
   }
   let skipReason = null;
-  if (classification === "not-a-repo") skipReason = "not-a-repo";
+  if (protectedRoot) skipReason = "protected-root";
+  else if (classification === "not-a-repo") skipReason = "not-a-repo";
   else if (classification !== "safe") skipReason = classification;
   else if (denied) skipReason = `denylist (${denied.source}: ${denied.path})`;
   else if (isSelf) skipReason = "self";
@@ -890,6 +927,7 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
   return {
     path: dirPath,
     classification,
+    protectedRoot,
     isOldEnough,
     isSelf,
     registeredRoot,
@@ -2071,11 +2109,455 @@ export function formatDfDelta(before, after) {
 // CLI
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// PLA-14947: closed-issue dirs in <work>/wt  +  <work>/pa-ci/jobs age rule
+//
+// Both rules are default-deny and fail closed. Neither follows symlinks, and a
+// candidate whose realpath is outside its own root (or overlaps a protected
+// path) is never deleted. Output lists EVERY candidate with action + reason.
+// ---------------------------------------------------------------------------
+
+export const ONLY_MODES = ["backups", "wt-closed", "pa-ci-jobs"];
+
+/** Parses `--only` (comma list). null = full run. Throws "unsupported ..." on an unknown mode. */
+export function parseOnly(only) {
+  if (only === null || only === undefined || only === "") return null;
+  const set = new Set(String(only).split(",").map((m) => m.trim()).filter(Boolean));
+  if (set.size === 0) return null;
+  for (const m of set) {
+    if (!ONLY_MODES.includes(m)) throw new Error(`unsupported --only=${only} (supported: ${ONLY_MODES.join(", ")})`);
+  }
+  return set;
+}
+
+function workDirOf(config) {
+  return (config.WORKTREE_SCAN_DIRS && config.WORKTREE_SCAN_DIRS[0]) || path.join(HOME, "work");
+}
+export function wtClosedRoot(config = CONFIG) {
+  return config.WT_CLOSED_DIR || path.join(workDirOf(config), "wt");
+}
+export function paCiJobsRoot(config = CONFIG) {
+  return config.PA_CI_JOBS_DIR || path.join(workDirOf(config), "pa-ci", "jobs");
+}
+export function protectedPaths(config = CONFIG) {
+  if (config.PROTECTED_PATHS) return config.PROTECTED_PATHS;
+  const inst = path.join(HOME, ".paperclip/instances/default");
+  return [
+    path.join(inst, "workspaces"),
+    path.join(inst, "db"),
+    path.join(inst, "data"),
+    path.join(inst, "backups"),
+    path.join(inst, "projects"),
+    path.join(workDirOf(config), "pa-ci", "repo"),
+  ];
+}
+
+/** True when `dirPath` is, or contains, `<work>/wt` or `<work>/pa-ci` (the 30-day rule must skip it). */
+export function isProtectedWorkContainer(dirPath, config = CONFIG) {
+  const containers = [wtClosedRoot(config), path.dirname(paCiJobsRoot(config))];
+  const forms = (p) => [...new Set([path.resolve(p), safeRealpath(p)])];
+  for (const c of containers) {
+    for (const cf of forms(c)) {
+      for (const df of forms(dirPath)) {
+        if (df === cf || isPathAncestorOf(df, cf)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** `PLA-12759-base` -> `PLA-12759`; no key at the start of the name -> null. */
+export function issueKeyOfDirName(name) {
+  const m = /^([A-Z]+-\d+)/.exec(String(name));
+  return m ? m[1] : null;
+}
+
+/**
+ * Issue status source for rule 1. Never reads auth.json. Returns
+ * { ok, kind, source, error?, lookup(key) -> Promise<string|null> }.
+ *  (a) config.ISSUE_STATUS_FILE: JSON map {"PLA-1":"done"}; a missing key is unknown (null).
+ *  (b) PAPERCLIP_API_URL + PAPERCLIP_API_KEY from `env` (live GET /api/issues/<KEY>).
+ *  neither: ok=false, error "no status source".
+ * Any lookup error resolves to null (fail closed). The API key is never returned or logged.
+ */
+export function createIssueStatusSource({ config = CONFIG, env = process.env, fetchImpl = globalThis.fetch } = {}) {
+  if (config.ISSUE_STATUS_FILE) {
+    let map;
+    try {
+      map = JSON.parse(readFileSync(config.ISSUE_STATUS_FILE, "utf8"));
+      if (!map || typeof map !== "object" || Array.isArray(map)) throw new Error("not a JSON object");
+    } catch (err) {
+      return { ok: false, kind: "file", source: config.ISSUE_STATUS_FILE, error: `status file unreadable: ${err.message}`, lookup: async () => null };
+    }
+    return {
+      ok: true,
+      kind: "file",
+      source: config.ISSUE_STATUS_FILE,
+      lookup: async (key) => {
+        const v = Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+        const status = v && typeof v === "object" ? v.status : v;
+        return typeof status === "string" && status ? status.toLowerCase() : null;
+      },
+    };
+  }
+  const base = env.PAPERCLIP_API_URL;
+  const token = env.PAPERCLIP_API_KEY;
+  if (base && token && typeof fetchImpl === "function") {
+    const apiBase = String(base).replace(/\/+$/, "").replace(/\/api$/, "");
+    const cache = new Map();
+    return {
+      ok: true,
+      kind: "api",
+      source: `${apiBase}/api/issues/<KEY>`,
+      lookup: async (key) => {
+        if (cache.has(key)) return cache.get(key);
+        let status = null;
+        try {
+          const res = await fetchImpl(`${apiBase}/api/issues/${encodeURIComponent(key)}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(config.ISSUE_LOOKUP_TIMEOUT_MS || 10000),
+          });
+          if (res.ok) {
+            const body = await res.json();
+            if (body && typeof body.status === "string") status = body.status.toLowerCase();
+          }
+        } catch {
+          status = null; // network/parse error: unknown, fail closed (message dropped: it could echo a URL)
+        }
+        cache.set(key, status);
+        return status;
+      },
+    };
+  }
+  return { ok: false, kind: "none", source: null, error: "no status source", lookup: async () => null };
+}
+
+/** Read-only git query. null on ANY failure (caller keeps the dir). No optional locks, no fsmonitor hook. */
+function gitReadOnly(args, cwd, config) {
+  try {
+    return execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: (config && config.WT_GIT_TIMEOUT_MS) || 120000,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Hard realpath guard: candidate must resolve strictly inside `root` and overlap no protected path. */
+export function realpathGuard(candidate, root, config = CONFIG) {
+  const rc = safeRealpath(candidate);
+  const rr = safeRealpath(root);
+  if (rc === rr || !isPathAncestorOf(rr, rc)) return { ok: false, reason: "outside-root" };
+  const hit = findDenylistOverlap(candidate, protectedPaths(config).map((p) => ({ path: p, source: "protected" })));
+  if (hit) return { ok: false, reason: `protected-path(${hit.path})` };
+  return { ok: true };
+}
+
+function listRuleEntries(root) {
+  let ents;
+  try {
+    ents = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return null; // root missing/unreadable
+  }
+  return ents.sort((a, b) => (a.name < b.name ? -1 : 1)).map((e) => ({
+    name: e.name,
+    path: path.join(root, e.name),
+    kind: e.isSymbolicLink() ? "symlink" : e.isDirectory() ? "dir" : "other",
+  }));
+}
+
+function dayLabel(days) {
+  return Number.isInteger(days) ? String(days) : String(Math.round(days * 100) / 100);
+}
+
+/**
+ * Rule 1 decision for ONE direct entry of <work>/wt. Pure of side effects
+ * (only reads). ctx = { nowMs, config, root, lookup, guardsOk, guardError, denylist,
+ * registered, refs, worktrees }. Order is cheap-first; the first failing check is the reason.
+ */
+export async function evaluateWtClosedEntry(entry, ctx) {
+  const { config, nowMs } = ctx;
+  const key = issueKeyOfDirName(entry.name);
+  const rec = { path: entry.path, name: entry.name, key, issueStatus: null, action: "KEEP", reason: "" };
+  const keep = (reason) => ((rec.reason = reason), rec);
+  if (entry.kind === "symlink") return keep("symlink(not-followed)");
+  if (entry.kind !== "dir") return keep("not-a-directory");
+  if (!key) return keep("no-issue-key");
+  const rp = realpathGuard(entry.path, ctx.root, config);
+  if (!rp.ok) return keep(rp.reason);
+  if (!ctx.guardsOk) return keep(`guard-unavailable(${ctx.guardError})`);
+  const denied = findDenylistOverlap(entry.path, ctx.denylist || []);
+  if (denied) return keep(`denylist(${denied.source})`);
+  if (isPathAncestorOf(entry.path, config.SELF_SCRIPT_PATH)) return keep("self");
+  if (hasKeepMarker(entry.path, config)) return keep("keep-marker");
+  if (findRegisteredOverlap(entry.path, ctx.registered || []) !== null) return keep("db-registered");
+  const ref = findReferenceOverlap(entry.path, ctx.refs || [], worktreeScanRoots(config));
+  if (ref) return keep(`referenced(${ref.source})`);
+  const wtReg = (ctx.worktrees || []).find((w) => samePathOrReal(w.path, entry.path));
+  if (wtReg && wtReg.locked) return keep("locked-worktree");
+
+  const status = await ctx.lookup(key);
+  rec.issueStatus = status;
+  if (status === null || status === undefined) return keep("status-unknown");
+  if (!(config.WT_CLOSED_STATUSES || ["done", "cancelled"]).includes(status)) return keep(`open-issue(status=${status})`);
+
+  const minDays = config.WT_CLOSED_MIN_AGE_DAYS;
+  if (directoryHasFileNewerThan(entry.path, nowMs - minDays * DAY_MS, [".git"])) return keep(`young(<${dayLabel(minDays)}d)`);
+
+  if (!existsSync(path.join(entry.path, ".git"))) return keep("not-a-repo");
+  const porcelain = gitReadOnly(["status", "--porcelain"], entry.path, config);
+  if (porcelain === null) return keep("git-error(status)");
+  if (porcelain.trim().length > 0) return keep("dirty");
+  const stash = gitReadOnly(["stash", "list"], entry.path, config);
+  if (stash === null) return keep("git-error(stash)");
+  if (stash.trim().length > 0) return keep("stash");
+  const head = gitReadOnly(["rev-parse", "HEAD"], entry.path, config);
+  if (head === null || !head.trim()) return keep("git-error(head)");
+  const remotes = gitReadOnly(["branch", "-r", "--contains", head.trim()], entry.path, config);
+  if (remotes === null) return keep("git-error(branch)");
+  if (remotes.trim().length === 0) return keep("unpushed");
+  rec.action = "DELETE";
+  rec.reason = "closed-issue+clean+pushed";
+  return rec;
+}
+
+/** True when a job dir looks live: a pid file with a live process, a status file saying running, or fresh activity. */
+export function jobLooksRunning(dirPath, nowMs, config = CONFIG) {
+  let names = [];
+  try {
+    names = readdirSync(dirPath);
+  } catch {
+    return "unreadable"; // cannot prove it is idle
+  }
+  for (const n of names) {
+    if (n === "pid" || n.endsWith(".pid")) {
+      const pid = Number.parseInt(String(safeRead(path.join(dirPath, n))).trim(), 10);
+      if (Number.isInteger(pid) && pid > 0 && existsSync(path.join(config.PROC_DIR || "/proc", String(pid)))) return `pid-alive(${pid})`;
+    }
+    if (/^status(\.txt|\.json)?$/i.test(n) && /\brunning\b/i.test(String(safeRead(path.join(dirPath, n))).slice(0, 4096))) return "status-file";
+  }
+  if (directoryHasFileNewerThan(dirPath, nowMs - (config.PA_CI_JOBS_RUNNING_GRACE_MS || 3600000))) return "recent-activity";
+  return null;
+}
+
+function safeRead(p) {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/** Rule 2 decision for ONE direct entry of <work>/pa-ci/jobs. */
+export function evaluatePaCiJobEntry(entry, { nowMs, config, root }) {
+  const rec = { path: entry.path, name: entry.name, action: "KEEP", reason: "" };
+  const keep = (reason) => ((rec.reason = reason), rec);
+  if (entry.kind === "symlink") return keep("symlink(not-followed)");
+  if (entry.kind !== "dir") return keep("not-a-directory");
+  const rp = realpathGuard(entry.path, root, config);
+  if (!rp.ok) return keep(rp.reason);
+  const running = jobLooksRunning(entry.path, nowMs, config);
+  if (running) return keep(`running(${running})`);
+  const days = config.PA_CI_JOBS_MAX_AGE_DAYS;
+  if (directoryHasFileNewerThan(entry.path, nowMs - days * DAY_MS)) return keep(`young(<${dayLabel(days)}d)`);
+  rec.action = "DELETE";
+  rec.reason = `age>${dayLabel(days)}d`;
+  return rec;
+}
+
+function sizeEntry(rec, entry, config, sizeFn) {
+  if (entry.kind !== "dir") {
+    rec.sizeBytes = statSize(entry.path); // symlink: the link itself, never its target
+  } else {
+    const n = sizeFn(entry.path, config);
+    rec.sizeBytes = n === null || n === undefined ? null : n;
+  }
+  rec.sizeHuman = rec.sizeBytes === null ? "unknown" : bytesToHuman(rec.sizeBytes);
+}
+
+const defaultSizeFn = (p, config) => boundedDuBytes(p, config.WT_SIZE_TIMEOUT_MS || 600000);
+
+function ruleTotals(candidates, apply) {
+  const del = candidates.filter((c) => c.action === "DELETE");
+  const sum = (xs) => xs.reduce((t, c) => t + (c.sizeBytes || 0), 0);
+  const deleted = candidates.filter((c) => c.result === "deleted");
+  return {
+    scanned: candidates.length,
+    delete: del.length,
+    keep: candidates.length - del.length,
+    wouldFreeBytes: sum(del),
+    wouldFreeHuman: bytesToHuman(sum(del)),
+    deleted: deleted.length,
+    freedBytes: apply ? sum(deleted) : 0,
+    freedHuman: bytesToHuman(apply ? sum(deleted) : 0),
+    sizeUnknown: candidates.filter((c) => c.sizeBytes === null).length,
+  };
+}
+
+/**
+ * Rule 1: closed-issue dirs in <work>/wt. `guards` = { ok, error, denylist, registered, refs, worktrees,
+ * reload?: async () => { denylist, worktrees } | null }.
+ */
+export async function runWtClosed(summary, { apply, nowMs, config, guards, source, sizeFn = defaultSizeFn }) {
+  const root = wtClosedRoot(config);
+  const cat = { rule: "wt-closed", root, minAgeDays: config.WT_CLOSED_MIN_AGE_DAYS, statusSource: source.ok ? source.kind : null, candidates: [] };
+  summary.categories.wtClosed = cat;
+  if (!source.ok) {
+    cat.status = "skipped";
+    cat.skipped = source.error === "no status source" ? "skipped: no status source" : `skipped: ${source.error}`;
+    cat.totals = ruleTotals([], apply);
+    return cat;
+  }
+  const entries = listRuleEntries(root);
+  if (entries === null) {
+    cat.status = "skipped";
+    cat.skipped = `skipped: ${root} missing or unreadable`;
+    cat.totals = ruleTotals([], apply);
+    return cat;
+  }
+  cat.status = "ok";
+  const ctx = { nowMs, config, root, lookup: source.lookup, guardsOk: guards.ok, guardError: guards.error, denylist: guards.denylist, registered: guards.registered, refs: guards.refs, worktrees: guards.worktrees };
+  const byPath = new Map();
+  for (const entry of entries) {
+    const rec = await evaluateWtClosedEntry(entry, ctx);
+    sizeEntry(rec, entry, config, sizeFn);
+    cat.candidates.push(rec);
+    byPath.set(rec.path, entry);
+  }
+  if (apply) {
+    const todo = cat.candidates.filter((c) => c.action === "DELETE");
+    let fresh = null;
+    if (todo.length && guards.reload) fresh = await guards.reload(); // denylist + registry: the start snapshot is stale after sizing
+    for (const rec of todo) {
+      if (!fresh) {
+        rec.result = "skipped-at-delete(guard-reload-failed)";
+        continue;
+      }
+      const again = await evaluateWtClosedEntry(byPath.get(rec.path), { ...ctx, nowMs: Date.now(), denylist: fresh.denylist, worktrees: fresh.worktrees });
+      if (again.action !== "DELETE") {
+        rec.result = `skipped-at-delete(${again.reason})`;
+        continue;
+      }
+      try {
+        rmSync(rec.path, { recursive: true, force: true }); // rmSync never follows a symlink out of the tree
+      } catch {
+        // checked below
+      }
+      rec.result = existsSync(rec.path) ? "failed" : "deleted";
+    }
+    if (cat.candidates.some((c) => c.result === "deleted")) cat.registrationPrune = pruneWorktreeRegistrations(config.WORKTREE_OBJECT_STORE_DIR);
+  }
+  cat.totals = ruleTotals(cat.candidates, apply);
+  return cat;
+}
+
+/** Rule 2: <work>/pa-ci/jobs age rule. Touches nothing else in <work>/pa-ci. */
+export function runPaCiJobs(summary, { apply, nowMs, config, sizeFn = defaultSizeFn }) {
+  const root = paCiJobsRoot(config);
+  const cat = { rule: "pa-ci-jobs", root, maxAgeDays: config.PA_CI_JOBS_MAX_AGE_DAYS, candidates: [] };
+  summary.categories.paCiJobs = cat;
+  const entries = listRuleEntries(root);
+  if (entries === null) {
+    cat.status = "skipped";
+    cat.skipped = `skipped: ${root} missing or unreadable`;
+    cat.totals = ruleTotals([], apply);
+    return cat;
+  }
+  cat.status = "ok";
+  const byPath = new Map();
+  for (const entry of entries) {
+    const rec = evaluatePaCiJobEntry(entry, { nowMs, config, root });
+    sizeEntry(rec, entry, config, sizeFn);
+    cat.candidates.push(rec);
+    byPath.set(rec.path, entry);
+  }
+  if (apply) {
+    for (const rec of cat.candidates.filter((c) => c.action === "DELETE")) {
+      const again = evaluatePaCiJobEntry(byPath.get(rec.path), { nowMs: Date.now(), config, root }); // a job may have started since the scan
+      if (again.action !== "DELETE") {
+        rec.result = `skipped-at-delete(${again.reason})`;
+        continue;
+      }
+      try {
+        rmSync(rec.path, { recursive: true, force: true });
+      } catch {
+        // checked below
+      }
+      rec.result = existsSync(rec.path) ? "failed" : "deleted";
+    }
+  }
+  cat.totals = ruleTotals(cat.candidates, apply);
+  return cat;
+}
+
+/** Builds the guard bundle rule 1 needs (used by --only runs; the full run reuses its own loads). */
+async function loadWtClosedGuards({ config, loadRegistered, loadReferences, loadDenylistFn, loadRegistryFn }) {
+  const reg = await loadRegistered({ config });
+  const refs = await loadReferences({ config });
+  const deny = await loadDenylistFn({ config });
+  const registry = await loadRegistryFn({ config });
+  return guardBundle({ reg, refs, deny, registry, loadDenylistFn, loadRegistryFn, config });
+}
+
+function guardBundle({ reg, refs, deny, registry, loadDenylistFn, loadRegistryFn, config }) {
+  const failed = [];
+  if (reg.status !== "ok") failed.push("registered-paths");
+  if (refs.status !== "ok") failed.push("live-references");
+  if (deny.status !== "ok") failed.push("denylist");
+  return {
+    ok: failed.length === 0,
+    error: failed.join("+"),
+    denylist: deny.entries || [],
+    registered: reg.status === "ok" ? reg.paths : [],
+    refs: refs.refs || [],
+    worktrees: registry.worktrees || [],
+    reload: async () => {
+      const denyNow = await loadDenylistFn({ config });
+      if (denyNow.status !== "ok") return null;
+      const registryNow = await loadRegistryFn({ config });
+      return { denylist: denyNow.entries || [], worktrees: registryNow.worktrees || [] };
+    },
+  };
+}
+
+function printRuleCandidates(title, cat, mode) {
+  console.log(`${title}: root ${cat.root}`);
+  if (cat.status !== "ok") {
+    console.log(`  ${cat.skipped}`);
+    return;
+  }
+  for (const c of cat.candidates) {
+    const result = c.result ? `  -> ${c.result}` : "";
+    console.log(`  ${c.action.padEnd(6)} ${String(c.sizeHuman).padStart(9)}  ${c.path}  [${c.reason}]${result}`);
+  }
+  const t = cat.totals;
+  const verb = mode === "apply" ? `deleted ${t.deleted}, freed ${t.freedHuman}` : `would delete ${t.delete}, would free ${t.wouldFreeHuman}`;
+  console.log(`  total ${title}: ${t.scanned} dirs scanned, ${verb}, kept ${t.keep}${t.sizeUnknown ? `, size unknown ${t.sizeUnknown}` : ""}`);
+  if (cat.registrationPrune) console.log(`  git worktree prune: ${cat.registrationPrune.pruned} stale registration(s) pruned`);
+}
+
 function parseArgs(argv) {
+  const valueOf = (flag) => {
+    const eq = argv.find((a) => a.startsWith(`${flag}=`));
+    if (eq) return eq.slice(flag.length + 1);
+    const i = argv.indexOf(flag);
+    return i >= 0 && i + 1 < argv.length && !argv[i + 1].startsWith("--") ? argv[i + 1] : null;
+  };
+  const daysRaw = valueOf("--pa-ci-jobs-days");
+  if (argv.some((a) => a === "--pa-ci-jobs-days" || a.startsWith("--pa-ci-jobs-days=")) && !(Number(daysRaw) > 0 && Number.isFinite(Number(daysRaw)))) {
+    throw new Error(`--pa-ci-jobs-days needs a positive number (got ${JSON.stringify(daysRaw)})`);
+  }
+  if (argv.includes("--only") && valueOf("--only") === null) throw new Error("--only needs a value (supported: " + ONLY_MODES.join(", ") + ")");
   return {
     apply: argv.includes("--apply"),
     json: argv.includes("--json"),
-    only: (argv.find((a) => a.startsWith("--only=")) || "").slice("--only=".length) || null,
+    only: valueOf("--only") || null,
+    paCiJobsDays: daysRaw === null ? null : Number(daysRaw),
   };
 }
 
@@ -2365,8 +2847,12 @@ export async function run({
   loadRegistryFn = loadWorktreeRegistry,
   only = null,
   statfs = statfsSync,
+  sizeFn = defaultSizeFn,
+  issueStatusEnv = process.env,
+  issueFetch = globalThis.fetch,
 } = {}) {
-  if (only !== null && only !== "backups") throw new Error(`unsupported --only=${only} (supported: backups)`);
+  const onlySet = parseOnly(only);
+  const want = (mode) => onlySet === null || onlySet.has(mode);
   const summary = { mode: apply ? "apply" : "dry-run", only, timestamp: new Date(nowMs).toISOString(), categories: {} };
   const dfPath = config.DISK_ALARM_PATH || "/";
   summary.df = { path: dfPath, freeBefore: fsFreeBytes(dfPath, statfs) };
@@ -2375,8 +2861,15 @@ export async function run({
     summary.df.deltaBytes =
       summary.df.freeBefore === null || summary.df.freeAfter === null ? null : summary.df.freeAfter - summary.df.freeBefore;
   };
-  if (only === "backups") {
-    runBackups(summary, { apply, config });
+  if (onlySet !== null) {
+    // --only: just the named rules. Guards are loaded only for the rule that needs them
+    // (wt-closed); `--only=backups` loads nothing.
+    if (want("backups")) runBackups(summary, { apply, config });
+    if (want("wt-closed")) {
+      const guards = await loadWtClosedGuards({ config, loadRegistered, loadReferences, loadDenylistFn, loadRegistryFn });
+      await runWtClosed(summary, { apply, nowMs, config, guards, source: createIssueStatusSource({ config, env: issueStatusEnv, fetchImpl: issueFetch }), sizeFn });
+    }
+    if (want("pa-ci-jobs")) runPaCiJobs(summary, { apply, nowMs, config, sizeFn });
     finishDf();
     return summary;
   }
@@ -2529,7 +3022,7 @@ export async function run({
       // Informational: why a dir was left alone. Only the reasons an operator
       // must see (the others already have their own excluded* lists).
       skipped: evaluations
-        .filter((e) => e.skipReason === "not-a-repo" || e.skipReason === "unregistered-clone" || e.skipReason === "locked-worktree" || String(e.skipReason).startsWith("denylist"))
+        .filter((e) => e.skipReason === "protected-root" || e.skipReason === "not-a-repo" || e.skipReason === "unregistered-clone" || e.skipReason === "locked-worktree" || String(e.skipReason).startsWith("denylist"))
         .map((e) => ({ path: e.path, reason: e.skipReason })),
       denylistGuardFailureExcludedPaths: denylistGuardActive ? [] : ageEligible.map((e) => e.path),
       excludedReview: evaluations.filter((e) => e.classification === "review").map((e) => e.path),
@@ -2546,6 +3039,17 @@ export async function run({
       registrationPrune,
     };
   }
+
+  // -- closed-issue dirs in <work>/wt (PLA-14947) + <work>/pa-ci/jobs age rule --
+  await runWtClosed(summary, {
+    apply,
+    nowMs,
+    config,
+    guards: guardBundle({ reg: registeredLookup, refs: refLookup, deny: denyLookup, registry: registryLookup, loadDenylistFn, loadRegistryFn, config }),
+    source: createIssueStatusSource({ config, env: issueStatusEnv, fetchImpl: issueFetch }),
+    sizeFn,
+  });
+  runPaCiJobs(summary, { apply, nowMs, config, sizeFn });
 
   // -- agent checkouts + gear-camera caches (PLA-10159) --
   runAgentCheckouts(summary, { apply, nowMs, config, registeredPaths, guardsActive: registeredGuardActive && referenceGuardActive, referencedPaths: refLookup.refs });
@@ -2826,10 +3330,13 @@ function printRefillWatch(summary) {
 }
 
 export function printSummary(summary) {
-  if (summary.only === "backups") {
-    console.log(`host-disk-janitor: mode=${summary.mode} only=backups at ${summary.timestamp}`);
-    printBackups(summary);
+  if (summary.only) {
+    console.log(`host-disk-janitor: mode=${summary.mode} only=${summary.only} at ${summary.timestamp}`);
+    if (summary.categories.backups) printBackups(summary);
+    if (summary.categories.wtClosed) printRuleCandidates("wt-closed", summary.categories.wtClosed, summary.mode);
+    if (summary.categories.paCiJobs) printRuleCandidates("pa-ci-jobs", summary.categories.paCiJobs, summary.mode);
     printDf(summary);
+    if (summary.mode !== "apply") console.log("\nDry-run only. Re-run with --apply to delete/act.");
     return;
   }
   const c = summary.categories;
@@ -2965,6 +3472,8 @@ export function printSummary(summary) {
     );
     if (k.applied) console.log(`             real df delta: ${k.dfFreedBytes === null ? "unknown" : bytesToHuman(k.dfFreedBytes)} freed${k.errors.length ? `; errors: ${k.errors.join(" | ")}` : ""}`);
   }
+  if (c.wtClosed) printRuleCandidates("wt-closed", c.wtClosed, summary.mode);
+  if (c.paCiJobs) printRuleCandidates("pa-ci-jobs", c.paCiJobs, summary.mode);
   console.log("");
   const d = summary.diskAlarm;
   if (d.usePercent === null) {
@@ -3000,8 +3509,16 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
-  const { apply, json, only } = parseArgs(process.argv.slice(2));
-  const summary = await run({ apply, only });
+  let args;
+  try {
+    args = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`host-disk-janitor: ${err.message}`);
+    process.exit(2);
+  }
+  const { apply, json, only, paCiJobsDays } = args;
+  const runConfig = paCiJobsDays ? { ...CONFIG, PA_CI_JOBS_MAX_AGE_DAYS: paCiJobsDays } : CONFIG;
+  const summary = await run({ apply, only, config: runConfig });
   if (json) {
     console.log(JSON.stringify(summary, null, 2));
   } else {
@@ -3018,7 +3535,7 @@ if (isMainModule()) {
     mkdirSync(CONFIG.STATE_DIR, { recursive: true });
     // --only runs write their own state file so the liveness watchdog keeps
     // tracking the full daily run via last-run.json.
-    writeFileSync(path.join(CONFIG.STATE_DIR, only ? `last-run-${only}.json` : "last-run.json"), JSON.stringify(summary, null, 2));
+    writeFileSync(path.join(CONFIG.STATE_DIR, only ? `last-run-${only.replace(/[^A-Za-z0-9-]+/g, "_")}.json` : "last-run.json"), JSON.stringify(summary, null, 2));
   } catch {
     // Observability is best-effort; never fail the run over a state-file write.
   }
