@@ -1371,6 +1371,19 @@ test("run() dry-run alarm never makes a network call even when threshold is exce
   for (const remote of remotes) rmSync(remote, { recursive: true, force: true });
 });
 
+test("run() records diskAlarm.measuredAt at the df reading, not at the run start (PLA-14801)", async () => {
+  const { home, remotes, config } = buildSandbox();
+  const startMs = Date.now() - 3600 * 1000; // pretend the run started an hour ago
+  const before = Date.now();
+  const summary = await run({ apply: false, nowMs: startMs, config, loadRegistered: testRegistered() });
+  const after = Date.now();
+  assert.equal(summary.timestamp, new Date(startMs).toISOString());
+  const m = Date.parse(summary.diskAlarm.measuredAt);
+  assert.ok(m >= before && m <= after, "measuredAt is the real reading time, not summary.timestamp");
+  rmSync(home, { recursive: true, force: true });
+  for (const remote of remotes) rmSync(remote, { recursive: true, force: true });
+});
+
 // ---------------------------------------------------------------------------
 // 2026-09-09 reap fix: DB-registered plugin package paths are never deletion-eligible
 // ---------------------------------------------------------------------------
