@@ -2323,30 +2323,60 @@ test("wt-closed AC3: HEAD not on any remote branch -> KEEP unpushed", async () =
   rmSync(sb.home, { recursive: true, force: true });
 });
 
-test("wt-closed AC4: a stash keeps the dir; for a linked worktree the stash is repo-wide", async () => {
+test("wt-closed AC4 (PLA-14957): a standalone clone's OWN stash keeps the dir", async () => {
   const sb = wtSandbox();
   const d = sb.clone("PLA-4-stash");
   writeFileSync(path.join(d, "f.txt"), "to stash");
   g(["stash", "push", "-q"], d);
   ageTree(d, 10);
-  // linked worktree of the seed repo: clean + pushed, but the seed repo holds a stash
+  sb.setStatus(done("PLA-4"));
+  const s = await sb.wtRun({ apply: true });
+  assert.deepEqual([sb.byName(s)["PLA-4-stash"].action, sb.byName(s)["PLA-4-stash"].reason], ["KEEP", "stash"]);
+  assert.ok(existsSync(d));
+  assert.match(g(["stash", "list"], d), /stash@\{0\}/, "own stash untouched");
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC4b (PLA-14957): a linked worktree ignores the shared repo stash -> DELETE, stash entry survives", async () => {
+  const sb = wtSandbox();
+  writeFileSync(path.join(sb.seed, "f.txt"), "seed edit");
+  g(["stash", "push", "-q"], sb.seed);
+  const stashBefore = g(["stash", "list"], sb.seed);
+  assert.match(stashBefore, /stash@\{0\}/, "sanity: shared repo holds a stash");
   const linked = path.join(sb.wt, "PLA-5-linked");
   g(["worktree", "add", "-q", "--detach", linked, "origin/main"], sb.seed);
   ageTree(linked, 10);
-  sb.setStatus(done("PLA-4", "PLA-5"));
-  let s = await sb.wtRun({ apply: true });
-  assert.deepEqual([sb.byName(s)["PLA-4-stash"].action, sb.byName(s)["PLA-4-stash"].reason], ["KEEP", "stash"]);
-  assert.equal(sb.byName(s)["PLA-5-linked"].action, "DELETE", "sanity: seed repo has no stash yet");
-  assert.ok(!existsSync(linked), "linked worktree deleted when no shared stash exists");
-  // now a shared stash exists in the seed repo -> the next linked worktree is kept
+  assert.ok(lstatSync(path.join(linked, ".git")).isFile(), "sanity: linked worktree has a .git FILE");
+  sb.setStatus(done("PLA-5"));
+  const dry = await sb.wtRun();
+  assert.deepEqual([sb.byName(dry)["PLA-5-linked"].action, sb.byName(dry)["PLA-5-linked"].reason], ["DELETE", "closed-issue+clean+pushed(shared-stash-ignored)"]);
+  assert.ok(existsSync(linked), "dry-run deletes nothing");
+  const s = await sb.wtRun({ apply: true });
+  assert.equal(sb.byName(s)["PLA-5-linked"].result, "deleted");
+  assert.ok(!existsSync(linked));
+  assert.equal(g(["stash", "list"], sb.seed), stashBefore, "shared stash list unchanged after --apply");
+  rmSync(sb.home, { recursive: true, force: true });
+});
+
+test("wt-closed AC4c (PLA-14957): linked worktree dirty / unpushed with a shared stash is still KEPT", async () => {
+  const sb = wtSandbox();
   writeFileSync(path.join(sb.seed, "f.txt"), "seed edit");
   g(["stash", "push", "-q"], sb.seed);
-  const linked2 = path.join(sb.wt, "PLA-5-linked2");
-  g(["worktree", "add", "-q", "--detach", linked2, "origin/main"], sb.seed);
-  ageTree(linked2, 10);
-  s = await sb.wtRun({ apply: true });
-  assert.deepEqual([sb.byName(s)["PLA-5-linked2"].action, sb.byName(s)["PLA-5-linked2"].reason], ["KEEP", "stash"]);
-  assert.ok(existsSync(linked2));
+  const dirty = path.join(sb.wt, "PLA-6-dirty");
+  g(["worktree", "add", "-q", "--detach", dirty, "origin/main"], sb.seed);
+  writeFileSync(path.join(dirty, "new.txt"), "u");
+  ageTree(dirty, 10);
+  const unpushed = path.join(sb.wt, "PLA-7-unpushed");
+  g(["worktree", "add", "-q", "--detach", unpushed, "origin/main"], sb.seed);
+  writeFileSync(path.join(unpushed, "local.txt"), "l");
+  g(["add", "."], unpushed);
+  g(["commit", "-q", "-m", "local only"], unpushed);
+  ageTree(unpushed, 10);
+  sb.setStatus(done("PLA-6", "PLA-7"));
+  const s = await sb.wtRun({ apply: true });
+  assert.deepEqual([sb.byName(s)["PLA-6-dirty"].action, sb.byName(s)["PLA-6-dirty"].reason], ["KEEP", "dirty"]);
+  assert.deepEqual([sb.byName(s)["PLA-7-unpushed"].action, sb.byName(s)["PLA-7-unpushed"].reason], ["KEEP", "unpushed"]);
+  assert.ok(existsSync(dirty) && existsSync(unpushed));
   rmSync(sb.home, { recursive: true, force: true });
 });
 

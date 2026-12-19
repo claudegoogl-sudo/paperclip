@@ -85,7 +85,7 @@ Check the effect with a dry-run: `node scripts/host-disk-janitor.mjs`.
 | `/tmp/pv-*` | Test roots of `run-vitest-stable.mjs`. Deleted after 24 hours, unless a live process uses the dir (cwd, root, mmap or open fd). If the live-process scan fails, nothing is deleted (PLA-13758). |
 | Agent checkouts | `cop*_wt` and `pla*` checkouts under `instances/default/workspaces/*` and `~/.paperclip-worktrees/*`, idle 14+ days. Any dirty file or unpushed commit keeps the checkout. Deletes only if `~/.config/host-disk-janitor/agent-checkouts.enabled` exists. Cap: 5 GB per run (PLA-10159). |
 | gear-camera-app | Stale children of `test-builds/` and `.cache/` only, same guards and byte cap. |
-| Closed-issue dirs (`wt-closed`, PLA-14947) | Direct subdirs of `~/work/wt` named `<ISSUE-KEY>...` (regex `^[A-Z]+-\d+`). Deleted only when ALL hold: the issue is `done` or `cancelled`; `git status --porcelain` is empty (untracked counts); `git stash list` is empty (for a linked worktree the stash is repo-wide); HEAD is on a remote branch; the newest file (not `.git`) is older than 3 days (`WT_CLOSED_MIN_AGE_DAYS`); no denylist / live-reference / keep-marker / DB-registered / locked-worktree hit. Names without a key, non-directories and symlinks are kept. Unknown issue, lookup error, any other status or any failing git command keeps the dir (fail closed). After a delete the object store gets `git worktree prune`. |
+| Closed-issue dirs (`wt-closed`, PLA-14947) | Direct subdirs of `~/work/wt` named `<ISSUE-KEY>...` (regex `^[A-Z]+-\d+`). Deleted only when ALL hold: the issue is `done` or `cancelled`; `git status --porcelain` is empty (untracked counts); `git stash list` is empty for a standalone clone (`.git` is a directory: the dir owns its stash, so a stash keeps it). A linked worktree (`.git` is a file) ignores the repo-wide stash of the shared object store, because deleting the dir cannot delete a stash entry (PLA-14957); HEAD is on a remote branch; the newest file (not `.git`) is older than 3 days (`WT_CLOSED_MIN_AGE_DAYS`); no denylist / live-reference / keep-marker / DB-registered / locked-worktree hit. Names without a key, non-directories and symlinks are kept. Unknown issue, lookup error, any other status or any failing git command keeps the dir (fail closed). After a delete the object store gets `git worktree prune`. |
 | `pa-ci/jobs` age rule (`pa-ci-jobs`, PLA-14947) | Direct subdirs of `~/work/pa-ci/jobs` whose newest file is older than 7 days (`PA_CI_JOBS_MAX_AGE_DAYS`, or `--pa-ci-jobs-days N`). A job that looks running is kept: a `pid`/`*.pid` file with a live process, a `status` file that says `running`, or any file newer than 1 hour. `~/work/pa-ci/repo` and everything else in `~/work/pa-ci` is never touched. |
 | Alarm credential | Scoped key file `~/.paperclip/keys/janitor.key` (raw token; override `PLA_JANITOR_KEY_FILE`). Missing, empty or malformed file: no alarm, no fallback to `auth.json` (PLA-11601). |
 | Disk report | Every run prints `df delta: free A -> B (+C real)` (statvfs), so reported and real freed space can be compared. |
@@ -115,12 +115,13 @@ Build the file from the API with a read-only key, for example one `GET /api/issu
 
 | Reason | Meaning |
 |---|---|
-| `closed-issue+clean+pushed` | DELETE (rule 1) |
+| `closed-issue+clean+pushed` | DELETE (rule 1, standalone clone) |
+| `closed-issue+clean+pushed(shared-stash-ignored)` | DELETE (rule 1, linked worktree; the shared repo stash is not touched) |
 | `age>7d` | DELETE (rule 2) |
 | `no-issue-key`, `not-a-directory`, `symlink(not-followed)` | name or type not in scope |
 | `status-unknown`, `open-issue(status=...)` | issue not known / not closed |
 | `young(<3d)`, `young(<7d)` | newest file too new |
-| `dirty`, `stash`, `unpushed`, `not-a-repo`, `git-error(...)` | checkout not provably safe |
+| `dirty`, `stash` (standalone clone with its own stash only), `unpushed`, `not-a-repo`, `git-error(...)` | checkout not provably safe |
 | `denylist(...)`, `referenced(...)`, `keep-marker`, `db-registered`, `locked-worktree`, `self`, `guard-unavailable(...)` | same guards as the 30-day worktree rule |
 | `running(pid-alive/status-file/recent-activity)` | pa-ci job looks live |
 | `outside-root`, `protected-path(...)` | realpath guard |

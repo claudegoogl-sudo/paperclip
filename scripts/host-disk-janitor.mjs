@@ -159,7 +159,8 @@ export const CONFIG = {
   WORKTREE_MAX_AGE_DAYS: 30,
   // -- closed-issue dirs in ~/work/wt (PLA-14947, option B of PLA-14944) --
   // A direct subdir of <work>/wt named `<ISSUE-KEY>...` is deleted only when the
-  // issue is done/cancelled AND the checkout is clean, has no stash and its HEAD
+  // issue is done/cancelled AND the checkout is clean, has no own stash (a linked
+  // worktree ignores the shared repo stash, PLA-14957) and its HEAD
   // is on a remote branch AND it is idle for WT_CLOSED_MIN_AGE_DAYS. Unknown
   // issue / lookup error / any other status keeps it (fail closed). null dirs =
   // derived from WORKTREE_SCAN_DIRS[0] at run time, so a sandboxed config stays sandboxed.
@@ -2313,16 +2314,27 @@ export async function evaluateWtClosedEntry(entry, ctx) {
   const porcelain = gitReadOnly(["status", "--porcelain"], entry.path, config);
   if (porcelain === null) return keep("git-error(status)");
   if (porcelain.trim().length > 0) return keep("dirty");
-  const stash = gitReadOnly(["stash", "list"], entry.path, config);
-  if (stash === null) return keep("git-error(stash)");
-  if (stash.trim().length > 0) return keep("stash");
+  // PLA-14957: a LINKED worktree (.git is a FILE) shares refs/stash with the main repo. Deleting
+  // the dir cannot delete a stash entry, so the repo-wide stash is ignored for it. A standalone
+  // clone (.git is a DIRECTORY) owns its stash: deleting the dir would destroy it -> KEEP.
+  let linked = false;
+  try {
+    linked = lstatSync(path.join(entry.path, ".git")).isFile();
+  } catch {
+    return keep("git-error(gitfile)");
+  }
+  if (!linked) {
+    const stash = gitReadOnly(["stash", "list"], entry.path, config);
+    if (stash === null) return keep("git-error(stash)");
+    if (stash.trim().length > 0) return keep("stash");
+  }
   const head = gitReadOnly(["rev-parse", "HEAD"], entry.path, config);
   if (head === null || !head.trim()) return keep("git-error(head)");
   const remotes = gitReadOnly(["branch", "-r", "--contains", head.trim()], entry.path, config);
   if (remotes === null) return keep("git-error(branch)");
   if (remotes.trim().length === 0) return keep("unpushed");
   rec.action = "DELETE";
-  rec.reason = "closed-issue+clean+pushed";
+  rec.reason = linked ? "closed-issue+clean+pushed(shared-stash-ignored)" : "closed-issue+clean+pushed";
   return rec;
 }
 
