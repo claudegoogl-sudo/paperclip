@@ -99,6 +99,13 @@ describe("databaseClientOptionsFromEnv", () => {
       connection: { application_name: "paperclip-controller-instance-lease", statement_timeout: "8000" },
     });
   });
+
+  it("sends no statement timeout at all for the explicit null sentinel", () => {
+    expect(postgresJsOptions({ applicationName: "paperclip-controller-instance-lease", statementTimeoutMs: null })).toEqual({
+      connection: { application_name: "paperclip-controller-instance-lease" },
+    });
+    expect(postgresJsOptions({ statementTimeoutMs: null })).toEqual({});
+  });
 });
 
 describe("resolveDatabaseClientOptions", () => {
