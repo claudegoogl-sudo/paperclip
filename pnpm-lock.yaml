@@ -43,7 +43,7 @@ patchedDependencies:
     hash: vy6fb6n55os5u5npip6zprge7q
     path: patches/acpx@0.12.0.patch
   acpx@0.22.0:
-    hash: h5ancy7ufxmu77oqlb4fzfuryy
+    hash: r4omxhli6ycfihlmggc7it7dui
     path: patches/acpx@0.22.0.patch
   embedded-postgres@18.1.0-beta.16:
     hash: 55uhvnotpqyiy37rn3pqpukhei
@@ -170,7 +170,7 @@ importers:
         version: link:../shared
       acpx:
         specifier: 0.22.0
-        version: 0.22.0(patch_hash=h5ancy7ufxmu77oqlb4fzfuryy)
+        version: 0.22.0(patch_hash=r4omxhli6ycfihlmggc7it7dui)
       picocolors:
         specifier: ^1.1.1
         version: 1.1.1
@@ -554,7 +554,7 @@ importers:
         version: 0.170.0
       acpx:
         specifier: 0.22.0
-        version: 0.22.0(patch_hash=h5ancy7ufxmu77oqlb4fzfuryy)
+        version: 0.22.0(patch_hash=r4omxhli6ycfihlmggc7it7dui)
       ajv:
         specifier: ^8.20.0
         version: 8.20.0
@@ -1064,7 +1064,7 @@ importers:
         version: 8.18.0
       acpx:
         specifier: 0.22.0
-        version: 0.22.0(patch_hash=h5ancy7ufxmu77oqlb4fzfuryy)
+        version: 0.22.0(patch_hash=r4omxhli6ycfihlmggc7it7dui)
       ai:
         specifier: 7.0.130
         version: 7.0.130(zod@4.6.7)
@@ -14658,7 +14658,7 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  acpx@0.22.0(patch_hash=h5ancy7ufxmu77oqlb4fzfuryy):
+  acpx@0.22.0(patch_hash=r4omxhli6ycfihlmggc7it7dui):
     dependencies:
       '@agentclientprotocol/sdk': 1.9.0(zod@4.6.7)
       '@openclaw/fs-safe': 0.27.2
