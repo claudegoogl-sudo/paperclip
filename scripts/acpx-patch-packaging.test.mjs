@@ -21,6 +21,7 @@ import { createRequire } from "node:module";
 import cliEsbuildConfig from "../cli/esbuild.config.mjs";
 import { bundledCliNpmDependencies } from "./cli-bundled-npm-dependencies.mjs";
 import {
+  ACPX_PATCH_MARKERS,
   createBundledInstallManifest,
   configureBundledProviderOverrides,
   materializePublishManifest,
@@ -744,3 +745,20 @@ test("npm builds use corepack instead of requiring a global pnpm", () => {
 });
 
 
+
+test("every acpx version patched in the root manifest has a staging marker that its patch adds to dist/runtime.js", () => {
+  const patched = Object.entries(rootPackage.pnpm.patchedDependencies).filter(([spec]) => spec.startsWith("acpx@"));
+  assert.ok(patched.length >= 2, "expected acpx@0.12.0 and acpx@0.22.0 patches");
+  for (const [spec, patchPath] of patched) {
+    const version = spec.slice("acpx@".length);
+    const marker = ACPX_PATCH_MARKERS[version];
+    assert.ok(marker, `no staging marker for ${spec}`);
+    const patch = readFileSync(new URL(`../${patchPath}`, import.meta.url), "utf8");
+    const runtimeHunk = patch.split(/^diff --git /m).find((part) => /^a\/dist\/runtime\.js /.test(part));
+    assert.ok(runtimeHunk, `${patchPath} does not patch dist/runtime.js`);
+    assert.ok(
+      runtimeHunk.split("\n").some((line) => line.startsWith("+") && line.includes(marker)),
+      `${patchPath} adds no "${marker}" to dist/runtime.js`,
+    );
+  }
+});
