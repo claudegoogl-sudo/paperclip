@@ -205,6 +205,38 @@ returns 0 for every server-side sentinel including ones that definitely
 shipped. Scan the whole install closure via the commit ledger, never one file
 via `grep`.
 
+#### Build releases from the merged master commit
+
+Build and publish a release from the merged commit on `master`, never from
+a PR head. The `gitHead` stamp is the commit the build ran on. A squash merge
+creates a new commit on `master`, so the PR head is not an ancestor of
+`master`. A release built from a PR head carries a stamp that fails the
+positive control above: `drift-check.mjs` prints
+`drift-check: positive control FAILED` and exits `3`, with no ledger. This
+happens for every release built before its squash merge.
+
+#### Workaround: published release with a stamp that is not on master
+
+A published release cannot be rebuilt or edited. If its stamp is not on
+`master`, run `drift-check.mjs` in pin mode. Pass the sha of the release tag
+with `--installed-commit`. Pin mode skips the stamp and tag resolution and uses
+your sha as the base. Use the full 40-hex sha. Resolve it with
+`git rev-parse '<tag>^{commit}'`.
+
+Example, fork.85 (`v2026.1213.1-fork.85`):
+
+- tag commit: `4bc70b1f697e543191c9673415e1996b147bac35`
+- `gitHead` stamp: `bcb66f79265d51b48285c52bb018a33cc4a35233` (a PR head, not
+  on `master`; this is the exit-3 cause)
+
+```
+node scripts/fork-release/drift-check.mjs \
+  --installed-commit 4bc70b1f697e543191c9673415e1996b147bac35
+```
+
+The tag commit is on `master`, so the positive control passes and the ledger
+prints. Do not change `drift-check.mjs` or any published asset for this case.
+
 ### 3. drift-sweep.mjs (scheduled)
 
 Same ledger code path as drift-check, posted to a tracker issue when the
