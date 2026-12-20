@@ -12,7 +12,9 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { TERMINAL_HEARTBEAT_RUN_STATUSES } from "@paperclipai/shared";
 import {
+  RETENTION_PRUNABLE_HEARTBEAT_RUN_STATUSES,
   pruneAgentWakeupRequests,
   pruneHeartbeatRuns,
   pruneRunHistory,
@@ -138,6 +140,55 @@ describeEmbeddedPostgres("run history retention", () => {
     },
     120_000,
   );
+
+  it(
+    "prunes legacy interrupted runs past the cutoff, keeps recent ones and non-terminal ones",
+    async () => {
+      const oldInterrupted = await seedRun("interrupted", ANCIENT);
+      const recentInterrupted = await seedRun("interrupted", RECENT);
+      const ancientRunning = await seedRun("running", ANCIENT);
+      const ancientQueued = await seedRun("queued", ANCIENT);
+      const ancientScheduledRetry = await seedRun("scheduled_retry", ANCIENT);
+
+      const result = await pruneHeartbeatRuns(db, { retentionDays: 14 });
+
+      expect(result.deleted).toBe(1);
+      const surviving = await runIds();
+      expect(surviving).not.toContain(oldInterrupted.id);
+      expect(surviving).toContain(recentInterrupted.id);
+      expect(surviving).toContain(ancientRunning.id);
+      expect(surviving).toContain(ancientQueued.id);
+      expect(surviving).toContain(ancientScheduledRetry.id);
+    },
+    120_000,
+  );
+
+  it(
+    "frees a wakeup request referenced only by a pruned interrupted run",
+    async () => {
+      const wakeup = await seedWakeup("completed", ANCIENT);
+      await seedRun("interrupted", ANCIENT, wakeup.id);
+
+      // Still referenced by the run: the anti-join must keep it.
+      const before = await pruneAgentWakeupRequests(db, { retentionDays: 14 });
+      expect(before.deleted).toBe(0);
+
+      const runs = await pruneHeartbeatRuns(db, { retentionDays: 14 });
+      expect(runs.deleted).toBe(1);
+
+      const after = await pruneAgentWakeupRequests(db, { retentionDays: 14 });
+      expect(after.deleted).toBe(1);
+    },
+    120_000,
+  );
+
+  it("keeps the shared terminal status set free of the legacy interrupted status", () => {
+    expect(TERMINAL_HEARTBEAT_RUN_STATUSES).not.toContain("interrupted");
+    expect(RETENTION_PRUNABLE_HEARTBEAT_RUN_STATUSES).toEqual([
+      ...TERMINAL_HEARTBEAT_RUN_STATUSES,
+      "interrupted",
+    ]);
+  });
 
   it(
     "cascades heartbeat_run_events with the pruned run",
