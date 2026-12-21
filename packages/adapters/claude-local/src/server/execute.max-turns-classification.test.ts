@@ -173,7 +173,8 @@ describe("claude_local failure classification precedence", () => {
     mockExecutionResult({ ...buildProcResult({ subtype: "success", is_error: false }), exitCode: 143 });
     const result = await execute(buildContext() as never);
     expect(result.exitCode).toBe(143);
-    expect(result.errorCode).toBeNull();
+    // Fork: a non-zero exit after a clean result without cleanup evidence is a dirty exit.
+    expect(result.errorCode).toBe("dirty_exit");
     expect(result.resultJson).not.toHaveProperty("stopReason");
   });
 

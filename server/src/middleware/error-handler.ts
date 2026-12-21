@@ -321,7 +321,18 @@ export function errorHandler(
   const isParseFailure =
     typeof (err as { type?: unknown } | null)?.type === "string" &&
     ((err as { type: string }).type).endsWith(".parse.failed");
-  if (!isParseFailure && typeof numericStatus === "number" && numericStatus >= 400 && numericStatus < 500) {
+  // A body read the client aborted (body-parser `request.aborted`) is a disconnect,
+  // not a client input error: it falls through to the 499 branch below.
+  const isClientAbortedBodyRead =
+    (err as NodeJS.ErrnoException | null)?.code === "ECONNABORTED" &&
+    (err as { type?: unknown } | null)?.type === "request.aborted";
+  if (
+    !isParseFailure &&
+    !isClientAbortedBodyRead &&
+    typeof numericStatus === "number" &&
+    numericStatus >= 400 &&
+    numericStatus < 500
+  ) {
     const errLike = err as Error & {
       status?: number;
       statusCode?: number;

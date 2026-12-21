@@ -730,7 +730,7 @@ export function registerSecretCommands(program: Command): void {
     egress
       .command("review")
       .description("List bindings with their allowlist, posture, and harvested would-deny suggestions (unchecked)")
-      .requiredOption("-C, --company-id <id>", "Company ID")
+      .option("-C, --company-id <id>", "Company ID (overrides context default)")
       .action(async (opts: EgressReviewOptions) => {
         try {
           const ctx = resolveCommandContext(opts, { requireCompany: true });
@@ -753,7 +753,7 @@ export function registerSecretCommands(program: Command): void {
     egress
       .command("set-allowlist")
       .description("Replace one binding's egress allowlist from your affirmative selection")
-      .requiredOption("-C, --company-id <id>", "Company ID")
+      .option("-C, --company-id <id>", "Company ID (overrides context default)")
       .requiredOption("--binding-id <id>", "Secret binding ID")
       .option(
         "--allow <entry>",
@@ -780,7 +780,7 @@ export function registerSecretCommands(program: Command): void {
     egress
       .command("enforce")
       .description("Flip ONE binding to enforcing (per-binding; no bulk enforce-all)")
-      .requiredOption("-C, --company-id <id>", "Company ID")
+      .option("-C, --company-id <id>", "Company ID (overrides context default)")
       .requiredOption("--binding-id <id>", "Secret binding ID")
       .option("--allow-empty", "Enforce even with an empty allowlist (deny ALL egress for this secret)", false)
       .action(async (opts: EgressEnforceOptions) => {

@@ -28,6 +28,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { heartbeatService } from "../services/heartbeat.ts";
+import { BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS } from "../services/heartbeat/retries.js";
 import { deliverReconciledExecutions } from "../services/execution-recovery-resolution.ts";
 import { normalizeIssueExecutionPolicy, parseIssueExecutionState } from "../services/issue-execution-policy.ts";
 import { PaperclipRunnerToolAuthority } from "../services/native-runtime/paperclip-runner-tool-authority.js";
@@ -589,7 +590,8 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
     await db.insert(heartbeatRuns).values({
       id: sourceRunId, companyId, agentId, status: "failed", errorCode: "provider_quota",
       finishedAt: new Date("2026-04-11T12:00:00.000Z"), contextSnapshot: { issueId },
-      scheduledRetryAttempt: 2,
+      // Fork ladder: four bounded attempts (upstream has two), so exhaustion is the ladder length.
+      scheduledRetryAttempt: BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS,
       resultJson: {
         conversationContinuation: "continue_conversation_v1",
         executionRecovery: { kind: "bootstrap", providerWorkStarted: false },

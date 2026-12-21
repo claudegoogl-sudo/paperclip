@@ -606,16 +606,16 @@ describe.skipIf(!support.supported)("task interruption query plans and sub-phase
       expect(holdQ).toBeDefined();
       const holdNodes = await explainGenericPlan(planDb, holdQ!);
       const holdIndexNode = holdNodes.find((n) => n.index === "issue_recovery_actions_company_source_restore_hold_idx");
-      expect(holdIndexNode, `holdNodes: ${JSON.stringify(holdNodes)}`).toBeDefined();
+      expect(holdIndexNode, `holdNodes: ${holdNodes.map((n) => `${n.type}:${n.index ?? n.relation ?? ""}`).join(" | ")}`).toBeDefined();
       expect(holdNodes.some((n) => n.type === "Seq Scan" && n.relation === "issue_recovery_actions")).toBe(false);
       expect(
         holdNodes.filter((n) => n.type === "Sort" || n.type === "Incremental Sort"),
-        `holdNodes: ${JSON.stringify(holdNodes)}`,
+        `holdNodes: ${holdNodes.map((n) => `${n.type}:${n.index ?? n.relation ?? ""}`).join(" | ")}`,
       ).toEqual([]);
-      expect(holdIndexNode!.removed, `holdNodes: ${JSON.stringify(holdNodes)}`).toBeLessThanOrEqual(2);
-      expect(holdNodes.some((n) => n.index === "heartbeat_runs_pkey"), `holdNodes: ${JSON.stringify(holdNodes)}`).toBe(true);
+      expect(holdIndexNode!.removed, `holdNodes: ${holdNodes.map((n) => `${n.type}:${n.index ?? n.relation ?? ""}`).join(" | ")}`).toBeLessThanOrEqual(2);
+      expect(holdNodes.some((n) => n.index === "heartbeat_runs_pkey"), `holdNodes: ${holdNodes.map((n) => `${n.type}:${n.index ?? n.relation ?? ""}`).join(" | ")}`).toBe(true);
       expect(holdNodes.some((n) => n.index === "heartbeat_runs_company_status_process_started_idx")).toBe(false);
-      expect(holdNodes.some((n) => n.index === "workspace_operations_company_run_started_idx"), `holdNodes: ${JSON.stringify(holdNodes)}`).toBe(true);
+      expect(holdNodes.some((n) => n.index === "workspace_operations_company_run_started_idx"), `holdNodes: ${holdNodes.map((n) => `${n.type}:${n.index ?? n.relation ?? ""}`).join(" | ")}`).toBe(true);
       expect(holdNodes.some((n) => n.type === "Seq Scan" && n.relation === "workspace_operations")).toBe(false);
 
       const ownershipQ = restoreHoldQueries.find((q) => q.query.includes("union all"));

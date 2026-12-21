@@ -56,6 +56,8 @@ describe("hermes_local execute — response cleaning", () => {
         command: "/usr/bin/hermes",
         timeoutSec: 60,
         graceSec: 5,
+        // Fork default-deny: a non-allowlisted target (auto) needs a bound task_bridge key to spawn.
+        env: { PAPERCLIP_BRIDGE_API_KEY: "test-bridge-key" },
       },
       context: {
         issueId: "issue-1",

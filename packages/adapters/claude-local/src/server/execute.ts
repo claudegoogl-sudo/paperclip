@@ -1340,7 +1340,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         !claudeRefusal &&
         !promptBlockedReason &&
         !usageLimit &&
-        !noWork;
+        !noWork &&
+        // Our own terminal-result cleanup (SIGTERM/SIGKILL of an unmanaged background
+        // task) is a managed stop recorded in resultJson.unmanagedBackgroundTask, not a dirty exit.
+        !proc.terminalResultCleanup;
       const failed = parsedIsError || ((proc.exitCode ?? 0) !== 0 && !completedDirty);
       // Validate-before-persist guard: never persist a sessionId whose transcript
       // is known-poisoned. The Claude CLI keeps an on-disk JSONL keyed by the

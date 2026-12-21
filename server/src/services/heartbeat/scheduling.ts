@@ -57,6 +57,7 @@ import {
   legacyExecutionNeedsReconciliationWithEvidence,
   terminalizeLegacyExecution,
 } from "../legacy-execution-recovery.js";
+import { hasConversationContinuationPolicy } from "../conversation-continuation.js";
 import { logger } from "../../middleware/logger.js";
 import { failRunnerGoalAction } from "../runner-goals.js";
 import { evaluateAgentInvokability } from "../agent-invokability.js";
@@ -907,8 +908,11 @@ export function createHeartbeatScheduling(
         // A quota monitor replays only while the source run retains retry
         // budget; once the two-attempt hold is spent, escalate to operator
         // reconciliation instead of replaying forever.
+        // A conversation-continuation source is not held here: the retry
+        // scheduler reports retry_exhausted and the monitor wakes the target.
         const quotaReplayBudgetExhausted =
-          executionFailureRetryCount(sourceRun) >= 2;
+          executionFailureRetryCount(sourceRun) >= 2 &&
+          !hasConversationContinuationPolicy(sourceRun.resultJson);
         if (
           quotaReplayBudgetExhausted ||
           await legacyExecutionNeedsReconciliationWithEvidence(db, sourceRun)

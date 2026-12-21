@@ -41,7 +41,9 @@ describe("hermes_gateway drain admission refusal", () => {
     expect(readTransientRecoveryContractFromRun(run)?.errorFamily).toBe("transient_upstream");
     expect(legacyExecutionNeedsReconciliation(run)).toBe(false);
     expect(legacyExecutionNeedsReconciliation({ ...run, scheduledRetryAttempt: 1, scheduledRetryReason: "transient_failure" })).toBe(false);
-    expect(legacyExecutionNeedsReconciliation({ ...run, scheduledRetryAttempt: 2, scheduledRetryReason: "transient_failure" })).toBe(true);
+    // Fork: bootstrap evidence that the provider never started is authoritative at any
+    // attempt count (legacy-execution-recovery.ts); the retry ladder owns the budget.
+    expect(legacyExecutionNeedsReconciliation({ ...run, scheduledRetryAttempt: 2, scheduledRetryReason: "transient_failure" })).toBe(false);
   });
 
   it("keeps an unexplained 503 under reconciliation", async () => {
