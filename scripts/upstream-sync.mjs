@@ -376,14 +376,26 @@ async function findOpenSyncEscalation({ env = process.env, fetchImpl = fetch } =
   const companyId = env.PAPERCLIP_COMPANY_ID;
   if (!apiUrl || !apiKey || !companyId) return null;
   const url =
-    `${apiUrl.replace(/\/+$/, "")}/companies/${encodeURIComponent(companyId)}/issues` +
+    `${paperclipApiBase(apiUrl)}/companies/${encodeURIComponent(companyId)}/issues` +
     `?q=${encodeURIComponent("upstream sync")}&status=${OPEN_ISSUE_STATUSES}&limit=100`;
   const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${apiKey}` } });
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`issues query ${res.status}: ${body.slice(0, 400)}`);
   }
+  const contentType = String(res.headers?.get?.("content-type") ?? "application/json");
+  if (!/json/i.test(contentType)) {
+    // The board UI answers 200 text/html for a path outside /api (PLA-15047).
+    throw new Error(`issues query returned ${contentType}, not JSON; check PAPERCLIP_API_URL (${url.split("?")[0]})`);
+  }
   return pickOpenSyncEscalation(await res.json());
+}
+
+// PAPERCLIP_API_URL is the server root in the heartbeat env (http://127.0.0.1:3100)
+// and the /api base in other callers. Accept both: the REST routes live under /api.
+function paperclipApiBase(apiUrl) {
+  const root = String(apiUrl).replace(/\/+$/, "");
+  return /\/api$/.test(root) ? root : `${root}/api`;
 }
 
 // The tick no-ops while a sync is already in flight: an open `sync/*` PR or an
@@ -626,6 +638,7 @@ export {
   findOpenSyncPr,
   findAnyOpenSyncPr,
   findOpenSyncEscalation,
+  paperclipApiBase,
   pickAnyOpenSyncPr,
   pickOpenSyncEscalation,
   syncInFlightReason,
