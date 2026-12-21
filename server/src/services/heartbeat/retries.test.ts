@@ -148,7 +148,8 @@ describe("heartbeat retry module callbacks", () => {
     const database = guardedDatabase();
     const deps = callbacks();
     const run = { ...unitRun(), status: "failed", errorCode: "workspace_runtime_updating", scheduledRetryReason: "runtime_update_wait", scheduledRetryAttempt: 30,
-      contextSnapshot: { issueId: "issue", executionRetryAccounting: { version: 1, failureRetries: 0, maxTurnContinuations: 0 } } } as Run;
+      // No contextSnapshot.issueId: the fork releases a routine execution issue on give-up (a DB read); this unit test forbids DB access.
+      contextSnapshot: { executionRetryAccounting: { version: 1, failureRetries: 0, maxTurnContinuations: 0 } } } as Run;
     const retry = await extracted.createHeartbeatRetries(database.db, deps).scheduleBoundedRetryForRun(run, { adapterType: "codex_local" } as Agent);
     expect(retry).toMatchObject({ outcome: "retry_exhausted", attempt: 31, maxAttempts: 30 });
     expect(deps.appendRunEvent).toHaveBeenCalledWith(run, expect.objectContaining({
@@ -156,10 +157,10 @@ describe("heartbeat retry module callbacks", () => {
     }));
     expect(extracted.failedRunRetryBudgetSpent(run)).toBe(true);
     // Two transient failures before the update began do not shorten the wait.
-    expect(extracted.failedRunRetryBudgetSpent({ ...run, scheduledRetryAttempt: 29, contextSnapshot: { issueId: "issue",
+    expect(extracted.failedRunRetryBudgetSpent({ ...run, scheduledRetryAttempt: 29, contextSnapshot: {
       executionRetryAccounting: { version: 1, failureRetries: 2, maxTurnContinuations: 0 } } })).toBe(false);
     expect(extracted.failedRunRetryBudgetSpent({ ...run, scheduledRetryReason: "transient_failure", scheduledRetryAttempt: 2,
-      contextSnapshot: { issueId: "issue", executionRetryAccounting: { version: 1, failureRetries: 2, maxTurnContinuations: 0 } } })).toBe(false);
+      contextSnapshot: { executionRetryAccounting: { version: 1, failureRetries: 2, maxTurnContinuations: 0 } } })).toBe(false);
     expect(database.access).not.toHaveBeenCalled();
   });
 
