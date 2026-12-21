@@ -12,6 +12,7 @@ import {
   findOpenSyncPr,
   findAnyOpenSyncPr,
   findOpenSyncEscalation,
+  paperclipApiBase,
   isUnrelatedHistoriesError,
   mergeBaseOrEmpty,
   newestMergedReleaseTag,
@@ -432,4 +433,20 @@ test("syncInFlightReason: open sync escalation issue gives a no-op reason when n
 test("syncInFlightReason: nothing in flight returns null (the tick proceeds)", async () => {
   const fetchImpl = async () => ({ ok: true, json: async () => [] });
   assert.equal(await syncInFlightReason({ token: "t", env: ENV, fetchImpl }), null);
+});
+
+test("paperclipApiBase accepts the server root and the /api base (PLA-15047)", () => {
+  assert.equal(paperclipApiBase("http://127.0.0.1:3100"), "http://127.0.0.1:3100/api");
+  assert.equal(paperclipApiBase("http://127.0.0.1:3100/"), "http://127.0.0.1:3100/api");
+  assert.equal(paperclipApiBase("http://127.0.0.1:3100/api"), "http://127.0.0.1:3100/api");
+  assert.equal(paperclipApiBase("http://127.0.0.1:3100/api/"), "http://127.0.0.1:3100/api");
+});
+
+test("findOpenSyncEscalation uses /api for a server-root URL and rejects an HTML answer", async () => {
+  let requestedUrl = null;
+  const ok = async (url) => { requestedUrl = url; return { ok: true, headers: new Headers({ "content-type": "application/json" }), json: async () => [] }; };
+  await findOpenSyncEscalation({ env: { ...ENV, PAPERCLIP_API_URL: "http://127.0.0.1:3100" }, fetchImpl: ok });
+  assert.match(requestedUrl, /^http:\/\/127\.0\.0\.1:3100\/api\/companies\/c1\/issues\?/);
+  const html = async () => ({ ok: true, headers: new Headers({ "content-type": "text/html; charset=utf-8" }), json: async () => { throw new Error("x"); } });
+  await assert.rejects(() => findOpenSyncEscalation({ env: ENV, fetchImpl: html }), /not JSON/);
 });
