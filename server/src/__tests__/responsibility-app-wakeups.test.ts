@@ -19,7 +19,7 @@ const describePostgres = support.supported ? describe : describe.skip;
 describePostgres("responsibility wakeups through the application", () => {
   let db: ReturnType<typeof createDb>;
   let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
-  let app: Awaited<ReturnType<typeof createApp>>;
+  let app: Awaited<ReturnType<typeof createApp>>["app"];
   let directory: string;
   let workerManager: PluginWorkerManager;
   const wakeups: Array<{ agentId: string; source: unknown; workerManager: PluginWorkerManager | undefined }> = [];
@@ -39,13 +39,13 @@ describePostgres("responsibility wakeups through the application", () => {
       return heartbeat;
     });
     await instanceSettingsService(db).updateExperimental({ enableResponsibilities: true });
-    app = await createApp(db, {
+    ({ app } = await createApp(db, {
       uiMode: "none", serverPort: 0, bindHost: "127.0.0.1", allowedHostnames: ["127.0.0.1"],
       deploymentMode: "local_trusted", deploymentExposure: "private", authReady: true, companyDeletionEnabled: false,
       managedPluginAutoInstall: [], pluginWorkerManager: workerManager, serverMetricsEnabled: false,
       storageService: createStorageService(createLocalDiskStorageProvider(directory)),
       decisionServiceOptions: { wakeOriginAgent: async () => null },
-    });
+    }));
     await app.locals.bundledPluginsStartup;
   }, 90_000);
 

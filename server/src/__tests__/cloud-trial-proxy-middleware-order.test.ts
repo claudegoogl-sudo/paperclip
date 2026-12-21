@@ -20,7 +20,7 @@ const support = await getEmbeddedPostgresTestSupport();
 const describePostgres = support.supported ? describe : describe.skip;
 
 type Db = ReturnType<typeof createDb>;
-type App = Awaited<ReturnType<typeof createApp>>;
+type App = Awaited<ReturnType<typeof createApp>>["app"];
 
 describePostgres("cloud inference internal proxy middleware order", () => {
   let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
@@ -98,7 +98,7 @@ describePostgres("cloud inference internal proxy middleware order", () => {
       runtimeConfig: { cloudTrialInference: true },
     });
 
-    const app: App = await createApp(db, {
+    const { app }: { app: App } = await createApp(db, {
       uiMode: "none",
       serverPort: 0,
       bindHost: "127.0.0.1",
