@@ -10,7 +10,7 @@ import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { CoordinatorTasks } from "./CoordinatorTasks";
 import { Issues } from "./Issues";
 import { queryKeys } from "@/lib/queryKeys";
-import { ToastProvider, useToastState } from "@/context/ToastContext";
+import { ToastProvider } from "@/context/ToastContext";
 import { IssueFilterPanel } from "@/components/IssueFilterPanel";
 import type { ComponentProps } from "react";
 import type { Issue } from "@paperclipai/shared";
@@ -85,7 +85,7 @@ describe("Coordinator tasks using the proposed table", () => {
     flushSync(() => root.render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[url]}><CoordinatorTasks /></MemoryRouter></QueryClientProvider>));
     await vi.waitFor(() => expect(host.textContent).not.toContain("Loading tasks"));
   }
-  it("archives from All tasks, supports Undo, and restores from Archived", async () => {
+  it("archives from All tasks, restores in place, and restores from Archived", async () => {
     let archived = false;
     const task = createIssue({ id: "task", companyId: "company", parentId: null, title: "Send report" });
     mocks.list.mockImplementation(async (_company, filters) => filters.inboxArchive === "archived" && !archived
@@ -97,11 +97,7 @@ describe("Coordinator tasks using the proposed table", () => {
 
     function Controls() {
       const navigate = useNavigate();
-      const undo = useToastState().find(toast => toast.action?.label === "Undo");
-      return <>
-        <button onClick={() => navigate("/issues?view=archived")}>Open Archived</button>
-        {undo ? <button onClick={undo.action?.onClick}>Undo</button> : null}
-      </>;
+      return <button onClick={() => navigate("/issues?view=archived")}>Open Archived</button>;
     }
     flushSync(() => root.render(
       <QueryClientProvider client={client}><ToastProvider><MemoryRouter initialEntries={["/issues?view=all"]}>
@@ -113,12 +109,12 @@ describe("Coordinator tasks using the proposed table", () => {
 
     await vi.waitFor(() => expect(button("Archive")).toBeDefined());
     click("Archive");
+    // Upstream v2026.1214.0 omits the archive success toast (no Undo); the row's Restore action undoes it.
     await vi.waitFor(() => {
-      expect(button("Undo")).toBeDefined();
       expect(button("Restore")).toBeDefined();
       expect(host.querySelector('[data-task-id="task"]')).not.toBeNull();
     });
-    click("Undo");
+    click("Restore");
     await vi.waitFor(() => expect(button("Archive")).toBeDefined());
     click("Archive");
     await vi.waitFor(() => expect(button("Restore")?.disabled).toBe(false));
@@ -133,7 +129,7 @@ describe("Coordinator tasks using the proposed table", () => {
     expect(mocks.restore).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps separate Undo actions for consecutive task archives", async () => {
+  it("keeps separate archive state for consecutive task archives", async () => {
     const tasks = [
       createIssue({ id: "first-archive", identifier: "TASK-1", companyId: "company", parentId: null }),
       createIssue({ id: "second-archive", identifier: "TASK-2", companyId: "company", parentId: null }),
@@ -144,23 +140,18 @@ describe("Coordinator tasks using the proposed table", () => {
     mocks.restore.mockImplementation(async (id: string) => { archived.delete(id); });
     client.setQueryData(queryKeys.auth.session, { user: { id: "person" } });
 
-    function UndoActions() {
-      return useToastState().filter(toast => toast.action?.label === "Undo").map(toast =>
-        <button key={toast.id} data-undo-task={toast.body ?? ""} onClick={toast.action?.onClick}>Undo</button>,
-      );
-    }
     flushSync(() => root.render(
       <QueryClientProvider client={client}><ToastProvider><MemoryRouter initialEntries={["/issues?view=all"]}>
-        <UndoActions /><CoordinatorTasks />
+        <CoordinatorTasks />
       </MemoryRouter></ToastProvider></QueryClientProvider>,
     ));
     const archiveButton = (id: string) => host.querySelector<HTMLButtonElement>(`[data-task-id="${id}"] button`);
     await vi.waitFor(() => expect(archiveButton(tasks[0]!.id)?.textContent).toBe("Archive"));
     flushSync(() => archiveButton(tasks[0]!.id)!.click());
-    await vi.waitFor(() => expect(host.querySelectorAll("[data-undo-task]")).toHaveLength(1));
+    await vi.waitFor(() => expect(archiveButton(tasks[0]!.id)?.textContent).toBe("Restore"));
     flushSync(() => archiveButton(tasks[1]!.id)!.click());
-    await vi.waitFor(() => expect(host.querySelectorAll("[data-undo-task]")).toHaveLength(2));
-    flushSync(() => host.querySelector<HTMLButtonElement>('[data-undo-task="TASK-2"]')!.click());
+    await vi.waitFor(() => expect(archiveButton(tasks[1]!.id)?.textContent).toBe("Restore"));
+    flushSync(() => archiveButton(tasks[1]!.id)!.click());
     await vi.waitFor(() => expect(mocks.restore).toHaveBeenCalledExactlyOnceWith(tasks[1]!.id));
     expect(archived.has(tasks[0]!.id)).toBe(true);
   });
@@ -359,7 +350,11 @@ describe("Coordinator tasks using the proposed table", () => {
     mocks.list.mockImplementation(async (_company, filters) => filters.ids.map((id: string) => createIssue({ id, companyId: "company", parentId: null })));
     await mount("/issues?view=needs_attention");
     expect(mocks.get).not.toHaveBeenCalled();
-    expect(mocks.list).toHaveBeenCalledTimes(2);
+    // Upstream v2026.1214.0 pages the pending list: the first 100 ids load first, the rest on "Load more tasks".
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+    expect(mocks.list.mock.calls.map(call => call[1].ids.length)).toEqual([100]);
+    flushSync(() => [...host.querySelectorAll("button")].find(button => button.textContent === "Load more tasks")!.click());
+    await vi.waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
     expect(mocks.list.mock.calls.map(call => call[1].ids.length)).toEqual([100, 5]);
     expect(mocks.list.mock.calls.every(call => call[1].projection === "index")).toBe(true);
   });

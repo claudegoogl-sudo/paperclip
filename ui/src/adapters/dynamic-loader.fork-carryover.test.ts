@@ -53,11 +53,14 @@ describe("loadDynamicParser", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     createWorkerMock.mockReset();
+    // Upstream v2026.1214.0 notifies parse results on an animation frame; this suite runs without jsdom.
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0) as unknown as number);
   });
 
   afterEach(() => {
     invalidateDynamicParser(TYPE);
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 

@@ -85,6 +85,13 @@ async function waitForButton(label: string | RegExp, timeoutMs = 3_000): Promise
   }
 }
 
+/** Upstream v2026.1214.0: Terminate opens a confirm dialog; the API call and the dirty-navigation check run on "Terminate agent". */
+async function confirmTerminate() {
+  await flushReact();
+  const confirm = await waitForButton("Terminate agent");
+  await act(async () => { confirm.click(); });
+}
+
 async function waitForSelector(selector: string, timeoutMs = 3_000): Promise<HTMLButtonElement> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -409,6 +416,7 @@ describe("AgentActionButtons", () => {
     await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Open actions for Alpha Agent"]')!.click(); });
     await flushReact();
     await act(async () => { Array.from(document.body.querySelectorAll("button")).find(button => button.textContent?.includes("Terminate"))!.click(); });
+    await confirmTerminate();
     await flushReact();
     expect(mockAgentsApi.terminate).toHaveBeenCalledWith("agent-1", "company-1");
     expect(onTerminateSuccess).toHaveBeenCalledWith(expect.objectContaining({
@@ -428,6 +436,7 @@ describe("AgentActionButtons", () => {
     await flushReact();
     const terminate = await waitForButton(/Terminate/);
     await act(async () => { terminate.click(); });
+    await confirmTerminate();
     await flushReact();
 
     expect(onTerminateSuccess).not.toHaveBeenCalled();
@@ -452,6 +461,7 @@ describe("AgentActionButtons", () => {
     await act(async () => {
       terminateButton?.click();
     });
+    await confirmTerminate();
     await flushReact();
 
     expect(mockAgentsApi.terminate).toHaveBeenCalledWith("agent-1", "company-1");
@@ -476,6 +486,7 @@ describe("AgentActionButtons", () => {
     await act(async () => {
       terminateButton?.click();
     });
+    await confirmTerminate();
     await flushReact();
 
     expect(onBeforeNavigate).toHaveBeenCalledOnce();
@@ -503,6 +514,7 @@ describe("AgentActionButtons", () => {
     await act(async () => {
       terminateButton?.click();
     });
+    await confirmTerminate();
     await flushReact();
 
     render(agent, {
