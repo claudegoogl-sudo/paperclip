@@ -178,8 +178,13 @@ export interface DatabaseClientOptions {
   /**
    * Connection-level `statement_timeout` in milliseconds, sent as a startup
    * parameter (no extra round trip). For dedicated single-purpose pools only.
+   * `null` is an explicit sentinel: send NO `statement_timeout` startup
+   * parameter at all (not even the pool default), for a connection pooler that
+   * refuses it. The caller then bounds each statement itself, for example with
+   * `set_config('statement_timeout', ..., true)` inside a transaction.
+   * `undefined` keeps the pool default.
    */
-  statementTimeoutMs?: number;
+  statementTimeoutMs?: number | null;
   dedicatedConnectionMax?: number;
   dedicatedConnectionWaitMs?: number;
 }
@@ -299,7 +304,7 @@ export function postgresJsOptions(options: DatabaseClientOptions): Record<string
   if (options.maxLifetimeSeconds !== undefined) driverOptions.max_lifetime = options.maxLifetimeSeconds;
   const connection: Record<string, string> = {};
   if (options.applicationName !== undefined) connection.application_name = options.applicationName;
-  if (options.statementTimeoutMs !== undefined) connection.statement_timeout = String(options.statementTimeoutMs);
+  if (typeof options.statementTimeoutMs === "number") connection.statement_timeout = String(options.statementTimeoutMs);
   if (Object.keys(connection).length) driverOptions.connection = connection;
   return driverOptions;
 }
@@ -588,26 +593,32 @@ export function controllerLeaseDb(db: Db): Db {
   return created;
 }
 
-const controllerInstanceLeaseDbFactories = new WeakMap<object, (statementTimeoutMs: number | null) => Db>();
+// `undefined` = pool default, a number = that connection-level bound,
+// `null` = send no `statement_timeout` startup parameter at all.
+const controllerInstanceLeaseDbFactories = new WeakMap<object, (statementTimeoutMs: number | null | undefined) => Db>();
 const controllerInstanceLeaseDbs = new WeakMap<object, Db>();
 
 /** One private connection for the server's controller-instance lease, so its
  * renewal never waits behind request or worker traffic on the main pool.
  * `statementTimeoutMs` (first call wins) is a connection-level
  * `statement_timeout`: the server cancels a slow renewal, so it never holds the
- * single connection that the next renewal needs, at no extra round trip. */
+ * single connection that the next renewal needs, at no extra round trip.
+ * `null` sends no `statement_timeout` startup parameter (see
+ * `controllerInstanceLeaseDbWithoutStatementTimeout`). */
 export function controllerInstanceLeaseDb(db: Db, options: { statementTimeoutMs?: number | null } = {}): Db {
   const existing = controllerInstanceLeaseDbs.get(db);
   if (existing) return existing;
   const factory = controllerInstanceLeaseDbFactories.get(db);
   if (!factory) return db;
-  const created = factory(options.statementTimeoutMs ?? null);
+  const created = factory(options.statementTimeoutMs);
   controllerInstanceLeaseDbs.set(db, created);
   return created;
 }
 
 /** Replaces the lease connection with one that sends no `statement_timeout`
- * startup parameter, for a connection pooler that refuses it. */
+ * startup parameter, for a connection pooler that refuses it. The pool default
+ * is not sent either: the caller must bound its statements itself (a
+ * transaction-local `set_config('statement_timeout', ...)`). */
 export function controllerInstanceLeaseDbWithoutStatementTimeout(db: Db): Db {
   const factory = controllerInstanceLeaseDbFactories.get(db);
   if (!factory) return db;
@@ -704,7 +715,8 @@ function createDbClient(url: string, resolved: DatabaseClientOptions, owner?: ob
     // bound; the pool default must not override it as a startup parameter.
     // An explicit `statementTimeoutMs` option (the controller-instance lease
     // connection sets one below its client timeout) also beats the pool default.
-    connection: (urlSetsStatementTimeout(url)
+    // `statementTimeoutMs: null` sends no `statement_timeout` at all.
+    connection: (urlSetsStatementTimeout(url) || resolved.statementTimeoutMs === null
       ? { ...driverConnection }
       : { statement_timeout: statementTimeoutMs, ...driverConnection }) as NonNullable<typeof driverOptions.connection>,
     ...sqlOptions,
@@ -747,7 +759,7 @@ function createDbClient(url: string, resolved: DatabaseClientOptions, owner?: ob
   }, db));
   controllerInstanceLeaseDbFactories.set(db, statementTimeoutMs => createDbClient(url, {
     ...resolved, maxConnections: PRIVATE_POOL_MAX_CONNECTIONS.controllerInstanceLease, applicationName: "paperclip-controller-instance-lease",
-    ...(statementTimeoutMs !== null ? { statementTimeoutMs } : {}),
+    ...(statementTimeoutMs !== undefined ? { statementTimeoutMs } : {}),
   }, db));
   checkpointDbFactories.set(db, () => createDbClient(url, {
     ...resolved, maxConnections: PRIVATE_POOL_MAX_CONNECTIONS.checkpoint, applicationName: "paperclip-runner-checkpoint",
