@@ -615,7 +615,7 @@ describe.skipIf(!support.supported)("task interruption query plans and sub-phase
       expect(holdIndexNode!.removed, `holdNodes: ${holdNodes.map((n) => `${n.type}:${n.index ?? n.relation ?? ""}`).join(" | ")}`).toBeLessThanOrEqual(2);
       expect(holdNodes.some((n) => n.index === "heartbeat_runs_pkey"), `holdNodes: ${holdNodes.map((n) => `${n.type}:${n.index ?? n.relation ?? ""}`).join(" | ")}`).toBe(true);
       expect(holdNodes.some((n) => n.index === "heartbeat_runs_company_status_process_started_idx")).toBe(false);
-      expect(holdNodes.some((n) => n.index === "workspace_operations_company_run_started_idx"), `holdNodes: ${holdNodes.map((n) => `${n.type}:${n.index ?? n.relation ?? ""}`).join(" | ")}`).toBe(true);
+      expect(holdNodes.some((n) => n.index === "workspace_operations_company_run_started_idx"), `holdNodes:\n${holdNodes.map((n) => `${n.type}:${n.index ?? ""}:${n.relation ?? ""}`).join("\n")}`).toBe(true);
       expect(holdNodes.some((n) => n.type === "Seq Scan" && n.relation === "workspace_operations")).toBe(false);
 
       const ownershipQ = restoreHoldQueries.find((q) => q.query.includes("union all"));
