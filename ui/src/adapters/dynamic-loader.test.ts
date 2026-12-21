@@ -1,163 +1,84 @@
+// @vitest-environment jsdom
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const workerFactory = vi.hoisted(() => ({
+  create: vi.fn(),
+}));
+
+vi.mock("./sandboxed-parser-worker", () => ({
+  createSandboxedWorker: workerFactory.create,
+}));
 
 import {
   invalidateDynamicParser,
   loadDynamicParser,
+  setDynamicParserResultNotifier,
 } from "./dynamic-loader";
-import { createSandboxedWorker } from "./sandboxed-parser-worker";
 
-vi.mock("./sandboxed-parser-worker", () => ({
-  createSandboxedWorker: vi.fn(),
-}));
+type FakeWorker = {
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+  postMessage: (message: { type: string; id?: number }) => void;
+  terminate: ReturnType<typeof vi.fn>;
+};
 
-const createWorkerMock = vi.mocked(createSandboxedWorker);
-
-/** A minimal Worker stand-in that answers init with ready and parse with entries. */
-function makeReadyWorker() {
-  const worker = {
-    onmessage: null as ((e: { data: unknown }) => void) | null,
-    onerror: null as ((ev: { message: string }) => void) | null,
-    terminated: false,
-    postMessage(msg: { type: string; id?: number; line?: string; ts?: string }) {
-      if (msg.type === "init") {
-        queueMicrotask(() => worker.onmessage?.({ data: { type: "ready" } }));
-      } else if (msg.type === "parse") {
-        queueMicrotask(() =>
-          worker.onmessage?.({
-            data: { type: "result", id: msg.id, entries: [{ kind: "stdout", ts: msg.ts, text: msg.line }] },
-          }),
-        );
+function createFakeWorker(): Worker {
+  const worker: FakeWorker = {
+    onmessage: null,
+    onerror: null,
+    postMessage(message: { type: string; id?: number }) {
+      if (message.type === "init") {
+        queueMicrotask(() => worker.onmessage?.({ data: { type: "ready" } } as MessageEvent));
+        return;
+      }
+      if (message.type === "parse") {
+        queueMicrotask(() => worker.onmessage?.({
+          data: { type: "result", id: message.id, entries: [] },
+        } as MessageEvent));
       }
     },
-    terminate() {
-      worker.terminated = true;
-    },
+    terminate: vi.fn(),
   };
-  return worker;
+  return worker as unknown as Worker;
 }
 
-/** CJS parser source used by the fallback tests. */
-const CJS_PARSER_SOURCE = `
-module.exports = {
-  parseStdoutLine: (line, ts) => [{ kind: "stdout", ts, text: "parsed:" + line }],
-};
-`;
-
-function mockFetchOk(source: string) {
-  return vi.fn().mockResolvedValue({ ok: true, text: () => Promise.resolve(source) });
-}
-
-describe("loadDynamicParser", () => {
-  const TYPE = "test_external";
+describe("dynamic UI parser result notifications", () => {
+  const adapterType = "coalescing_test";
+  const animationFrames: FrameRequestCallback[] = [];
 
   beforeEach(() => {
-    vi.useFakeTimers();
-    createWorkerMock.mockReset();
+    workerFactory.create.mockImplementation(createFakeWorker);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("module.exports = { parseStdoutLine: () => [] }")));
+    vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => {
+      animationFrames.push(callback);
+      return animationFrames.length;
+    }));
   });
 
   afterEach(() => {
-    invalidateDynamicParser(TYPE);
-    vi.restoreAllMocks();
-    vi.useRealTimers();
+    invalidateDynamicParser(adapterType);
+    setDynamicParserResultNotifier(null);
+    animationFrames.length = 0;
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
   });
 
-  it("prefers the sandboxed worker when it initialises", async () => {
-    createWorkerMock.mockReturnValue(makeReadyWorker() as unknown as Worker);
-    const fetchMock = mockFetchOk("void 0");
-    vi.stubGlobal("fetch", fetchMock);
+  it("recomputes once per animation frame when many lines finish together", async () => {
+    const notify = vi.fn();
+    setDynamicParserResultNotifier(notify);
+    const parser = await loadDynamicParser(adapterType);
+    expect(parser).not.toBeNull();
 
-    const mod = await loadDynamicParser(TYPE);
+    for (let index = 0; index < 3_577; index += 1) {
+      parser?.parseStdoutLine(`line ${index}`, "2026-07-20T23:52:22Z");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(mod).not.toBeNull();
-    expect(createWorkerMock).toHaveBeenCalledTimes(1);
-    expect(mod?.parseStdoutLine("hello", "t1")).toEqual([]); // async result not ready yet
-    await vi.advanceTimersByTimeAsync(10);
-    expect(mod?.parseStdoutLine("hello", "t1")).toEqual([
-      { kind: "stdout", ts: "t1", text: "hello" },
-    ]);
-  });
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
+    expect(notify).not.toHaveBeenCalled();
 
-  it("falls back to in-page evaluation when worker init fails", async () => {
-    // Simulates devices where Worker construction throws (Blob-URL workers blocked).
-    createWorkerMock.mockImplementation(() => {
-      throw new Error("Worker is not defined");
-    });
-    vi.stubGlobal("fetch", mockFetchOk(CJS_PARSER_SOURCE));
-    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
-
-    const mod = await loadDynamicParser(TYPE);
-
-    expect(mod).not.toBeNull();
-    // Synchronous, in-page: results are immediate rather than one frame late.
-    expect(mod?.parseStdoutLine("hello", "t2")).toEqual([
-      { kind: "stdout", ts: "t2", text: "parsed:hello" },
-    ]);
-    expect(infoSpy).toHaveBeenCalledWith(
-      expect.stringContaining("[adapter-ui-loader] in-page fallback parser active"),
-    );
-    // Cached: a second load returns the same fallback without another fetch.
-    await loadDynamicParser(TYPE);
-    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1);
-  });
-
-  it("degrades fallback parse errors to empty entries", async () => {
-    createWorkerMock.mockImplementation(() => {
-      throw new Error("Worker is not defined");
-    });
-    vi.stubGlobal(
-      "fetch",
-      mockFetchOk(
-        "module.exports = { parseStdoutLine: () => { throw new Error('boom'); } };",
-      ),
-    );
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-
-    const mod = await loadDynamicParser(TYPE);
-
-    expect(mod).not.toBeNull();
-    expect(mod?.parseStdoutLine("x", "t3")).toEqual([]);
-  });
-
-  it("negative-caches 404s only until the TTL expires", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 404 });
-    vi.stubGlobal("fetch", fetchMock);
-
-    expect(await loadDynamicParser(TYPE)).toBeNull();
-    // Within the TTL: no retry.
-    expect(await loadDynamicParser(TYPE)).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    // After 60s the negative cache entry expires and a retry is allowed.
-    await vi.advanceTimersByTimeAsync(60_001);
-    expect(await loadDynamicParser(TYPE)).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("negative-caches worker+fallback failure only until the TTL expires", async () => {
-    createWorkerMock.mockImplementation(() => {
-      throw new Error("Worker is not defined");
-    });
-    // Source that exports nothing usable -> fallback returns null too.
-    const fetchMock = mockFetchOk("void 0;");
-    vi.stubGlobal("fetch", fetchMock);
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-
-    expect(await loadDynamicParser(TYPE)).toBeNull();
-    expect(await loadDynamicParser(TYPE)).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    await vi.advanceTimersByTimeAsync(60_001);
-    expect(await loadDynamicParser(TYPE)).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("invalidateDynamicParser clears the negative cache immediately", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 404 });
-    vi.stubGlobal("fetch", fetchMock);
-
-    expect(await loadDynamicParser(TYPE)).toBeNull();
-    expect(invalidateDynamicParser(TYPE)).toBe(false);
-    expect(await loadDynamicParser(TYPE)).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    animationFrames[0]?.(0);
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 });

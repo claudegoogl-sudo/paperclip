@@ -423,6 +423,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
   let configCompanyId: string | null = null;
   let databaseNamespace: string | null = null;
   const invocationContextStorage = new AsyncLocalStorage<PluginInvocationContext>();
+  const finishedInvocations = new WeakSet<PluginInvocationContext>();
   const canRecordSpans = () => Boolean(invocationContextStorage.getStore()?.traceparent)
     && (manifest?.capabilities.includes("environment.drivers.register") === true
       || manifest?.capabilities.includes("workspaces.manage") === true);
@@ -476,6 +477,22 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
     if (!running) return;
     const serialized = serializeMessage(message as any);
     stdoutStream.write(serialized);
+  }
+
+  function liveInvocation(): PluginInvocationContext | undefined {
+    const invocation = invocationContextStorage.getStore();
+    return invocation && !finishedInvocations.has(invocation) ? invocation : undefined;
+  }
+
+  async function runInInvocationScope<T>(
+    invocation: PluginInvocationContext,
+    fn: () => T | Promise<T>,
+  ): Promise<T> {
+    try {
+      return await invocationContextStorage.run(invocation, fn);
+    } finally {
+      finishedInvocations.add(invocation);
+    }
   }
 
   /**
@@ -542,7 +559,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
       });
 
       try {
-        const activeInvocation = invocationContextStorage.getStore();
+        const activeInvocation = liveInvocation();
         const request = {
           ...createRequest(method, params, id),
           ...(activeInvocation ? { paperclipInvocationId: activeInvocation.id } : {}),
@@ -561,7 +578,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
    */
   function notifyHost(method: string, params: unknown): void {
     try {
-      const activeInvocation = invocationContextStorage.getStore();
+      const activeInvocation = liveInvocation();
       sendMessage({
         ...createNotification(method, params),
         ...(activeInvocation ? { paperclipInvocationId: activeInvocation.id } : {}),
@@ -1900,7 +1917,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
       }
       const invoke = () => withSpan("plugin.worker", () => dispatchMethod(method, params));
       const result = request.paperclipInvocation
-        ? await invocationContextStorage.run(request.paperclipInvocation, invoke)
+        ? await runInInvocationScope(request.paperclipInvocation, invoke)
         : await invoke();
       sendMessage(createSuccessResponse(id, result ?? null));
     } catch (err) {
@@ -2787,7 +2804,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
       const runNotification = async (fn: () => void | Promise<void>) => {
         const done = idleDrain.begin();
         try {
-          await (notif.paperclipInvocation ? invocationContextStorage.run(notif.paperclipInvocation, fn) : fn());
+          await (notif.paperclipInvocation ? runInInvocationScope(notif.paperclipInvocation, fn) : fn());
         } finally { done(); }
       };
       if (notif.method === "releaseIdleSleep" && notif.params) {

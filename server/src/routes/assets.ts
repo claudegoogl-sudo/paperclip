@@ -353,6 +353,18 @@ export function assetRoutes(db: Db, storage: StorageService) {
     const mediaType = responseContentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
     const inlineSafe = mediaType !== SVG_CONTENT_TYPE
       && isInlineAttachmentContentType(mediaType);
+    res.attachment(asset.originalFilename || "asset");
+    // Fork SE ruling (D2): spreadsheet-bait plugin artifacts stay pinned to
+    // download even when their content type is inline-safe.
+    const pinnedToDownload = isSpreadsheetBaitPluginArtifact({
+      companyId: asset.companyId,
+      objectKey: asset.objectKey,
+      contentType: responseContentType,
+      originalFilename: asset.originalFilename,
+    });
+    if (inlineSafe && !pinnedToDownload) {
+      res.setHeader("Content-Disposition", String(res.getHeader("Content-Disposition")).replace(/^attachment;/, "inline;"));
+    }
     res.setHeader("Content-Type", responseContentType);
     res.setHeader("Content-Length", String(range ? range.end - range.start + 1 : asset.byteSize || object.contentLength || 0));
     if (range) {
@@ -364,20 +376,6 @@ export function assetRoutes(db: Db, storage: StorageService) {
     if (!inlineSafe) {
       res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
     }
-    const filename = asset.originalFilename ?? "asset";
-    // Upstream gate: inline only for SVG-excluded inline-listed types; HTML and
-    // other script-capable types download. Fork SE ruling (D2) additionally
-    // pins spreadsheet-bait plugin artifacts to download.
-    const disposition = isSpreadsheetBaitPluginArtifact({
-      companyId: asset.companyId,
-      objectKey: asset.objectKey,
-      contentType: responseContentType,
-      originalFilename: asset.originalFilename,
-    }) || !inlineSafe
-      ? "attachment"
-      : "inline";
-    res.setHeader("Content-Disposition", `${disposition}; filename=\"${filename.replaceAll("\"", "")}\"`);
-
     object.stream.on("error", (err) => {
       next(err);
     });

@@ -6682,4 +6682,19 @@ export const SECURITY_POSTURE_REJECTIONS = [
     columns: ["time_zone"],
     reason: "Reviewed (PLA-14539), v2026.1207.0 sync addition: Time_zone is a per-user display preference with no access input.",
   },
+  {
+    table: "issue_attachments",
+    columns: ["issue_level"],
+    reason: "Reviewed, v2026.1214.0 sync addition: Display flag that marks a file a person attached to the task itself (as opposed to a comment-composer upload). It decides where the file is listed; access is still authorised by the owning company and route.",
+  },
+  {
+    table: "tool_invocations",
+    columns: ["execution_run_id"],
+    reason: "Reviewed, v2026.1214.0 sync addition: Nullable link from an invocation row to the heartbeat run that executed it, for audit and joins. It is not read by any authorization decision.",
+  },
+  {
+    table: "user_recent_tasks",
+    columns: ["company_id", "created_at", "id", "issue_id", "recorded_at", "updated_at", "user_id"],
+    reason: "Reviewed, v2026.1214.0 sync addition: Per-person sidebar Recents list (which task, for which user, when). It only orders a personal shortcut list; reads are scoped by company and signed-in user and no column grants access.",
+  },
 ];

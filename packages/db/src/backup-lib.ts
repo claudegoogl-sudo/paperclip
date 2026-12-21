@@ -1,4 +1,5 @@
 import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { connectPostgres } from "./postgres-connection.js";
 import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
@@ -45,7 +46,7 @@ function openBackupSql(
   connectTimeout: number,
 ): ReturnType<typeof postgres> {
   const resolved = resolveEmbeddedPostgresConnection(connectionString);
-  return postgres(resolved.connectionString, {
+  return connectPostgres(resolved.connectionString, {
     max: 1,
     connect_timeout: connectTimeout,
     ...resolved.sqlOptions,

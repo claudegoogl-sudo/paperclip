@@ -154,6 +154,16 @@ A red `Release` run on `master` is a **P0**: the merged result is broken, and ev
 
 The lockfile is CI-owned: PRs may not commit `pnpm-lock.yaml` (the `policy` job blocks it, with narrow exemptions for `chore/refresh-lockfile`, `sync/upstream-*`, `sync/v20*` (hand-cut sync branches named after the upstream tag, e.g. `sync/v2026.1117.0`), and dependabot). The `policy` job regenerates the lockfile on every PR and decides from the actual lockfile diff whether the tree drifted, not from the PR's changed-file paths. When the tree did drift (a manifest or patch change in the PR, or the same change merged to the base branch without a lockfile refresh), the job uploads the regenerated lockfile as an artifact, and every `--frozen-lockfile` job installs from it. A drifted base branch therefore keeps open PRs green until the refresh-lockfile workflow reconciles `master` with its own PR. A missing required artifact fails the named restore step, not the install.
 
+### Troubleshooting: `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH` on a fresh clone
+
+If `pnpm install --frozen-lockfile` fails on a **freshly cloned, unmodified `master`** -- before you have touched anything -- this is almost always not your environment. It means `master` itself is temporarily inconsistent between `package.json` and `pnpm-lock.yaml` (a manifest field, most often `patchedDependencies` or `overrides`, drifted out of sync with the lockfile on a recent merge). See #10393 for the ongoing tracker and root cause.
+
+Before debugging your own setup:
+
+1. Check the [Issues list](https://github.com/paperclipai/paperclip/issues?q=is%3Aissue+ERR_PNPM_LOCKFILE_CONFIG_MISMATCH) for a fresh report matching your commit -- this class of drift is usually already known and self-heals via an automated `chore(lockfile): refresh pnpm-lock.yaml` PR within minutes to hours of the breaking merge.
+2. If a refresh PR already exists and is green, you can safely `pnpm install --no-frozen-lockfile` locally on your branch to unblock yourself while you wait for it to merge -- do **not** commit the resulting `pnpm-lock.yaml` diff yourself; a manual lockfile diff in a normal PR triggers `pr.yml`'s "lockfile edits" failure. Rebase once the refresh PR lands.
+3. If no report or refresh PR exists yet, file one per [Bug fix](.github/ISSUE_TEMPLATE/bug_report.yml), noting the exact manifest field mismatch (visible in the error output) and the commit SHA of the merge that introduced it.
+
 ### Telemetry Changes
 
 This repo has three separate data paths: Telemetry, Observability, and the run log. See [`rules/data-paths.mdc`](rules/data-paths.mdc) for the full definitions and the review level each path needs.

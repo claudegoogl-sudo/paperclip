@@ -321,7 +321,18 @@ export function errorHandler(
   const isParseFailure =
     typeof (err as { type?: unknown } | null)?.type === "string" &&
     ((err as { type: string }).type).endsWith(".parse.failed");
-  if (!isParseFailure && typeof numericStatus === "number" && numericStatus >= 400 && numericStatus < 500) {
+  // A body read the client aborted (body-parser `request.aborted`) is a disconnect,
+  // not a client input error: it falls through to the 499 branch below.
+  const isClientAbortedBodyRead =
+    (err as NodeJS.ErrnoException | null)?.code === "ECONNABORTED" &&
+    (err as { type?: unknown } | null)?.type === "request.aborted";
+  if (
+    !isParseFailure &&
+    !isClientAbortedBodyRead &&
+    typeof numericStatus === "number" &&
+    numericStatus >= 400 &&
+    numericStatus < 500
+  ) {
     const errLike = err as Error & {
       status?: number;
       statusCode?: number;
@@ -367,11 +378,25 @@ export function errorHandler(
   // mobile network, cancelled upload): Node surfaces it as `Error: aborted`
   // with ECONNRESET. There is no server fault to report and nobody left to
   // answer, so skip the error sinks and just close out the response.
+  const errorCode = (rootError as NodeJS.ErrnoException).code;
+  const isAbortedBodyRead =
+    errorCode === "ECONNABORTED" &&
+    "type" in rootError && rootError.type === "request.aborted" &&
+    "status" in rootError && rootError.status === 400;
   if (
-    rootError.message === "aborted" &&
-    (rootError as NodeJS.ErrnoException).code === "ECONNRESET" &&
+    (isAbortedBodyRead || (rootError.message === "aborted" && errorCode === "ECONNRESET")) &&
     !isStorageUnavailableError(rootError)
   ) {
+    if (!res.headersSent) res.status(499);
+    res.end();
+    return;
+  }
+
+  // multer (multipart uploads) rejects with a plain `Error: Request aborted` or
+  // `Error: Request closed` when the client drops the connection before the
+  // body ends. Treat it as a disconnect only when the request stream really
+  // stopped early, so the same text from a connected request is still reported.
+  if (isMultipartClientDisconnect(rootError, req)) {
     if (!res.headersSent) res.status(499);
     res.end();
     return;
@@ -463,6 +488,17 @@ export function errorHandler(
       ? { message: rootError.message }
       : {}),
   });
+}
+
+const MULTIPART_CLIENT_DISCONNECT_MESSAGES = new Set(["Request aborted", "Request closed"]);
+
+function isMultipartClientDisconnect(error: Error, req: Request) {
+  return (
+    error.name === "Error" &&
+    MULTIPART_CLIENT_DISCONNECT_MESSAGES.has(error.message) &&
+    (error as NodeJS.ErrnoException).code === undefined &&
+    req.readableAborted === true
+  );
 }
 
 function shouldExposeTrustedCloudTenantImportError(req: Request) {

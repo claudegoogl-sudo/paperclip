@@ -22,6 +22,7 @@ import {
 import { TERMINAL_HEARTBEAT_RUN_STATUSES } from "@paperclipai/shared";
 import type { IssueWatchdog, IssueWatchdogSummary } from "@paperclipai/shared";
 import { conflict, notFound } from "../errors.js";
+import { logger } from "../middleware/logger.js";
 import { parseObject } from "../adapters/utils.js";
 import { logActivity } from "./activity-log.js";
 import { evaluateAgentInvokabilityFromDb } from "./agent-invokability.js";
@@ -1418,6 +1419,7 @@ export function taskWatchdogService(db: Db, deps: TaskWatchdogServiceDeps = {}) 
         ? await issuesSvc.update(fallback.id, {
           status: "todo",
           assigneeAgentId: input.watchdog.watchdogAgentId,
+          assigneeUserId: null,
           parentId: input.sourceIssue.id,
           parentDepthPolicy: "allow_nested",
           projectId: input.sourceIssue.projectId,
@@ -1652,6 +1654,22 @@ export function taskWatchdogService(db: Db, deps: TaskWatchdogServiceDeps = {}) 
     };
   }
 
+  async function evaluateWatchdogSafely(row: IssueWatchdogRow, opts: Parameters<typeof evaluateWatchdog>[1] = {}) {
+    try {
+      return await evaluateWatchdog(row, opts);
+    } catch (err) {
+      logger.error({
+        err,
+        companyId: row.companyId,
+        watchdogId: row.id,
+        issueId: row.issueId,
+        watchdogIssueId: row.watchdogIssueId,
+        runId: opts.runId ?? null,
+      }, "task-watchdog reconciliation failed");
+      return { state: "failed" as const };
+    }
+  }
+
   async function listActiveWatchdogsForCompany(companyId?: string | null, watchdogId?: string) {
     return db
       .select()
@@ -1884,6 +1902,7 @@ export function taskWatchdogService(db: Db, deps: TaskWatchdogServiceDeps = {}) 
       }
       const result = {
         checked: 0,
+        failed: 0,
         triggered: 0,
         live: 0,
         pendingFirstRun: 0,
@@ -1895,8 +1914,10 @@ export function taskWatchdogService(db: Db, deps: TaskWatchdogServiceDeps = {}) 
       };
       for (const row of rows) {
         result.checked += 1;
-        const evaluated = await evaluateWatchdog(row, { runId: opts.runId ?? null, onDeferredDeadline: opts.onDeferredDeadline });
-        if (evaluated.state === "triggered") {
+        const evaluated = await evaluateWatchdogSafely(row, { runId: opts.runId ?? null, onDeferredDeadline: opts.onDeferredDeadline });
+        if (evaluated.state === "failed") {
+          result.failed += 1;
+        } else if (evaluated.state === "triggered") {
           result.triggered += 1;
           result.watchdogIssueIds.push(evaluated.watchdogIssueId);
         } else if (
@@ -1927,6 +1948,7 @@ export function taskWatchdogService(db: Db, deps: TaskWatchdogServiceDeps = {}) 
       const rows = await activeWatchdogsForIssueAndAncestors(companyId, issueId);
       const result = {
         checked: 0,
+        failed: 0,
         triggered: 0,
         pendingFirstRun: 0,
         incomplete: 0,
@@ -1936,8 +1958,10 @@ export function taskWatchdogService(db: Db, deps: TaskWatchdogServiceDeps = {}) 
       };
       for (const row of rows) {
         result.checked += 1;
-        const evaluated = await evaluateWatchdog(row, { runId: opts.runId ?? null });
-        if (evaluated.state === "triggered") {
+        const evaluated = await evaluateWatchdogSafely(row, { runId: opts.runId ?? null });
+        if (evaluated.state === "failed") {
+          result.failed += 1;
+        } else if (evaluated.state === "triggered") {
           result.triggered += 1;
           result.watchdogIssueIds.push(evaluated.watchdogIssueId);
         } else if (evaluated.state === "pending_first_run") {

@@ -278,23 +278,31 @@ describeEmbeddedPostgres("cross-issue influence guard: contextless runs (routes 
     const foreignRunId = await seedContextlessRun(foreignCompanyId, agentId);
     const ownedRunId = await seedContextlessRun(companyId, agentId);
 
-    const cases: Array<[string, Record<string, unknown>]> = [
-      ["malformed run id", agentActor(companyId, agentId, "attacker-controlled-run-id")],
-      ["missing run row", agentActor(companyId, agentId, randomUUID())],
-      ["run row owned by another agent", agentActor(companyId, otherAgentId, ownedRunId)],
-      ["run row under another company", agentActor(companyId, agentId, foreignRunId)],
+    // Upstream v2026.1214.0 split the denial: a malformed run id keeps the
+    // fork-worded `cross_issue_influence_run_context_required`; a well-formed id
+    // that does not resolve to a run owned by this agent + company (missing row,
+    // other agent, other company) now returns `issue_write_run_context_unavailable`.
+    const cases: Array<[string, Record<string, unknown>, string]> = [
+      ["malformed run id", agentActor(companyId, agentId, "attacker-controlled-run-id"), "cross_issue_influence_run_context_required"],
+      ["missing run row", agentActor(companyId, agentId, randomUUID()), "issue_write_run_context_unavailable"],
+      ["run row owned by another agent", agentActor(companyId, otherAgentId, ownedRunId), "issue_write_run_context_unavailable"],
+      ["run row under another company", agentActor(companyId, agentId, foreignRunId), "issue_write_run_context_unavailable"],
     ];
-    for (const [label, actor] of cases) {
+    for (const [label, actor, expectedCode] of cases) {
       const res = await request(app(actor))
         .post(`/api/issues/${issueId}/comments`)
         .send({ body: `Should be rejected: ${label}` });
       expect(res.status, `${label}: ${JSON.stringify(res.body)}`).toBe(403);
-      expect(res.body.details).toMatchObject({ code: "cross_issue_influence_run_context_required" });
+      expect(res.body.details, label).toMatchObject({ code: expectedCode });
       // The run header is present and JWT-matched in every case above, so the
-      // 403 body must name the real run-binding failure (malformed id, or no
-      // matching heartbeat_runs row) — never "send the header and retry".
-      expect(res.body.error).toContain("heartbeat_runs");
-      expect(res.body.error).toContain("malformed");
+      // 403 body must name the real run-binding failure — never "send the
+      // header and retry".
+      if (expectedCode === "cross_issue_influence_run_context_required") {
+        expect(res.body.error).toContain("heartbeat_runs");
+        expect(res.body.error).toContain("malformed");
+      } else {
+        expect(res.body.error).toContain("registered heartbeat run");
+      }
       expect(res.body.error).not.toContain("header with your current run");
     }
 
