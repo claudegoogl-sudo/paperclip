@@ -26,8 +26,10 @@ describe("update notice", () => {
     const paths = resolveInstallStorePaths();
     writeInstallManifestAtomic({ schemaVersion: 1, source: "npm", version: `1.0.0-${channel}.0`, channel, payloadPath: path.join(root, "payload"), installedAt: "2026-08-20T00:00:00.000Z", previous: [] }, paths);
     const cachePath = path.join(root, "cache.json");
-    const target = `99.0.0-${channel}.1`;
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ "dist-tags": { latest: "0.3.1", beta: "99.0.0-beta.1", nightly: "99.0.0-nightly.1" } }), { status: 200 }));
+    // Fork ships calver: derive a major newer than the shipping CLI, not a hard-coded 99.x.
+    const newerMajor = Number(packageVersion.split(".")[0]) + 1;
+    const target = `${newerMajor}.0.0-${channel}.1`;
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ "dist-tags": { latest: "0.3.1", beta: `${newerMajor}.0.0-beta.1`, nightly: `${newerMajor}.0.0-nightly.1` } }), { status: 200 }));
     expect(await checkForUpdateNotice({ cachePath, now: 1000, fetchImpl })).toBe(target);
     expect(JSON.parse(fs.readFileSync(cachePath, "utf8"))).toMatchObject({ latest: target, tag: channel });
   });
