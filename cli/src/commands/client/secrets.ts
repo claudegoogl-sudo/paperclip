@@ -753,7 +753,8 @@ export function registerSecretCommands(program: Command): void {
     egress
       .command("set-allowlist")
       .description("Replace one binding's egress allowlist from your affirmative selection")
-      .option("-C, --company-id <id>", "Company ID (overrides context default)")
+      // Mandatory on purpose: this changes a security control, so a stale context default must never pick the company.
+      .requiredOption("-C, --company-id <id>", "Company ID")
       .requiredOption("--binding-id <id>", "Secret binding ID")
       .option(
         "--allow <entry>",
@@ -780,7 +781,8 @@ export function registerSecretCommands(program: Command): void {
     egress
       .command("enforce")
       .description("Flip ONE binding to enforcing (per-binding; no bulk enforce-all)")
-      .option("-C, --company-id <id>", "Company ID (overrides context default)")
+      // Mandatory on purpose: see set-allowlist.
+      .requiredOption("-C, --company-id <id>", "Company ID")
       .requiredOption("--binding-id <id>", "Secret binding ID")
       .option("--allow-empty", "Enforce even with an empty allowlist (deny ALL egress for this secret)", false)
       .action(async (opts: EgressEnforceOptions) => {

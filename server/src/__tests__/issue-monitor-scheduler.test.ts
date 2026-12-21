@@ -606,6 +606,41 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
     expect(issue.monitorNextCheckAt).toBeNull();
   });
 
+  it("wakes the target at most once when a continuation source's retry ladder is spent, then does not re-arm", async () => {
+    // Regression guard for the loosened quota-replay hold (continuation sources skip the
+    // `executionFailureRetryCount >= 2` operator-reconciliation hold). The monitor must fire
+    // one target wake per cycle and stop: later ticks add no wake and no scheduled retry.
+    const sourceRunId = randomUUID();
+    const { companyId, issueId, agentId } = await seedFixture({
+      monitor: { serviceName: PROVIDER_QUOTA_MONITOR_SERVICE_NAME, externalRef: sourceRunId },
+    });
+    await db.insert(heartbeatRuns).values({
+      id: sourceRunId, companyId, agentId, status: "failed", errorCode: "provider_quota",
+      finishedAt: new Date("2026-04-11T12:00:00.000Z"), contextSnapshot: { issueId },
+      scheduledRetryAttempt: BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS,
+      resultJson: {
+        conversationContinuation: "continue_conversation_v1",
+        executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
+      },
+    });
+    const heartbeat = heartbeatService(db);
+    await heartbeat.tickTimers(new Date("2026-04-11T12:31:00.000Z"));
+    expect(await db.select().from(agentWakeupRequests)).toHaveLength(1);
+    const [afterFirst] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(afterFirst.monitorNextCheckAt).toBeNull();
+
+    for (const later of ["2026-04-11T13:31:00.000Z", "2026-04-11T18:31:00.000Z", "2026-04-12T12:31:00.000Z"]) {
+      await heartbeat.tickTimers(new Date(later));
+    }
+    const wakeups = await db.select().from(agentWakeupRequests);
+    expect(wakeups).toHaveLength(1);
+    expect(wakeups[0]).toMatchObject({ agentId, reason: "issue_monitor_due" });
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, sourceRunId))).toHaveLength(0);
+    const [afterLater] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(afterLater.monitorNextCheckAt).toBeNull();
+    expect(afterLater.monitorAttemptCount).toBe(afterFirst.monitorAttemptCount);
+  });
+
   it("wakes a cross-agent review participant for provider quota monitors", async () => {
     const sourceRunId = randomUUID();
     const { companyId, issueId, agentId: assigneeAgentId } = await seedFixture({
