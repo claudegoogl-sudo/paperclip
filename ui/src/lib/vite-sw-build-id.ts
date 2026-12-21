@@ -85,7 +85,7 @@ export function serviceWorkerBuildIdPlugin(
         buildId = deriveBuildIdFromEntryFileName(entry.fileName);
       }
     },
-    closeBundle() {
+    writeBundle() {
       const swPath = path.resolve(root, outDir, serviceWorkerFileName);
       // Rolldown-based Vite runs closeBundle once per emitted bundle, and
       // sub-builds (web-worker chunks, lib passes) close before the main

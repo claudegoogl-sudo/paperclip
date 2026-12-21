@@ -5,7 +5,7 @@ export default defineConfig({
     environment: "node",
     hookTimeout: 30_000,
     teardownTimeout: 30_000,
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "scripts/**/*.test.ts"],
     // Every suite in this package boots its own embedded Postgres; running
     // files in parallel multiplies postgres processes past what CI runners can
     // schedule, which shows up as pool/hook timeouts rather than test
