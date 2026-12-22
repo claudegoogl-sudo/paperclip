@@ -219,10 +219,10 @@ function EgressBindingCard({
           <EgressPostureBadge posture={posture} />
         </div>
         <div className="truncate font-medium">{label}</div>
-        <div className="font-mono text-micro text-muted-foreground break-all">
+        <div className="font-mono text-(length:--text-micro) text-muted-foreground break-all">
           {targetId}
         </div>
-        <div className="text-micro text-muted-foreground break-all">
+        <div className="text-(length:--text-micro) text-muted-foreground break-all">
           {configPath}
         </div>
       </div>
@@ -260,7 +260,7 @@ function PostureCaption({
         <p
           data-testid="egress-posture-caption"
           data-posture="log_only"
-          className="text-micro leading-snug text-amber-800 dark:text-amber-300"
+          className="text-(length:--text-micro) leading-snug text-amber-800 dark:text-amber-300"
         >
           Egress is logged but never blocked. Origins added below won’t restrict
           anything until enforcement is turned on.
@@ -271,7 +271,7 @@ function PostureCaption({
         <p
           data-testid="egress-posture-caption"
           data-posture="enforcing"
-          className="text-micro leading-snug text-emerald-800 dark:text-emerald-300"
+          className="text-(length:--text-micro) leading-snug text-emerald-800 dark:text-emerald-300"
         >
           Only {allowlistCount} allowed origin{allowlistCount === 1 ? "" : "s"} can
           reach this secret’s egress. Every other destination is blocked.
@@ -282,7 +282,7 @@ function PostureCaption({
         <p
           data-testid="egress-posture-caption"
           data-posture="deny_all"
-          className="text-micro leading-snug text-red-800 dark:text-red-300"
+          className="text-(length:--text-micro) leading-snug text-red-800 dark:text-red-300"
         >
           No origins are allowlisted — every request is denied. This is almost
           always a misconfiguration.
@@ -295,11 +295,11 @@ function AllowlistBlock({ binding }: { binding: EgressBinding }) {
   const items = binding.allowedEgress;
   return (
     <section className="space-y-1">
-      <h4 className="text-micro font-medium uppercase tracking-wide text-muted-foreground">
+      <h4 className="text-(length:--text-micro) font-medium uppercase tracking-wide text-muted-foreground">
         Allowed origins ({items.length})
       </h4>
       {items.length === 0 ? (
-        <p className="text-micro text-muted-foreground italic">
+        <p className="text-(length:--text-micro) text-muted-foreground italic">
           No allowed origins yet.
         </p>
       ) : (
@@ -307,7 +307,7 @@ function AllowlistBlock({ binding }: { binding: EgressBinding }) {
           {items.map((origin) => (
             <li
               key={origin}
-              className="rounded border border-border bg-background px-2 py-1 font-mono text-micro break-all"
+              className="rounded border border-border bg-background px-2 py-1 font-mono text-(length:--text-micro) break-all"
             >
               {origin}
             </li>
@@ -333,9 +333,9 @@ function SuggestionsBlock({
   if (suggestions.length === 0) return null;
   return (
     <section className="space-y-1">
-      <h4 className="flex items-center gap-1.5 text-micro font-medium uppercase tracking-wide text-muted-foreground">
+      <h4 className="flex items-center gap-1.5 text-(length:--text-micro) font-medium uppercase tracking-wide text-muted-foreground">
         <span>Suggested origins (not applied)</span>
-        <Badge variant="outline" className="h-5 px-1.5 text-nano font-normal">
+        <Badge variant="outline" className="h-5 px-1.5 text-(length:--text-nano) font-normal">
           {suggestions.length}
         </Badge>
       </h4>
@@ -357,8 +357,8 @@ function SuggestionsBlock({
                   className="mt-0.5"
                 />
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="font-mono text-micro break-all">{s.origin}</div>
-                  <div className="text-micro text-muted-foreground">
+                  <div className="font-mono text-(length:--text-micro) break-all">{s.origin}</div>
+                  <div className="text-(length:--text-micro) text-muted-foreground">
                     {s.count} request{s.count === 1 ? "" : "s"} · last seen{" "}
                     {formatRelative(s.lastSeen)}
                   </div>
@@ -375,7 +375,7 @@ function SuggestionsBlock({
                 </Button>
               </div>
               {binding.posture === "log_only" ? (
-                <p className="text-micro text-amber-800 dark:text-amber-300">
+                <p className="text-(length:--text-micro) text-amber-800 dark:text-amber-300">
                   Won’t restrict anything until enforcement is turned on below.
                 </p>
               ) : null}
@@ -399,7 +399,7 @@ function EnforcementControls({
   const posture = binding.posture;
   return (
     <section className="space-y-1">
-      <h4 className="text-micro font-medium uppercase tracking-wide text-muted-foreground">
+      <h4 className="text-(length:--text-micro) font-medium uppercase tracking-wide text-muted-foreground">
         Enforcement
       </h4>
       <div className="flex flex-wrap gap-1.5">
