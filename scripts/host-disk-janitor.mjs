@@ -207,6 +207,15 @@ export const CONFIG = {
   ISSUE_LOOKUP_TIMEOUT_MS: 10 * 1000,
   WT_GIT_TIMEOUT_MS: 2 * 60 * 1000,
   WT_SIZE_TIMEOUT_MS: 10 * 60 * 1000,
+  // PLA-15149 (v4): `git fetch --all --prune` of ONE object store before the pushed check (once per store per phase).
+  // Any failure or timeout = KEEP `fetch-failed`. `WT_FETCH_FN` replaces it in tests only.
+  WT_FETCH_TIMEOUT_MS: 5 * 60 * 1000,
+  WT_FETCH_FN: null,
+  // PLA-15149 (v4): a pa-job (`<work>/pa-jobs/*.meta`) or a pa-ci job (`<PA_CI_JOBS_DIR>/*`) newer than this that names
+  // the dir keeps it. File reads are capped per file. null dir = <WORKTREE_SCAN_DIRS[0]>/pa-jobs.
+  PA_JOBS_DIR: null,
+  WT_JOB_REF_RECENT_MS: 24 * 60 * 60 * 1000,
+  WT_JOB_REF_READ_BYTES: 64 * 1024,
   // -- <work>/pa-ci/jobs age rule (PLA-14947) --
   PA_CI_JOBS_DIR: null, // null = <WORKTREE_SCAN_DIRS[0]>/pa-ci/jobs
   PA_CI_JOBS_MAX_AGE_DAYS: positiveNumber(process.env.PA_CI_JOBS_MAX_AGE_DAYS, 7),
@@ -2418,9 +2427,13 @@ export function isProtectedWorkContainer(dirPath, config = CONFIG) {
   return false;
 }
 
-/** `PLA-12759-base` -> `PLA-12759`; no key at the start of the name -> null. */
+/**
+ * `PLA-12759-base` -> `PLA-12759`; anything else -> null. PLA-15149 (v4): the WHOLE name must match
+ * `^PLA-\d+(-[A-Za-z0-9._-]+)?$` (a `PLA-<n>` key, then only an optional `-suffix`). `PLA-12726b`, `PLA-1.bak`,
+ * `ABC-12-x` and `x-PLA-1` are not in scope (KEEP `no-issue-key`).
+ */
 export function issueKeyOfDirName(name) {
-  const m = /^([A-Z]+-\d+)/.exec(String(name));
+  const m = /^(PLA-\d+)(?:-[A-Za-z0-9._-]+)?$/.exec(String(name));
   return m ? m[1] : null;
 }
 
@@ -2527,6 +2540,219 @@ function gitReadOnly(args, cwd, config) {
   } catch {
     return null;
   }
+}
+
+/**
+ * PLA-15149 (v4): refresh the remote-tracking refs of ONE object store before the pushed check. Local refs can be
+ * stale in both directions: a remote branch deleted after a squash merge still "contains" HEAD locally (false
+ * pushed). `git fetch --all --prune` updates `refs/remotes/*` (a cache) and nothing else: no tags, no FETCH_HEAD,
+ * no checkout, no local branch, no auto gc. Output is dropped (a remote URL can hold a credential).
+ * { ok: true } | { ok: false }; any error or timeout = false (the caller keeps the dir).
+ */
+export function gitFetchStore(store, config = CONFIG) {
+  try {
+    execFileSync("git", ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.writeCommitGraph=false", "fetch", "--all", "--prune", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--quiet"], {
+      cwd: store,
+      stdio: ["ignore", "ignore", "ignore"],
+      timeout: (config && config.WT_FETCH_TIMEOUT_MS) || 300000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Once per object store and phase (`fresh` = the delete-time re-check) per run; the cache lives on ctx. */
+function fetchStoreOnce(ctx, store) {
+  if (!ctx.fetchCache) ctx.fetchCache = new Map();
+  const key = `${store}\0${ctx.fresh ? "fresh" : "scan"}`;
+  if (!ctx.fetchCache.has(key)) {
+    let res;
+    try {
+      res = (ctx.config.WT_FETCH_FN || gitFetchStore)(store, ctx.config);
+    } catch {
+      res = { ok: false };
+    }
+    ctx.fetchCache.set(key, res && res.ok === true ? { ok: true } : { ok: false });
+  }
+  return ctx.fetchCache.get(key);
+}
+
+/**
+ * PLA-15149 (v4): text that a RECENT pa-job or pa-ci job holds, to find jobs that name a worktree dir.
+ *  - pa-job: `<PA_JOBS_DIR|work/pa-jobs>/<name>.meta` (JSON `{issue, start, cmd}`) counts when max(start, log mtime)
+ *    is newer than WT_JOB_REF_RECENT_MS (a running job has a growing log). Its `cmd` text is searched; so is every
+ *    script file named in `cmd` by an absolute path (.sh .bash .mjs .cjs .js .py, up to WT_JOB_REF_READ_BYTES).
+ *  - pa-ci: `<PA_CI_JOBS_DIR>/<name>/` counts when its newest file or dir mtime is that recent. Its small text files
+ *    are searched, and its NAME is matched by issue number (`ab3-15088-pr` -> PLA-15088), because pa-ci logs seldom hold a path.
+ * A missing dir = no jobs (ok). Any other read error = { ok: false } and the caller keeps every dir (default-deny).
+ * -> { ok, texts: [{ source, text }], jobNames: [{ source, numbers: Set<string> }] }
+ */
+export function collectJobRefs(nowMs, config = CONFIG) {
+  const recentMs = config.WT_JOB_REF_RECENT_MS || DAY_MS;
+  const cutoff = nowMs - recentMs;
+  const maxBytes = config.WT_JOB_REF_READ_BYTES || 64 * 1024;
+  const texts = [];
+  const jobNames = [];
+  const readCapped = (p) => {
+    const fd = openSync(p, "r");
+    try {
+      const buf = Buffer.alloc(maxBytes);
+      const n = readSync(fd, buf, 0, maxBytes, 0);
+      return buf.subarray(0, n).toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+  };
+  const list = (dir) => {
+    try {
+      return readdirSync(dir);
+    } catch (err) {
+      if (err && err.code === "ENOENT") return [];
+      throw err;
+    }
+  };
+  const mtimeOrNull = (p) => {
+    try {
+      return statSync(p).mtimeMs;
+    } catch (err) {
+      if (err && err.code === "ENOENT") return null; // vanished between listing and stat
+      throw err;
+    }
+  };
+  try {
+    const jobsDir = config.PA_JOBS_DIR || path.join(workDirOf(config), "pa-jobs");
+    for (const n of list(jobsDir)) {
+      if (!n.endsWith(".meta")) continue;
+      const base = n.slice(0, -".meta".length);
+      const metaPath = path.join(jobsDir, n);
+      const metaMtime = mtimeOrNull(metaPath);
+      if (metaMtime === null) continue;
+      let raw;
+      try {
+        raw = readCapped(metaPath);
+      } catch (err) {
+        if (err && err.code === "ENOENT") continue;
+        throw err;
+      }
+      let startMs = null;
+      let cmd = [];
+      try {
+        const meta = JSON.parse(raw);
+        if (typeof meta.start === "number" && Number.isFinite(meta.start)) startMs = meta.start * 1000;
+        if (Array.isArray(meta.cmd)) cmd = meta.cmd.map(String);
+      } catch {
+        cmd = null; // unparseable: search the raw text (default-deny)
+      }
+      const logMtime = mtimeOrNull(path.join(jobsDir, `${base}.log`));
+      const newest = Math.max(startMs ?? 0, metaMtime, logMtime ?? 0);
+      if (newest < cutoff) continue;
+      texts.push({ source: `pa-job ${base}`, text: cmd === null ? raw : cmd.join(" ") });
+      for (const tok of cmd || []) {
+        if (!path.isAbsolute(tok) || !/\.(sh|bash|mjs|cjs|js|py)$/.test(tok)) continue;
+        try {
+          if (statSync(tok).isFile()) texts.push({ source: `pa-job ${base} script`, text: readCapped(tok) });
+        } catch (err) {
+          if (!err || (err.code !== "ENOENT" && err.code !== "ENOTDIR")) throw err;
+        }
+      }
+    }
+    const ciDir = paCiJobsRoot(config);
+    for (const n of list(ciDir)) {
+      const dir = path.join(ciDir, n);
+      let st;
+      try {
+        st = lstatSync(dir);
+      } catch (err) {
+        if (err && err.code === "ENOENT") continue;
+        throw err;
+      }
+      if (!st.isDirectory()) continue;
+      let newest = st.mtimeMs;
+      const files = [];
+      for (const f of list(dir)) {
+        const fp = path.join(dir, f);
+        let fst;
+        try {
+          fst = lstatSync(fp);
+        } catch (err) {
+          if (err && err.code === "ENOENT") continue;
+          throw err;
+        }
+        newest = Math.max(newest, fst.mtimeMs);
+        if (fst.isFile()) files.push(fp);
+      }
+      if (newest < cutoff) continue;
+      jobNames.push({ source: `pa-ci job ${n}`, numbers: new Set(n.match(/\d+/g) || []) });
+      for (const fp of files) {
+        try {
+          texts.push({ source: `pa-ci job ${n}`, text: readCapped(fp) });
+        } catch (err) {
+          if (!err || err.code !== "ENOENT") throw err;
+        }
+      }
+    }
+  } catch (err) {
+    return { ok: false, error: `job scan failed: ${String((err && err.code) || (err && err.message) || err).slice(0, 80)}`, texts: [], jobNames: [] };
+  }
+  return { ok: true, texts, jobNames };
+}
+
+/** True when `text` holds `needle` and the next char is not a name char (`PLA-1` must not match `PLA-12`, `PLA-1-x`). */
+function textHasPathToken(text, needle) {
+  let i = text.indexOf(needle);
+  while (i !== -1) {
+    const next = text[i + needle.length];
+    if (next === undefined || !/[A-Za-z0-9_-]/.test(next)) return true;
+    i = text.indexOf(needle, i + 1);
+  }
+  return false;
+}
+
+/**
+ * The first recent job that names this worktree dir, or null. A path match is the full path (as given and as
+ * realpath) or `<root-name>/<dir-name>` (`wt/PLA-1-x`, which covers `~/work/wt/..` and `$HOME/work/wt/..`);
+ * over-matching only keeps a dir. A pa-ci job also matches by issue number.
+ */
+export function findJobReference(entryPath, name, key, root, jobs) {
+  const needles = [...new Set([path.resolve(entryPath), safeRealpath(entryPath), `${path.basename(root)}/${name}`])];
+  for (const t of jobs.texts || []) {
+    if (needles.some((nd) => textHasPathToken(t.text, nd))) return t.source;
+  }
+  const num = key ? key.replace(/^\D+/, "") : null;
+  if (num) for (const j of jobs.jobNames || []) if (j.numbers.has(num)) return j.source;
+  return null;
+}
+
+/**
+ * PLA-15149 (v4): why a dir that is not a registered worktree is not one. A dir whose git link cannot be followed is
+ * `unverifiable(...)` (nothing can be proven about it: KEEP), not just "not registered".
+ *   unverifiable(no-git)               no `.git` at all (plain dir)
+ *   unverifiable(git-unreadable)       `.git` cannot be read
+ *   unverifiable(broken-git-pointer)   `.git` file without a `gitdir:` line, or its target is gone / not a git dir
+ *   not-a-registered-worktree          a readable repo or a pointer that works, but the object store does not list it
+ */
+export function unregisteredReason(dirPath) {
+  const g = path.join(dirPath, ".git");
+  let st;
+  try {
+    st = lstatSync(g);
+  } catch (err) {
+    return err && err.code === "ENOENT" ? "unverifiable(no-git)" : "unverifiable(git-unreadable)";
+  }
+  if (st.isFile()) {
+    let txt;
+    try {
+      txt = readFileSync(g, "utf8").slice(0, 4096);
+    } catch {
+      return "unverifiable(git-unreadable)";
+    }
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(txt);
+    if (!m) return "unverifiable(broken-git-pointer)";
+    return existsSync(path.join(path.resolve(dirPath, m[1]), "HEAD")) ? "not-a-registered-worktree" : "unverifiable(broken-git-pointer)";
+  }
+  return "not-a-registered-worktree";
 }
 
 /** Hard realpath guard: candidate must resolve strictly inside `root` and overlap no protected path. */
@@ -2638,12 +2864,14 @@ export function gitWorktreeRemove(store, dirPath, config = CONFIG) {
 /**
  * Rule 1 decision for ONE direct entry of <work>/wt (PLA-15140: default-deny retention). Pure of side effects
  * (only reads). ctx = { nowMs, config, root, lookup, detail, live, guardsOk, guardError, denylist,
- * registered, refs, worktrees, fresh }. Order is cheap-first; the first failing check is the reason.
+ * registered, refs, worktrees, jobs, fresh }. Order is cheap-first; the first failing check is the reason.
  * DELETE needs ALL of:
  *   - a directory named <KEY>... that is a registered, unlocked git worktree of a known object store;
  *   - the issue is done/cancelled and was closed >= WT_CLOSED_MIN_CLOSED_DAYS (7) ago (unknown = KEEP);
  *   - `git status --porcelain` empty (tracked, untracked), no merge/rebase/cherry-pick/revert/bisect in progress;
- *   - HEAD contained in a remote branch (`git branch -r --contains HEAD`);
+ *   - HEAD contained in a remote branch (`git branch -r --contains HEAD`) after `git fetch --all --prune` of the
+ *     object store (PLA-15149; a failed fetch = KEEP);
+ *   - no recent pa-job / pa-ci job names the dir (PLA-15149);
  *   - not on the denylist / DB-registered / referenced by crontab, systemd, routine or agent / keep marker /
  *     used by a live process (cwd, root, mmap, open fd, docker mount); idle for WT_CLOSED_MIN_AGE_DAYS.
  */
@@ -2666,11 +2894,15 @@ export async function evaluateWtClosedEntry(entry, ctx) {
   const ref = findReferenceOverlap(entry.path, ctx.refs || [], worktreeScanRoots(config));
   if (ref) return keep(`referenced(${ref.source})`);
   const wtReg = (ctx.worktrees || []).find((w) => samePathOrReal(w.path, entry.path));
-  if (!wtReg) return keep("not-a-registered-worktree");
+  if (!wtReg) return keep(unregisteredReason(entry.path)); // PLA-15149: `unverifiable(...)` for a broken or missing .git
   if (wtReg.locked) return keep("locked-worktree");
   // PLA-15147 (F3): fail closed when the live-process scan is absent, not only when it failed.
   if (!ctx.live || !ctx.live.ok) return keep("live-process-scan-failed");
   if (isEntryInUse(entry.path, ctx.live.paths)) return keep("in-use(live process)");
+  // PLA-15149 (v4): a recent pa-job / pa-ci job that names the dir keeps it; a missing or failed job scan keeps everything.
+  if (!ctx.jobs || !ctx.jobs.ok) return keep("job-scan-failed");
+  const jobHit = findJobReference(entry.path, entry.name, key, ctx.root, ctx.jobs);
+  if (jobHit) return keep(`in-use(${jobHit})`);
 
   const d = ctx.detail ? await ctx.detail(key, { fresh: Boolean(ctx.fresh) }) : { status: await ctx.lookup(key), closedAtMs: null };
   const status = d.status;
@@ -2707,6 +2939,9 @@ export async function evaluateWtClosedEntry(entry, ctx) {
   if (!linked) return keep("not-a-linked-worktree");
   const head = gitReadOnly(["rev-parse", "HEAD"], entry.path, config);
   if (head === null || !head.trim()) return keep("git-error(head)");
+  // PLA-15149 (v4): refresh the remote-tracking refs of the object store first (once per store and phase); a failed
+  // fetch = KEEP, because the local refs may be stale (a deleted remote branch still "contains" HEAD).
+  if (!fetchStoreOnce(ctx, wtReg.store).ok) return keep("fetch-failed");
   const remotes = gitReadOnly(["branch", "-r", "--contains", head.trim()], entry.path, config);
   if (remotes === null) return keep("git-error(branch)");
   if (remotes.trim().length === 0) return keep("unpushed");
@@ -2764,6 +2999,12 @@ export function evaluatePaCiJobEntry(entry, { nowMs, config, root }) {
   return rec;
 }
 
+/** PLA-15149 (v4): sizes measured in this run, shared by `wt-closed` (KEEP rows) and the wt children block, so a full run runs `du` once per dir. Not part of the JSON summary. */
+function wtSizeCache(summary) {
+  if (!summary.wtSizeCache) Object.defineProperty(summary, "wtSizeCache", { value: new Map(), enumerable: false, writable: true, configurable: true });
+  return summary.wtSizeCache;
+}
+
 function sizeEntry(rec, entry, config, sizeFn) {
   if (entry.kind !== "dir") {
     rec.sizeBytes = statSize(entry.path); // symlink: the link itself, never its target
@@ -2778,6 +3019,7 @@ const defaultSizeFn = (p, config) => boundedDuBytes(p, config.WT_SIZE_TIMEOUT_MS
 
 function ruleTotals(candidates, apply) {
   const del = candidates.filter((c) => c.action === "DELETE");
+  const kept = candidates.filter((c) => c.action !== "DELETE");
   const sum = (xs) => xs.reduce((t, c) => t + (c.sizeBytes || 0), 0);
   const deleted = candidates.filter((c) => c.result === "deleted");
   return {
@@ -2790,16 +3032,21 @@ function ruleTotals(candidates, apply) {
     freedBytes: apply ? sum(deleted) : 0,
     freedHuman: bytesToHuman(apply ? sum(deleted) : 0),
     sizeUnknown: candidates.filter((c) => c.action === "DELETE" && c.sizeBytes === null).length,
+    // PLA-15149 (v4): KEEP dirs are sized too (wt-closed only; pa-ci-jobs keeps its rows unsized).
+    keptBytes: sum(kept),
+    keptHuman: bytesToHuman(sum(kept)),
+    keptSizeUnknown: kept.filter((c) => c.sizeBytes === null).length,
   };
 }
 
 /**
  * Rule 1: closed-issue worktrees in <work>/wt (PLA-14947, tightened by PLA-15140). `guards` = { ok, error,
  * denylist, registered, refs, worktrees, reload?: async () => { denylist, registered, refs, worktrees } | null }.
- * Only DELETE candidates are sized (a KEEP row has no size: the wt children block sizes every child).
+ * Every row is sized (PLA-15149 v4): a DELETE candidate with WT_SIZE_TIMEOUT_MS, a KEEP row with its own `du` and
+ * WT_CHILD_DU_TIMEOUT_MS, all KEEP rows together within WT_CHILD_DU_BUDGET_MS (rows after that: size unknown).
  * `liveFn` = () => { ok, paths } (live-process scan); a failed scan keeps every dir.
  */
-export async function runWtClosed(summary, { apply, nowMs, config, guards, source, sizeFn = defaultSizeFn, liveFn = collectLivePaths }) {
+export async function runWtClosed(summary, { apply, nowMs, config, guards, source, sizeFn = defaultSizeFn, liveFn = collectLivePaths, jobsFn = collectJobRefs }) {
   const root = wtClosedRoot(config);
   const cat = { rule: "wt-closed", root, minClosedDays: config.WT_CLOSED_MIN_CLOSED_DAYS, minAgeDays: config.WT_CLOSED_MIN_AGE_DAYS, statusSource: source.ok ? source.kind : null, candidates: [] };
   summary.categories.wtClosed = cat;
@@ -2823,14 +3070,29 @@ export async function runWtClosed(summary, { apply, nowMs, config, guards, sourc
   } catch (err) {
     live = { ok: false, error: String((err && err.message) || err).slice(0, 120) };
   }
-  const ctx = { nowMs, config, root, lookup: source.lookup, detail: source.detail, live, guardsOk: guards.ok, guardError: guards.error, denylist: guards.denylist, registered: guards.registered, refs: guards.refs, worktrees: guards.worktrees };
+  let jobs = null;
+  try {
+    jobs = jobsFn(nowMs, config);
+  } catch (err) {
+    jobs = { ok: false, error: String((err && err.message) || err).slice(0, 120) };
+  }
+  const ctx = { nowMs, config, root, lookup: source.lookup, detail: source.detail, live, jobs, fetchCache: new Map(), guardsOk: guards.ok, guardError: guards.error, denylist: guards.denylist, registered: guards.registered, refs: guards.refs, worktrees: guards.worktrees };
   const byPath = new Map();
+  const keepSizeConfig = { ...config, WT_SIZE_TIMEOUT_MS: config.WT_CHILD_DU_TIMEOUT_MS };
+  const keepDeadline = Date.now() + config.WT_CHILD_DU_BUDGET_MS;
+  const sizeCache = wtSizeCache(summary);
   for (const entry of entries) {
     const rec = await evaluateWtClosedEntry(entry, ctx);
     if (rec.action === "DELETE") sizeEntry(rec, entry, config, sizeFn);
-    else {
-      rec.sizeBytes = 0; // not sized: nothing would be freed
-      rec.sizeHuman = "-";
+    else if (entry.kind === "dir" && sizeCache.has(entry.path)) {
+      rec.sizeBytes = sizeCache.get(entry.path); // already measured in this run (wt children block): no second `du`
+      rec.sizeHuman = bytesToHuman(rec.sizeBytes);
+    } else if (Date.now() >= keepDeadline) {
+      rec.sizeBytes = null; // sizing budget used up: shown as unknown, never as 0
+      rec.sizeHuman = "unknown";
+    } else {
+      sizeEntry(rec, entry, keepSizeConfig, sizeFn);
+      if (entry.kind === "dir" && rec.sizeBytes !== null) sizeCache.set(entry.path, rec.sizeBytes);
     }
     cat.candidates.push(rec);
     byPath.set(rec.path, entry);
@@ -2844,6 +3106,13 @@ export async function runWtClosed(summary, { apply, nowMs, config, guards, sourc
     const todo = cat.candidates.filter((c) => c.action === "DELETE");
     let fresh = null;
     if (todo.length && guards.reload) fresh = await guards.reload(); // denylist + registry: the start snapshot is stale after sizing
+    // PLA-15149 (v4): the job scan is loaded again for the delete-time re-check; a failed scan keeps every dir.
+    let jobsNow = null;
+    try {
+      jobsNow = jobsFn(Date.now(), config);
+    } catch (err) {
+      jobsNow = { ok: false };
+    }
     const cap = config.WT_CLOSED_MAX_DELETE_PER_RUN;
     const stores = new Set();
     let removed = 0;
@@ -2862,7 +3131,7 @@ export async function runWtClosed(summary, { apply, nowMs, config, guards, sourc
       } catch (err) {
         liveNow = { ok: false };
       }
-      const again = await evaluateWtClosedEntry(byPath.get(rec.path), { ...ctx, nowMs: Date.now(), denylist: fresh.denylist, registered: fresh.registered, refs: fresh.refs, worktrees: fresh.worktrees, live: liveNow, fresh: true });
+      const again = await evaluateWtClosedEntry(byPath.get(rec.path), { ...ctx, nowMs: Date.now(), denylist: fresh.denylist, registered: fresh.registered, refs: fresh.refs, worktrees: fresh.worktrees, live: liveNow, jobs: jobsNow, fresh: true });
       if (again.action !== "DELETE") {
         rec.result = `skipped-at-delete(${again.reason})`;
         continue;
@@ -2957,7 +3226,14 @@ export function nextUnknownStreak(prev, sizeKnown, day) {
  */
 export function runWtChildSizes(summary, { apply = false, nowMs = Date.now(), config = CONFIG, evaluations = [], eligible = [], reportOnly = [], sizeFn = null, clock = Date.now } = {}) {
   const root = wtClosedRoot(config);
-  const size = sizeFn || ((p) => boundedDuBytes(p, config.WT_CHILD_DU_TIMEOUT_MS));
+  const rawSize = sizeFn || ((p) => boundedDuBytes(p, config.WT_CHILD_DU_TIMEOUT_MS));
+  const sizeCache = wtSizeCache(summary);
+  const size = (p) => {
+    if (sizeCache.has(p)) return sizeCache.get(p);
+    const n = rawSize(p);
+    if (n !== null && n !== undefined) sizeCache.set(p, n);
+    return n;
+  };
   const cat = { root, status: "ok", children: [], candidates: 0, totalBytes: 0, sizeUnknown: 0, flagged: [], stateWritten: false };
   summary.wtChildren = cat;
   const entries = listRuleEntries(root);
@@ -3190,7 +3466,8 @@ function printRuleCandidates(title, cat, mode) {
   const t = cat.totals;
   if (cat.reportOnly) mode = "dry-run";
   const verb = mode === "apply" ? `deleted ${t.deleted}, freed ${t.freedHuman}` : `would delete ${t.delete}, would free ${t.wouldFreeHuman}`;
-  console.log(`  total ${title}: ${t.scanned} dirs scanned, ${verb}, kept ${t.keep}${t.sizeUnknown ? `, size unknown ${t.sizeUnknown}` : ""}`);
+  const keptSize = t.keptBytes !== undefined && t.keep ? ` (${t.keptHuman}${t.keptSizeUnknown ? `, ${t.keptSizeUnknown} size unknown` : ""})` : "";
+  console.log(`  total ${title}: ${t.scanned} dirs scanned, ${verb}, kept ${t.keep}${keptSize}${t.sizeUnknown ? `, size unknown ${t.sizeUnknown}` : ""}`);
   if (cat.reportOnly) console.log(`  ${cat.reportOnly}`);
   console.log("  sizes: bytes a delete really frees (hard-linked files shared with paths outside the dir are not counted)");
   if (cat.registrationPrune) console.log(`  git worktree prune: ${cat.registrationPrune.pruned} stale registration(s) pruned`);

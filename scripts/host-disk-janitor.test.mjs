@@ -2283,7 +2283,7 @@ const done = (...keys) => Object.fromEntries(keys.map((k) => [k, "done"]));
 
 test("wt-closed: key parsing maps a dir name to ONE issue key", () => {
   assert.equal(issueKeyOfDirName("PLA-12759-base"), "PLA-12759");
-  assert.equal(issueKeyOfDirName("PLA-12726b"), "PLA-12726");
+  assert.equal(issueKeyOfDirName("PLA-12726b"), null); // PLA-15149 (v4): strict ^PLA-\d+(-suffix)?$ (was "PLA-12726")
   assert.equal(issueKeyOfDirName("ab-13979-pr"), null);
   assert.equal(issueKeyOfDirName("x-PLA-1"), null);
   assert.deepEqual([...parseOnly("wt-closed,pa-ci-jobs")], ["wt-closed", "pa-ci-jobs"]);

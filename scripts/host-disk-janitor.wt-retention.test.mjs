@@ -370,7 +370,7 @@ test("scope: standalone clones, dirs without .git, loose files and names without
   const s = await sb.run({ apply: true });
   const by = sb.by(s);
   assert.equal(by["PLA-90-clone"].reason, "not-a-registered-worktree");
-  assert.equal(by["PLA-91-plain"].reason, "not-a-registered-worktree");
+  assert.equal(by["PLA-91-plain"].reason, "unverifiable(no-git)"); // PLA-15149 (v4): was not-a-registered-worktree
   assert.equal(by["PLA-92.run.sh"].reason, "not-a-directory");
   assert.equal(by["PLA-92.summary.json"].reason, "not-a-directory");
   assert.equal(by["sync-tag"].reason, "no-issue-key");
@@ -500,7 +500,7 @@ test("dry-run output: a candidate line has size + reason, a KEEP line has the re
   const text = lines.join("\n");
   assert.match(text, /wt-closed: root .*\/work\/wt/);
   assert.match(text, /DELETE\s+\S+\s+\S*PLA-150-gone\s+\[closed-issue\(done \d{4}-\d\d-\d\d\)\+clean\+pushed\+registered-worktree\]/);
-  assert.match(text, /KEEP\s+-\s+\S*PLA-151-open\s+\[open-issue\(status=todo\)\]/);
+  assert.match(text, /KEEP\s+\d\S*\s+\S*PLA-151-open\s+\[open-issue\(status=todo\)\]/); // PLA-15149 (v4): KEEP rows have a size
   assert.match(text, /total wt-closed: 2 dirs scanned, would delete 1, would free /);
   cleanup(sb);
 });
