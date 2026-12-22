@@ -70,9 +70,30 @@
  * big idle ~/work dirs, an over-full backups dir and a >= 5 point / 24 h rise of
  * root fs use; with --apply it files one deduped issue.
  * PLA-14947: two more rules. `wt-closed` deletes `~/work/wt/<ISSUE-KEY>*` dirs whose issue is
- * done/cancelled and that are clean, stash-free, pushed and idle 3+ days (status source: a JSON file or the
+ * done/cancelled and that are clean, pushed and idle 3+ days (status source: a JSON file or the
  * Paperclip API via env; none = skipped). `pa-ci-jobs` deletes `~/work/pa-ci/jobs/*` older than 7 days that do
  * not look running. Both list every candidate with action + reason; `--only wt-closed,pa-ci-jobs` runs just them.
+ * PLA-15140: `wt-closed` is the default-deny retention rule for `~/work/wt`. A `wt/<ISSUE-KEY>*` entry is a candidate
+ * only when ALL hold: (1) a registered, unlocked git worktree of the object store; (2) its issue is done/cancelled
+ * for >= 7 days (API completedAt/cancelledAt; unknown or API error = keep); (3) `git status --porcelain` is empty
+ * (no untracked files) and no merge/rebase/cherry-pick/revert/bisect is in progress; (4) HEAD is contained in a
+ * remote branch; (5) not on the denylist, not DB-registered, not referenced by crontab/systemd/routine/agent, no
+ * `.janitor-keep`, no live process in it. Removal is `git worktree remove` WITHOUT --force (git refuses a dirty or
+ * locked tree; no rm fallback), then `git worktree prune`; at most 20 per run. Loose files and unregistered dirs in
+ * `wt` are report-only (KEEP). The status source falls back to the scoped janitor key file when the env has none.
+ * PLA-15134: these two rules are OPT-IN for deleting. A full run (cron, `--apply`, no `--only`) only REPORTS them
+ * (dry-run behaviour, no delete). They delete only when named: `--only wt-closed,pa-ci-jobs --apply`, or
+ * `--apply --enable-rules wt-closed,pa-ci-jobs` on a full run. The `<work>/wt` children scan (rule
+ * `registered-git-worktree`, category `worktrees`, PLA-15113) is opt-in the same way: `--enable-rules wt-children`; without it
+ * those dirs are listed as report-only lines in dry-run and --apply alike. Every size the script reports or decides on counts
+ * only bytes that deleting the path really frees: hard-linked files (pnpm store links, link count > 1) are left
+ * out unless ALL their links are inside the deleted path.
+ * PLA-15147 (v3.1): (F1) before DELETE the worktree's IGNORED files are listed (`git status --porcelain -z --ignored`);
+ * any ignored path outside CONFIG.WT_CLOSED_IGNORED_ALLOW (node_modules, dist, build, ... = regenerable output) keeps it
+ * (`ignored-files(<path>)`), because `git worktree remove` deletes ignored files without asking. (F2) registered paths,
+ * live references, denylist and registry are reloaded right before the delete loop. (F3) a missing live-process scan
+ * = KEEP. (F4) `<dir>/.git` must resolve to `<store>/.git/worktrees/<name>`, else KEEP.
+ * The F1 listing and the dirty check pass `--untracked-files=normal`, so `status.showUntrackedFiles=no` in git config cannot blind them.
  * All retention values live in one place: CONFIG below. Every path is also
  * overridable via environment variable so this script can be pointed at an
  * isolated sandbox directory tree for testing without touching production
@@ -166,7 +187,19 @@ export const CONFIG = {
   // derived from WORKTREE_SCAN_DIRS[0] at run time, so a sandboxed config stays sandboxed.
   WT_CLOSED_DIR: null, // null = <WORKTREE_SCAN_DIRS[0]>/wt
   WT_CLOSED_MIN_AGE_DAYS: positiveNumber(process.env.PLA_JANITOR_WT_CLOSED_MIN_AGE_DAYS, 3),
+  // PLA-15140: the issue must have been done/cancelled this long (API completedAt / cancelledAt; no date = KEEP).
+  WT_CLOSED_MIN_CLOSED_DAYS: positiveNumber(process.env.PLA_JANITOR_WT_CLOSED_MIN_CLOSED_DAYS, 7),
+  // PLA-15140: at most this many worktrees are removed per run (bounds a bug's blast radius); the rest wait for the next run.
+  WT_CLOSED_MAX_DELETE_PER_RUN: positiveNumber(process.env.PLA_JANITOR_WT_CLOSED_MAX_DELETE, 20),
   WT_CLOSED_STATUSES: ["done", "cancelled"],
+  // PLA-15147 (v3.1, F1 of PLA-15144): `git worktree remove` (no --force) deletes IGNORED files without asking.
+  // A worktree that holds an ignored path outside this allowlist is KEEP (default-deny). An ignored path is allowed
+  // only when one of its path components equals a name in NAMES, or its file name matches a glob in GLOBS
+  // (`*` = any characters except `/`). Review this list before every install; extend it only for regenerable build output.
+  WT_CLOSED_IGNORED_ALLOW: {
+    NAMES: ["node_modules", "dist", "build", "target", ".turbo", ".next", "coverage", ".cache", "ui-dist"],
+    GLOBS: ["*.tsbuildinfo"],
+  },
   // Status source (a): JSON map {"PLA-123":"done",...}. Source (b) (optional, when no file):
   // live GET <PAPERCLIP_API_URL>/api/issues/<KEY> with PAPERCLIP_API_KEY, read from the
   // environment at call time only (never stored in CONFIG, never printed).
@@ -181,6 +214,40 @@ export const CONFIG = {
   // Hard exclusions for the two rules above (realpath overlap in either direction => KEEP).
   // null = built-in list: instances/default/{workspaces,db,data,backups,projects} and <work>/pa-ci/repo.
   PROTECTED_PATHS: null,
+  // -- ~/work/wt children as a second worktree root (PLA-15113) --
+  // Every direct child dir of <work>/wt gets the SAME default-deny rule as ~/work/*
+  // (registered worktree or allowlist, clean, pushed, not live-referenced, not denylisted)
+  // with a shorter idle limit, and an extra "no untracked files" check (deleting a
+  // worktree loses untracked files; they are in no remote).
+  WT_CHILD_MAX_AGE_DAYS: 14,
+  // Each child is sized with its OWN niced `du` (one `du` of the whole dir took 14+ min and timed out).
+  WT_CHILD_DU_TIMEOUT_MS: 5 * 60 * 1000,
+  WT_CHILD_DU_BUDGET_MS: 45 * 60 * 1000,      // total sizing time per run; children not reached are "size unknown"
+  WT_CHILD_UNKNOWN_NIGHTS: 2,                 // "size unknown" on this many runs on different days in a row = refill-watch finding
+  WT_CHILD_STATE_FILE: "wt-child-sizes.json", // in STATE_DIR; written by --apply runs only
+  // PLA-15134: rules that delete on a full run only when named in --enable-rules (a full --apply run only reports them).
+  OPT_IN_RULES: ["wt-closed", "pa-ci-jobs", "wt-children"],
+
+  // -- nightly top-dirs snapshot (PLA-15113): `du --max-depth` of the roots below, diffed vs the previous day --
+  // Own mode (`--only=snapshot`), scheduled after the 02:00 run. Writes ONLY into STATE_DIR/topdirs/
+  // (also in dry-run: the snapshot is the point of the run). Roots must not overlap (no double walk).
+  SNAPSHOT_ROOTS: [
+    { path: path.join(HOME, "work"), depth: 2 },
+    { path: path.join(HOME, ".paperclip"), depth: 3 },
+    { path: path.join(HOME, ".paperclip-worktrees"), depth: 2 },
+    { path: path.join(HOME, ".prime"), depth: 2 },
+    { path: path.join(HOME, ".local"), depth: 2 },
+    { path: path.join(HOME, ".cache"), depth: 2 },
+    { path: path.join(HOME, "backups"), depth: 2 },
+    { path: path.join(HOME, "jukebox"), depth: 2 },
+    { path: path.join(HOME, "android-sdk"), depth: 1 },
+    { path: process.env.PLA_JANITOR_TMP_DIR || os.tmpdir(), depth: 2 },
+  ],
+  SNAPSHOT_DU_TIMEOUT_MS: 40 * 60 * 1000,     // per root; a root over this is recorded "timeout" and left out of the diff
+  SNAPSHOT_KEEP_DAYS: 14,
+  SNAPSHOT_DIFF_MIN_BYTES: 10 * 1024 ** 2,    // diff file lists changes of at least this size
+  SNAPSHOT_DIFF_PRINT: 20,                    // top changes printed
+
   // -- agent checkouts (PLA-10159): cop*_wt / pla* git checkouts under
   // instances/default/workspaces/* and ~/.paperclip-worktrees/*. Stricter than
   // the category above: ANY dirty file (untracked included) or unpushed commit
@@ -285,14 +352,19 @@ export const CONFIG = {
   // `pv-XXXXXX` is the per-invocation test root that scripts/run-vitest-stable.mjs
   // (pa-ci / pa-job test runs) creates with mkdtemp. Older runner builds never
   // removed it (PLA-13758), so each run leaked a few tens of MB.
-  TMP_SCRATCH_PATTERNS: [/^pcvt-/, /^pla\d/, /^pv-/],
+  // PLA-15113: `qa*`, `f8*`, `sync-*` agent scratch (QA checkouts, short-lived sync/staging
+  // dirs) joins the category with a 3 day idle limit (rule override below).
+  TMP_SCRATCH_PATTERNS: [/^pcvt-/, /^pla\d/, /^pv-/, /^qa/, /^f8/, /^sync-/],
   TMP_MAX_AGE_DAYS: 30,
   // Per-pattern overrides of the default retention above. `maxAgeHours`
   // replaces TMP_MAX_AGE_DAYS for names matching `pattern`; `skipInUse` also
   // skips a dir that is the cwd, root, mmap or open fd of a live process (and
   // fails closed when the live-process scan fails). CEO ruling on PLA-13517:
   // /tmp/pv-* older than 24h may be pruned; ops kept one dir that was in use.
-  TMP_SCRATCH_RULE_OVERRIDES: [{ pattern: /^pv-/, maxAgeHours: 24, skipInUse: true }],
+  TMP_SCRATCH_RULE_OVERRIDES: [
+    { pattern: /^pv-/, maxAgeHours: 24, skipInUse: true },
+    { pattern: /^(qa|f8|sync-)/, maxAgeHours: 3 * 24, skipInUse: true },
+  ],
   // Unmatched /tmp category: any top-level entry owned by the janitor's own
   // uid (the `paperclip` agent user), any name, whose newest leaf-file mtime
   // is older than this. Agents name scratch dirs freely (`f53rb`,
@@ -600,7 +672,7 @@ export function collectFiles(rootDir) {
         } catch {
           continue;
         }
-        results.push({ path: childPath, mtimeMs: st.mtimeMs, sizeBytes: st.size });
+        results.push({ path: childPath, mtimeMs: st.mtimeMs, sizeBytes: st.size, dev: st.dev, ino: st.ino, nlink: st.nlink, isFile: st.isFile() });
       }
     }
   }
@@ -721,7 +793,19 @@ export function scanWorktreeCandidates(config = CONFIG) {
     seen.add(p);
     candidates.push(p);
   }
+  // PLA-15113: the direct child dirs of <work>/wt are a second root (the container itself stays "protected-root").
+  for (const p of listSubdirs(wtClosedRoot(config))) {
+    if (seen.has(p)) continue;
+    seen.add(p);
+    candidates.push(p);
+  }
   return candidates;
+}
+
+/** True when `dirPath` is a direct child of <work>/wt (the PLA-15113 second root). */
+export function isWtChild(dirPath, config = CONFIG) {
+  const root = path.resolve(wtClosedRoot(config));
+  return path.dirname(path.resolve(dirPath)) === root;
 }
 
 /** True if `targetPath` resolves to a location inside `candidateDir`. */
@@ -731,7 +815,9 @@ export function isPathAncestorOf(candidateDir, targetPath) {
 }
 
 export function worktreeScanRoots(config = CONFIG) {
-  return [...config.WORKTREE_SCAN_DIRS, config.WORKTREE_HOME_GLOB_ROOT];
+  // <work>/wt is a root too (PLA-15113): a reference AT the container (an agent cwd of ~/work/wt) says
+  // nothing about one child; a reference inside a child still shields that child.
+  return [...config.WORKTREE_SCAN_DIRS, config.WORKTREE_HOME_GLOB_ROOT, wtClosedRoot(config)];
 }
 
 function samePathOrReal(a, b) {
@@ -895,8 +981,16 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
   // (wt-closed, pa-ci-jobs). This 30-day rule must never delete one as a whole.
   const protectedRoot = isProtectedWorkContainer(dirPath, config);
   const classification = classifyWorktree(dirPath);
-  const cutoffMs = nowMs - config.WORKTREE_MAX_AGE_DAYS * DAY_MS;
+  const wtChild = isWtChild(dirPath, config);
+  const cutoffMs = nowMs - (wtChild ? config.WT_CHILD_MAX_AGE_DAYS : config.WORKTREE_MAX_AGE_DAYS) * DAY_MS;
   const isOldEnough = !directoryHasFileNewerThan(dirPath, cutoffMs, [".git"]);
+  // wt children only: any untracked (not ignored) file keeps the dir. classifyWorktree ignores
+  // untracked files; for a worktree they would be lost on delete. A git failure = keep.
+  let hasUntracked = false;
+  if (wtChild && classification === "safe") {
+    const st = runGit(["status", "--porcelain"], dirPath);
+    hasUntracked = st === null || st.trim().length > 0;
+  }
   const isSelf = isPathAncestorOf(dirPath, config.SELF_SCRIPT_PATH);
   const registeredRoot = findRegisteredOverlap(dirPath, registeredPaths);
   const reference = findReferenceOverlap(dirPath, referencedPaths, worktreeScanRoots(config));
@@ -916,6 +1010,7 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
   if (protectedRoot) skipReason = "protected-root";
   else if (classification === "not-a-repo") skipReason = "not-a-repo";
   else if (classification !== "safe") skipReason = classification;
+  else if (hasUntracked) skipReason = "untracked-files";
   else if (denied) skipReason = `denylist (${denied.source}: ${denied.path})`;
   else if (isSelf) skipReason = "self";
   else if (registeredRoot !== null) skipReason = "db-registered";
@@ -929,6 +1024,8 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
     path: dirPath,
     classification,
     protectedRoot,
+    wtChild,
+    hasUntracked,
     isOldEnough,
     isSelf,
     registeredRoot,
@@ -1665,13 +1762,8 @@ export function scanOwnerDecisionPaths(config = CONFIG) {
 }
 
 function duBytes(p) {
-  try {
-    return Number(execFileSync("du", ["-sk", p], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split(/\s/)[0]) * 1024;
-  } catch (err) {
-    // du exits 1 on unreadable subdirs but still prints the total
-    const m = String(err.stdout || "").match(/^(\d+)/);
-    return m ? Number(m[1]) * 1024 : dirSizeBytes(p);
-  }
+  const r = linkAwareBytes(p, 10 * 60 * 1000);
+  return r === null ? dirSizeBytes(p) : r.bytes; // dirSizeBytes is link-aware too
 }
 
 // ---------------------------------------------------------------------------
@@ -1885,18 +1977,152 @@ export function writeCreationReceipt(config, file, day, identifier) {
  * the walk did not finish in time; the caller reports "size unknown".
  */
 export function boundedDuBytes(p, timeoutMs = CONFIG.REFILL_DU_TIMEOUT_MS) {
-  const attempts = [["nice", ["-n", "19", "ionice", "-c3", "du", "-sk", p]], ["nice", ["-n", "19", "du", "-sk", p]]];
-  for (const [cmd, args] of attempts) {
-    try {
-      return Number(execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: timeoutMs }).split(/\s/)[0]) * 1024;
-    } catch (err) {
-      if (err && err.code === "ETIMEDOUT") return null;
-      const m = String((err && err.stdout) || "").match(/^(\d+)/); // du exits 1 on unreadable subdirs but prints the total
-      if (m) return Number(m[1]) * 1024;
-      // ionice or nice missing: try the next form
+  const r = linkAwareBytes(p, timeoutMs);
+  return r === null ? null : r.bytes;
+}
+
+// ---------------------------------------------------------------------------
+// Link-aware sizes (PLA-15134). `du` counts a hard-linked file (pnpm store links,
+// link count 23-47) in every worktree, but deleting one worktree frees none of it.
+// Every size the janitor reports or decides on goes through linkAwareBytes()/
+// linkAwareTree()/dirSizeBytes(): a file counts only when ALL its links are inside the
+// measured path (link count 1 = always; link count > 1 = only when the whole
+// (dev, inode) group is inside). Other files are "shared" and left out.
+// ---------------------------------------------------------------------------
+
+/**
+ * Pure: parses the output of `find ... -printf` (see FIND_LINK_ARGS). Plain lines are `<512-byte blocks>`
+ * (link count 1, dirs, symlinks); `L <dev> <ino> <nlink> <blocks>` lines are files with link count > 1.
+ * -> { bytes, sharedBytes }. An inode counts into `bytes` when every link of it is in the output.
+ */
+export function parseFindSizes(text) {
+  let blocks = 0;
+  const groups = new Map();
+  for (const line of String(text).split("\n")) {
+    if (!line) continue;
+    if (line.charCodeAt(0) === 76 /* L */) {
+      const f = line.split(" ");
+      if (f.length !== 5) continue;
+      const key = `${f[1]}:${f[2]}`;
+      const g = groups.get(key) || { count: 0, nlink: Number(f[3]), blocks: Number(f[4]) };
+      g.count += 1;
+      groups.set(key, g);
+    } else {
+      const n = Number(line);
+      if (Number.isFinite(n)) blocks += n;
     }
   }
-  return null;
+  let shared = 0;
+  for (const g of groups.values()) {
+    if (g.count >= g.nlink) blocks += g.blocks;
+    else shared += g.blocks;
+  }
+  return { bytes: blocks * 512, sharedBytes: shared * 512 };
+}
+
+const FIND_LINK_ARGS = ["-xdev", "(", "-type", "f", "-links", "+1", "-printf", "L %D %i %n %b\n", ")", "-o", "-printf", "%b\n"];
+
+/** Runs `find` at lowest CPU + IO priority. -> { status: "ok"|"timeout"|"error", stdout, partial } */
+function runNicedFind(p, timeoutMs) {
+  const find = ["find", p, ...FIND_LINK_ARGS];
+  const attempts = [["nice", ["-n", "19", "ionice", "-c3", ...find]], ["nice", ["-n", "19", ...find]]];
+  for (const [cmd, args] of attempts) {
+    try {
+      const out = execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: timeoutMs, maxBuffer: 1024 * 1024 * 1024 });
+      return { status: "ok", stdout: out, partial: false };
+    } catch (err) {
+      if (err && err.code === "ETIMEDOUT") return { status: "timeout", stdout: "", partial: false };
+      const out = String((err && err.stdout) || ""); // find exits 1 on unreadable subdirs but prints the rest
+      if (out) return { status: "ok", stdout: out, partial: true };
+      // ionice or nice missing, or the path is gone: try the next form
+    }
+  }
+  return { status: "error", stdout: "", partial: false };
+}
+
+/** Link-aware size of one path, niced and time-boxed. -> { bytes, sharedBytes, partial } or null (timeout / error / missing). */
+export function linkAwareBytes(p, timeoutMs = CONFIG.REFILL_DU_TIMEOUT_MS) {
+  const r = runNicedFind(p, timeoutMs);
+  if (r.status !== "ok") return null;
+  return { ...parseFindSizes(r.stdout), partial: r.partial };
+}
+
+/** 512-byte-block bytes of one lstat result. */
+const statBytes = (st) => Number(st.blocks) * 512;
+
+/**
+ * Link-aware replacement for `du -x -B1 --max-depth=N root`: -> { status: ok|timeout|error, lines: [{bytes, path}],
+ * partial, sharedBytes }. The tree is walked down to `depth` in JS; each depth-N dir is one niced `find`. A dir's size is
+ * the bytes freed by deleting THAT dir (a parent is the sum of its children plus its own files), so links shared between
+ * two sibling dirs count in neither child. `lstat`/`readdir`/`measure` are injectable for tests.
+ */
+export function linkAwareTree(root, depth, timeoutMs, { lstat = lstatSync, readdir = readdirSync, measure = linkAwareBytes, clock = Date.now } = {}) {
+  const deadline = clock() + timeoutMs;
+  const lines = [];
+  const state = { partial: false, shared: 0, timedOut: false };
+  let rootDev;
+  try {
+    rootDev = lstat(root).dev;
+  } catch {
+    return { status: "error", lines: [], partial: false, sharedBytes: 0 };
+  }
+  const walk = (dir, left) => {
+    if (state.timedOut) return 0;
+    if (left <= 0) {
+      const remaining = deadline - clock();
+      if (remaining <= 0) {
+        state.timedOut = true;
+        return 0;
+      }
+      const r = measure(dir, remaining);
+      if (r === null) {
+        if (deadline - clock() <= 0) state.timedOut = true;
+        else state.partial = true; // this dir is left out of the snapshot
+        return 0;
+      }
+      if (r.partial) state.partial = true;
+      state.shared += r.sharedBytes;
+      lines.push({ bytes: r.bytes, path: dir });
+      return r.bytes;
+    }
+    let total = 0;
+    try {
+      total += statBytes(lstat(dir));
+    } catch {
+      state.partial = true;
+    }
+    let kids = [];
+    try {
+      kids = readdir(dir, { withFileTypes: true });
+    } catch {
+      state.partial = true;
+    }
+    const linked = [];
+    for (const k of kids) {
+      const cp = path.join(dir, k.name);
+      let st;
+      try {
+        st = lstat(cp);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (st.dev === rootDev) total += walk(cp, left - 1); // du -x: stay on one filesystem
+      } else if (st.isFile() && st.nlink > 1) {
+        linked.push({ dev: st.dev, ino: st.ino, nlink: st.nlink, sizeBytes: statBytes(st) });
+      } else {
+        total += statBytes(st);
+      }
+    }
+    const rel = releasableBytes(linked);
+    total += rel;
+    state.shared += linked.reduce((t, f) => t + f.sizeBytes, 0) - rel;
+    lines.push({ bytes: total, path: dir });
+    return total;
+  };
+  walk(root, depth);
+  if (state.timedOut) return { status: "timeout", lines: [], partial: false, sharedBytes: 0 };
+  return { status: lines.length ? "ok" : "error", lines, partial: state.partial, sharedBytes: state.shared };
 }
 
 /** Pure-ish: top-level dirs of the work dir that are big, unmarked and idle. */
@@ -1922,6 +2148,8 @@ export function checkWorkDirsOverBudget({
     const p = path.join(dir, e.name);
     scanned += 1;
     if (existsSync(path.join(p, config.KEEP_MARKER_NAME))) continue;
+    // <work>/wt is sized child by child (PLA-15113); one du of the container timed out every night.
+    if (path.resolve(p) === path.resolve(wtClosedRoot(config))) continue;
     const sizeBytes = sizeFn(p);
     if (sizeBytes === null) {
       unsized.push(e.name);
@@ -2034,6 +2262,12 @@ export function runRefillWatch(summary, { nowMs = Date.now(), measuredAtMs = nul
   const diskRise = checkRootDiskRise({ usePercent, nowMs: Number.isFinite(measuredAtMs) ? measuredAtMs : nowMs, samples: samples || loadDiskSamples(config), config });
   const findings = [];
   for (const w of work.findings) findings.push(`~/work/${w.name}: ${bytesToHuman(w.sizeBytes)}, untouched ${w.ageDays}d, no ${config.KEEP_MARKER_NAME}`);
+  // PLA-15113: a wt child whose size stayed unknown on N runs on different days in a row is a finding, not a note.
+  const wtc = summary.wtChildren;
+  for (const name of (wtc && wtc.flagged) || []) {
+    const c = wtc.children.find((x) => x.name === name);
+    findings.push(`~/work/wt/${name}: size unknown on ${c ? c.unknownNights : config.WT_CHILD_UNKNOWN_NIGHTS} nights in a row (du over ${Math.round(config.WT_CHILD_DU_TIMEOUT_MS / 60000)} min)`);
+  }
   if (backups.tooMany) findings.push(`backups dir holds ${backups.recognizedCount} recognized dumps (max ${backups.maxCount})`);
   if (backups.tooBig) findings.push(`backups dir is ${bytesToHuman(backups.totalBytes)} (max ${bytesToHuman(backups.maxBytes)})`);
   if (diskRise.flagged) findings.push(`root fs use rose ${diskRise.risePoints} points in 24 h (${diskRise.baselinePercent}% at ${diskRise.baselineTs} -> ${diskRise.usePercent}%)`);
@@ -2118,7 +2352,7 @@ export function formatDfDelta(before, after) {
 // path) is never deleted. Output lists EVERY candidate with action + reason.
 // ---------------------------------------------------------------------------
 
-export const ONLY_MODES = ["backups", "wt-closed", "pa-ci-jobs"];
+export const ONLY_MODES = ["backups", "wt-closed", "pa-ci-jobs", "snapshot"];
 
 /** Parses `--only` (comma list). null = full run. Throws "unsupported ..." on an unknown mode. */
 export function parseOnly(only) {
@@ -2129,6 +2363,23 @@ export function parseOnly(only) {
     if (!ONLY_MODES.includes(m)) throw new Error(`unsupported --only=${only} (supported: ${ONLY_MODES.join(", ")})`);
   }
   return set;
+}
+
+/**
+ * PLA-15134: parses `--enable-rules` (comma list of OPT_IN_RULES). Returns a Set (empty when not given).
+ * Throws "unsupported ..." on a name that is not an opt-in rule, so a typo never silently leaves a rule off or on.
+ */
+export function parseEnableRules(value, config = CONFIG) {
+  const out = new Set();
+  if (value === null || value === undefined || value === "") return out;
+  const list = Array.isArray(value) ? value : String(value).split(",");
+  for (const raw of list) {
+    const m = String(raw).trim();
+    if (!m) continue;
+    if (!config.OPT_IN_RULES.includes(m)) throw new Error(`unsupported --enable-rules=${value} (supported: ${config.OPT_IN_RULES.join(", ")})`);
+    out.add(m);
+  }
+  return out;
 }
 
 function workDirOf(config) {
@@ -2173,13 +2424,28 @@ export function issueKeyOfDirName(name) {
   return m ? m[1] : null;
 }
 
+/** Epoch ms from an ISO string or a number; null when missing or unparseable. */
+export function parseClosedAtMs(v) {
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
+  if (typeof v === "string" && v) {
+    const t = Date.parse(v);
+    if (Number.isFinite(t)) return t;
+  }
+  return null;
+}
+
 /**
  * Issue status source for rule 1. Never reads auth.json. Returns
- * { ok, kind, source, error?, lookup(key) -> Promise<string|null> }.
- *  (a) config.ISSUE_STATUS_FILE: JSON map {"PLA-1":"done"}; a missing key is unknown (null).
+ * { ok, kind, source, error?, stats?, lookup(key) -> Promise<string|null>,
+ *   detail(key, { fresh }) -> Promise<{ status, closedAtMs, http }> }.
+ *  (a) config.ISSUE_STATUS_FILE: JSON map {"PLA-1":"done"} or {"PLA-1":{"status":"done","closedAt":"<ISO>"}};
+ *      a missing key is unknown (null). A plain string has NO close date (PLA-15140: the 7-day rule then keeps the dir).
  *  (b) PAPERCLIP_API_URL + PAPERCLIP_API_KEY from `env` (live GET /api/issues/<KEY>).
- *  neither: ok=false, error "no status source".
- * Any lookup error resolves to null (fail closed). The API key is never returned or logged.
+ *  (c) PLA-15140: no env pair -> the scoped janitor key file (readApiCredential, same file the disk alarm uses).
+ *  none: ok=false, error "no status source".
+ * closedAtMs = completedAt (done) or cancelledAt (cancelled) of the issue; null when the API gives none.
+ * Any lookup error resolves to null (fail closed). `stats` counts lookups, resolved, unknown and HTTP codes
+ * (numbers only). The API key is never returned or logged. `fresh` bypasses the cache (delete-time re-check).
  */
 export function createIssueStatusSource({ config = CONFIG, env = process.env, fetchImpl = globalThis.fetch } = {}) {
   if (config.ISSUE_STATUS_FILE) {
@@ -2188,49 +2454,64 @@ export function createIssueStatusSource({ config = CONFIG, env = process.env, fe
       map = JSON.parse(readFileSync(config.ISSUE_STATUS_FILE, "utf8"));
       if (!map || typeof map !== "object" || Array.isArray(map)) throw new Error("not a JSON object");
     } catch (err) {
-      return { ok: false, kind: "file", source: config.ISSUE_STATUS_FILE, error: `status file unreadable: ${err.message}`, lookup: async () => null };
+      return { ok: false, kind: "file", source: config.ISSUE_STATUS_FILE, error: `status file unreadable: ${err.message}`, lookup: async () => null, detail: async () => ({ status: null, closedAtMs: null }) };
     }
-    return {
-      ok: true,
-      kind: "file",
-      source: config.ISSUE_STATUS_FILE,
-      lookup: async (key) => {
-        const v = Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
-        const status = v && typeof v === "object" ? v.status : v;
-        return typeof status === "string" && status ? status.toLowerCase() : null;
-      },
+    const detail = async (key) => {
+      const v = Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+      const status = v && typeof v === "object" ? v.status : v;
+      const closedAt = v && typeof v === "object" ? (v.closedAt ?? v.completedAt ?? v.cancelledAt) : null;
+      return { status: typeof status === "string" && status ? status.toLowerCase() : null, closedAtMs: parseClosedAtMs(closedAt) };
     };
+    return { ok: true, kind: "file", source: config.ISSUE_STATUS_FILE, lookup: async (key) => (await detail(key)).status, detail };
   }
-  const base = env.PAPERCLIP_API_URL;
-  const token = env.PAPERCLIP_API_KEY;
+  let base = env.PAPERCLIP_API_URL;
+  let token = env.PAPERCLIP_API_KEY;
+  let credSource = "env";
+  if (!(base && token)) {
+    const cred = readApiCredential(config);
+    if (cred) {
+      base = cred.apiBase;
+      token = cred.token;
+      credSource = "janitor key file";
+    }
+  }
   if (base && token && typeof fetchImpl === "function") {
     const apiBase = String(base).replace(/\/+$/, "").replace(/\/api$/, "");
     const cache = new Map();
-    return {
-      ok: true,
-      kind: "api",
-      source: `${apiBase}/api/issues/<KEY>`,
-      lookup: async (key) => {
-        if (cache.has(key)) return cache.get(key);
-        let status = null;
-        try {
-          const res = await fetchImpl(`${apiBase}/api/issues/${encodeURIComponent(key)}`, {
-            headers: { Authorization: `Bearer ${token}` },
-            signal: AbortSignal.timeout(config.ISSUE_LOOKUP_TIMEOUT_MS || 10000),
-          });
-          if (res.ok) {
-            const body = await res.json();
-            if (body && typeof body.status === "string") status = body.status.toLowerCase();
+    const stats = { lookups: 0, resolved: 0, unknown: 0, httpErrors: {} };
+    const detail = async (key, { fresh = false } = {}) => {
+      if (!fresh && cache.has(key)) return cache.get(key);
+      let out = { status: null, closedAtMs: null };
+      let http = null;
+      try {
+        const res = await fetchImpl(`${apiBase}/api/issues/${encodeURIComponent(key)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(config.ISSUE_LOOKUP_TIMEOUT_MS || 10000),
+        });
+        http = res.status;
+        if (res.ok) {
+          const body = await res.json();
+          if (body && typeof body.status === "string") {
+            const status = body.status.toLowerCase();
+            const closedAt = status === "done" ? body.completedAt : status === "cancelled" ? body.cancelledAt : null;
+            out = { status, closedAtMs: parseClosedAtMs(closedAt) };
           }
-        } catch {
-          status = null; // network/parse error: unknown, fail closed (message dropped: it could echo a URL)
         }
-        cache.set(key, status);
-        return status;
-      },
+      } catch {
+        out = { status: null, closedAtMs: null }; // network/parse error: unknown, fail closed (message dropped: it could echo a URL)
+      }
+      if (!fresh) {
+        stats.lookups += 1;
+        if (out.status) stats.resolved += 1;
+        else stats.unknown += 1;
+        if (http !== null && http !== 200) stats.httpErrors[http] = (stats.httpErrors[http] || 0) + 1;
+        cache.set(key, out);
+      }
+      return out;
     };
+    return { ok: true, kind: "api", source: `${apiBase}/api/issues/<KEY> (${credSource})`, stats, lookup: async (key) => (await detail(key)).status, detail };
   }
-  return { ok: false, kind: "none", source: null, error: "no status source", lookup: async () => null };
+  return { ok: false, kind: "none", source: null, error: "no status source", lookup: async () => null, detail: async () => ({ status: null, closedAtMs: null }) };
 }
 
 /** Read-only git query. null on ANY failure (caller keeps the dir). No optional locks, no fsmonitor hook. */
@@ -2277,14 +2558,99 @@ function dayLabel(days) {
 }
 
 /**
- * Rule 1 decision for ONE direct entry of <work>/wt. Pure of side effects
- * (only reads). ctx = { nowMs, config, root, lookup, guardsOk, guardError, denylist,
- * registered, refs, worktrees }. Order is cheap-first; the first failing check is the reason.
+ * PLA-15147 (F1): lists the IGNORED paths of a worktree (`git status --porcelain -z --ignored`, nested and top-level)
+ * and returns the first one that is outside config.WT_CLOSED_IGNORED_ALLOW. Default-deny:
+ *   { ok: true }                    every ignored path is regenerable build output (or there is none);
+ *   { ok: false, first: "<path>" }  the first (sorted) path that is not;
+ *   { ok: false, error: "..." }     git failed, or an unexpected status entry: the caller keeps the worktree.
+ * Read-only. A path is allowed only if a component equals an allowed name or its file name matches an allowed glob.
+ */
+function globToRegExp(glob) {
+  return new RegExp(`^${glob.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`);
+}
+export function isAllowedIgnoredPath(relPath, allow) {
+  const names = new Set((allow && allow.NAMES) || []);
+  const globs = ((allow && allow.GLOBS) || []).map(globToRegExp);
+  const parts = String(relPath).split("/").filter(Boolean);
+  if (parts.length === 0) return false;
+  if (parts.some((p) => names.has(p))) return true;
+  return globs.some((g) => g.test(parts[parts.length - 1]));
+}
+export function findDisallowedIgnoredPath(entryPath, config = CONFIG) {
+  // --untracked-files=normal on the command line beats every git config: with status.showUntrackedFiles=no in any config
+  // (system, global, store, worktree) `--ignored` would print NOTHING and the check would fail open (SecurityEngineer, PLA-15147 round 1).
+  const out = gitReadOnly(["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"], entryPath, config);
+  if (out === null) return { ok: false, error: "git-error(status-ignored)" };
+  const disallowed = [];
+  for (const rec of out.split("\0")) {
+    if (!rec) continue;
+    if (!rec.startsWith("!! ")) return { ok: false, error: "git-error(unexpected-status-entry)" }; // dirty state appeared between checks
+    const p = rec.slice(3);
+    if (!isAllowedIgnoredPath(p, config.WT_CLOSED_IGNORED_ALLOW)) disallowed.push(p);
+  }
+  if (disallowed.length === 0) return { ok: true };
+  disallowed.sort();
+  return { ok: false, first: disallowed[0] };
+}
+
+/**
+ * PLA-15147 (F4): the dir's `.git` file must lead to the gitdir the object store registered for it:
+ * `git rev-parse --absolute-git-dir` = `<store>/.git/worktrees/<name>`. Anything else (or a git error) = false.
+ */
+export function gitdirIsRegisteredWorktree(entryPath, store, config = CONFIG) {
+  const gd = gitReadOnly(["rev-parse", "--absolute-git-dir"], entryPath, config);
+  if (gd === null || !gd.trim()) return false;
+  const gitDir = safeRealpath(gd.trim());
+  const base = path.join(safeRealpath(store), ".git", "worktrees");
+  return isPathAncestorOf(base, gitDir) && path.dirname(gitDir) === base;
+}
+
+/** Git state files that mean an operation is half done in a worktree. Returns the first one found, or null. */
+const GIT_OP_MARKERS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"];
+export function gitOperationInProgress(entryPath, config = CONFIG) {
+  const gitDir = gitReadOnly(["rev-parse", "--absolute-git-dir"], entryPath, config);
+  if (gitDir === null || !gitDir.trim()) return "git-error(git-dir)";
+  for (const m of GIT_OP_MARKERS) if (existsSync(path.join(gitDir.trim(), m))) return m;
+  return null;
+}
+
+/**
+ * Removes ONE registered worktree the way git intends: `git worktree remove <path>` from the object store,
+ * WITHOUT --force (git itself refuses a dirty or locked worktree). Never falls back to rm. ok=false carries
+ * a short reason (first line of git's message, max 160 chars).
+ */
+export function gitWorktreeRemove(store, dirPath, config = CONFIG) {
+  try {
+    execFileSync("git", ["worktree", "remove", dirPath], {
+      cwd: store,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: (config && config.WT_GIT_TIMEOUT_MS) || 120000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    return { ok: true };
+  } catch (err) {
+    const msg = String((err && err.stderr) || (err && err.message) || "unknown").split("\n").find((l) => l.trim()) || "unknown";
+    return { ok: false, error: msg.trim().slice(0, 160) };
+  }
+}
+
+/**
+ * Rule 1 decision for ONE direct entry of <work>/wt (PLA-15140: default-deny retention). Pure of side effects
+ * (only reads). ctx = { nowMs, config, root, lookup, detail, live, guardsOk, guardError, denylist,
+ * registered, refs, worktrees, fresh }. Order is cheap-first; the first failing check is the reason.
+ * DELETE needs ALL of:
+ *   - a directory named <KEY>... that is a registered, unlocked git worktree of a known object store;
+ *   - the issue is done/cancelled and was closed >= WT_CLOSED_MIN_CLOSED_DAYS (7) ago (unknown = KEEP);
+ *   - `git status --porcelain` empty (tracked, untracked), no merge/rebase/cherry-pick/revert/bisect in progress;
+ *   - HEAD contained in a remote branch (`git branch -r --contains HEAD`);
+ *   - not on the denylist / DB-registered / referenced by crontab, systemd, routine or agent / keep marker /
+ *     used by a live process (cwd, root, mmap, open fd, docker mount); idle for WT_CLOSED_MIN_AGE_DAYS.
  */
 export async function evaluateWtClosedEntry(entry, ctx) {
   const { config, nowMs } = ctx;
   const key = issueKeyOfDirName(entry.name);
-  const rec = { path: entry.path, name: entry.name, key, issueStatus: null, action: "KEEP", reason: "" };
+  const rec = { path: entry.path, name: entry.name, key, issueStatus: null, closedAt: null, action: "KEEP", reason: "" };
   const keep = (reason) => ((rec.reason = reason), rec);
   if (entry.kind === "symlink") return keep("symlink(not-followed)");
   if (entry.kind !== "dir") return keep("not-a-directory");
@@ -2300,41 +2666,57 @@ export async function evaluateWtClosedEntry(entry, ctx) {
   const ref = findReferenceOverlap(entry.path, ctx.refs || [], worktreeScanRoots(config));
   if (ref) return keep(`referenced(${ref.source})`);
   const wtReg = (ctx.worktrees || []).find((w) => samePathOrReal(w.path, entry.path));
-  if (wtReg && wtReg.locked) return keep("locked-worktree");
+  if (!wtReg) return keep("not-a-registered-worktree");
+  if (wtReg.locked) return keep("locked-worktree");
+  // PLA-15147 (F3): fail closed when the live-process scan is absent, not only when it failed.
+  if (!ctx.live || !ctx.live.ok) return keep("live-process-scan-failed");
+  if (isEntryInUse(entry.path, ctx.live.paths)) return keep("in-use(live process)");
 
-  const status = await ctx.lookup(key);
+  const d = ctx.detail ? await ctx.detail(key, { fresh: Boolean(ctx.fresh) }) : { status: await ctx.lookup(key), closedAtMs: null };
+  const status = d.status;
   rec.issueStatus = status;
   if (status === null || status === undefined) return keep("status-unknown");
   if (!(config.WT_CLOSED_STATUSES || ["done", "cancelled"]).includes(status)) return keep(`open-issue(status=${status})`);
+  rec.closedAt = d.closedAtMs ? new Date(d.closedAtMs).toISOString() : null;
+  if (!d.closedAtMs) return keep("closed-date-unknown");
+  const minClosed = config.WT_CLOSED_MIN_CLOSED_DAYS;
+  if (nowMs - d.closedAtMs < minClosed * DAY_MS) return keep(`closed-recently(<${dayLabel(minClosed)}d)`);
 
   const minDays = config.WT_CLOSED_MIN_AGE_DAYS;
   if (directoryHasFileNewerThan(entry.path, nowMs - minDays * DAY_MS, [".git"])) return keep(`young(<${dayLabel(minDays)}d)`);
 
   if (!existsSync(path.join(entry.path, ".git"))) return keep("not-a-repo");
-  const porcelain = gitReadOnly(["status", "--porcelain"], entry.path, config);
+  // PLA-15147 (F4): `<dir>/.git` must point into the registered store's worktree admin dir.
+  if (!gitdirIsRegisteredWorktree(entry.path, wtReg.store, config)) return keep("gitdir-not-registered");
+  // --untracked-files=normal: the dirty check must not depend on status.showUntrackedFiles in ambient git config.
+  const porcelain = gitReadOnly(["status", "--porcelain", "--untracked-files=normal"], entry.path, config);
   if (porcelain === null) return keep("git-error(status)");
   if (porcelain.trim().length > 0) return keep("dirty");
+  const op = gitOperationInProgress(entry.path, config);
+  if (op) return keep(op.startsWith("git-error") ? op : `operation-in-progress(${op})`);
   // PLA-14957: a LINKED worktree (.git is a FILE) shares refs/stash with the main repo. Deleting
   // the dir cannot delete a stash entry, so the repo-wide stash is ignored for it. A standalone
   // clone (.git is a DIRECTORY) owns its stash: deleting the dir would destroy it -> KEEP.
+  // (A registered worktree is always linked; the check stays as a second guard.)
   let linked = false;
   try {
     linked = lstatSync(path.join(entry.path, ".git")).isFile();
   } catch {
     return keep("git-error(gitfile)");
   }
-  if (!linked) {
-    const stash = gitReadOnly(["stash", "list"], entry.path, config);
-    if (stash === null) return keep("git-error(stash)");
-    if (stash.trim().length > 0) return keep("stash");
-  }
+  if (!linked) return keep("not-a-linked-worktree");
   const head = gitReadOnly(["rev-parse", "HEAD"], entry.path, config);
   if (head === null || !head.trim()) return keep("git-error(head)");
   const remotes = gitReadOnly(["branch", "-r", "--contains", head.trim()], entry.path, config);
   if (remotes === null) return keep("git-error(branch)");
   if (remotes.trim().length === 0) return keep("unpushed");
+  // PLA-15147 (F1): `git worktree remove` deletes ignored files without asking; keep any worktree that holds one
+  // that is not regenerable build output.
+  const ign = findDisallowedIgnoredPath(entry.path, config);
+  if (!ign.ok) return keep(ign.error || `ignored-files(${String(ign.first).replace(/[^\x20-\x7e]/g, "?").slice(0, 120)})`);
   rec.action = "DELETE";
-  rec.reason = linked ? "closed-issue+clean+pushed(shared-stash-ignored)" : "closed-issue+clean+pushed";
+  rec.store = wtReg.store;
+  rec.reason = `closed-issue(${status} ${rec.closedAt.slice(0, 10)})+clean+pushed+registered-worktree`;
   return rec;
 }
 
@@ -2407,17 +2789,19 @@ function ruleTotals(candidates, apply) {
     deleted: deleted.length,
     freedBytes: apply ? sum(deleted) : 0,
     freedHuman: bytesToHuman(apply ? sum(deleted) : 0),
-    sizeUnknown: candidates.filter((c) => c.sizeBytes === null).length,
+    sizeUnknown: candidates.filter((c) => c.action === "DELETE" && c.sizeBytes === null).length,
   };
 }
 
 /**
- * Rule 1: closed-issue dirs in <work>/wt. `guards` = { ok, error, denylist, registered, refs, worktrees,
- * reload?: async () => { denylist, worktrees } | null }.
+ * Rule 1: closed-issue worktrees in <work>/wt (PLA-14947, tightened by PLA-15140). `guards` = { ok, error,
+ * denylist, registered, refs, worktrees, reload?: async () => { denylist, registered, refs, worktrees } | null }.
+ * Only DELETE candidates are sized (a KEEP row has no size: the wt children block sizes every child).
+ * `liveFn` = () => { ok, paths } (live-process scan); a failed scan keeps every dir.
  */
-export async function runWtClosed(summary, { apply, nowMs, config, guards, source, sizeFn = defaultSizeFn }) {
+export async function runWtClosed(summary, { apply, nowMs, config, guards, source, sizeFn = defaultSizeFn, liveFn = collectLivePaths }) {
   const root = wtClosedRoot(config);
-  const cat = { rule: "wt-closed", root, minAgeDays: config.WT_CLOSED_MIN_AGE_DAYS, statusSource: source.ok ? source.kind : null, candidates: [] };
+  const cat = { rule: "wt-closed", root, minClosedDays: config.WT_CLOSED_MIN_CLOSED_DAYS, minAgeDays: config.WT_CLOSED_MIN_AGE_DAYS, statusSource: source.ok ? source.kind : null, candidates: [] };
   summary.categories.wtClosed = cat;
   if (!source.ok) {
     cat.status = "skipped";
@@ -2433,36 +2817,70 @@ export async function runWtClosed(summary, { apply, nowMs, config, guards, sourc
     return cat;
   }
   cat.status = "ok";
-  const ctx = { nowMs, config, root, lookup: source.lookup, guardsOk: guards.ok, guardError: guards.error, denylist: guards.denylist, registered: guards.registered, refs: guards.refs, worktrees: guards.worktrees };
+  let live = null;
+  try {
+    live = liveFn(config);
+  } catch (err) {
+    live = { ok: false, error: String((err && err.message) || err).slice(0, 120) };
+  }
+  const ctx = { nowMs, config, root, lookup: source.lookup, detail: source.detail, live, guardsOk: guards.ok, guardError: guards.error, denylist: guards.denylist, registered: guards.registered, refs: guards.refs, worktrees: guards.worktrees };
   const byPath = new Map();
   for (const entry of entries) {
     const rec = await evaluateWtClosedEntry(entry, ctx);
-    sizeEntry(rec, entry, config, sizeFn);
+    if (rec.action === "DELETE") sizeEntry(rec, entry, config, sizeFn);
+    else {
+      rec.sizeBytes = 0; // not sized: nothing would be freed
+      rec.sizeHuman = "-";
+    }
     cat.candidates.push(rec);
     byPath.set(rec.path, entry);
+  }
+  if (source.stats) {
+    cat.statusLookups = { ...source.stats, source: source.source };
+    // Loud, not silent: an API key that cannot read issues (or a wrong URL) makes EVERY dir "status-unknown".
+    if (source.stats.lookups > 0 && source.stats.resolved === 0) cat.warning = `WARN: 0 of ${source.stats.lookups} issue lookups returned a status (HTTP ${JSON.stringify(source.stats.httpErrors)}): every dir is kept; check the API key can read issues`;
   }
   if (apply) {
     const todo = cat.candidates.filter((c) => c.action === "DELETE");
     let fresh = null;
     if (todo.length && guards.reload) fresh = await guards.reload(); // denylist + registry: the start snapshot is stale after sizing
+    const cap = config.WT_CLOSED_MAX_DELETE_PER_RUN;
+    const stores = new Set();
+    let removed = 0;
     for (const rec of todo) {
       if (!fresh) {
         rec.result = "skipped-at-delete(guard-reload-failed)";
         continue;
       }
-      const again = await evaluateWtClosedEntry(byPath.get(rec.path), { ...ctx, nowMs: Date.now(), denylist: fresh.denylist, worktrees: fresh.worktrees });
+      if (removed >= cap) {
+        rec.result = `deferred(per-run cap ${cap}; next run)`;
+        continue;
+      }
+      let liveNow = null;
+      try {
+        liveNow = liveFn(config);
+      } catch (err) {
+        liveNow = { ok: false };
+      }
+      const again = await evaluateWtClosedEntry(byPath.get(rec.path), { ...ctx, nowMs: Date.now(), denylist: fresh.denylist, registered: fresh.registered, refs: fresh.refs, worktrees: fresh.worktrees, live: liveNow, fresh: true });
       if (again.action !== "DELETE") {
         rec.result = `skipped-at-delete(${again.reason})`;
         continue;
       }
-      try {
-        rmSync(rec.path, { recursive: true, force: true }); // rmSync never follows a symlink out of the tree
-      } catch {
-        // checked below
+      const res = gitWorktreeRemove(again.store, rec.path, config);
+      if (res.ok && !existsSync(rec.path)) {
+        rec.result = "deleted";
+        removed += 1;
+        stores.add(again.store);
+      } else {
+        rec.result = `failed(${res.ok ? "path still present" : `git: ${res.error}`})`;
       }
-      rec.result = existsSync(rec.path) ? "failed" : "deleted";
     }
-    if (cat.candidates.some((c) => c.result === "deleted")) cat.registrationPrune = pruneWorktreeRegistrations(config.WORKTREE_OBJECT_STORE_DIR);
+    if (removed > 0) {
+      stores.add(config.WORKTREE_OBJECT_STORE_DIR);
+      const prunes = [...stores].map((s) => pruneWorktreeRegistrations(s)).filter(Boolean);
+      cat.registrationPrune = prunes.length ? { before: prunes.reduce((t, p) => t + p.before, 0), after: prunes.reduce((t, p) => t + p.after, 0), pruned: prunes.reduce((t, p) => t + p.pruned, 0) } : null;
+    }
   }
   cat.totals = ruleTotals(cat.candidates, apply);
   return cat;
@@ -2507,16 +2925,226 @@ export function runPaCiJobs(summary, { apply, nowMs, config, sizeFn = defaultSiz
   return cat;
 }
 
+// ---------------------------------------------------------------------------
+// ~/work/wt children: per-child size + "size unknown" streak (PLA-15113)
+// ---------------------------------------------------------------------------
+
+/** Per-child state file: { children: { <name>: { day, unknown, streak } } }. Missing or corrupt = empty. */
+export function loadWtChildState(config = CONFIG) {
+  try {
+    const s = JSON.parse(readFileSync(path.join(config.STATE_DIR, config.WT_CHILD_STATE_FILE), "utf8"));
+    if (s && typeof s.children === "object" && s.children && !Array.isArray(s.children)) return s;
+  } catch {
+    // first run or unreadable
+  }
+  return { children: {} };
+}
+
+/**
+ * Pure: next streak record for one child. A size that is known resets it. "Unknown" counts once per UTC
+ * day, so a second run on the same day (a manual re-run) is not a second night.
+ */
+export function nextUnknownStreak(prev, sizeKnown, day) {
+  if (sizeKnown) return { day, unknown: false, streak: 0 };
+  if (prev && prev.unknown && Number.isFinite(prev.streak)) return { day, unknown: true, streak: prev.day === day ? prev.streak : prev.streak + 1 };
+  return { day, unknown: true, streak: 1 };
+}
+
+/**
+ * Sizes every child dir of <work>/wt with its own time-boxed `du`, lists it with its worktree verdict
+ * (`eligible` = the paths the worktree category may delete) and keeps the "size unknown" streak.
+ * State is written by --apply runs only; a dry-run shows what the streak WOULD be. Never deletes anything.
+ */
+export function runWtChildSizes(summary, { apply = false, nowMs = Date.now(), config = CONFIG, evaluations = [], eligible = [], reportOnly = [], sizeFn = null, clock = Date.now } = {}) {
+  const root = wtClosedRoot(config);
+  const size = sizeFn || ((p) => boundedDuBytes(p, config.WT_CHILD_DU_TIMEOUT_MS));
+  const cat = { root, status: "ok", children: [], candidates: 0, totalBytes: 0, sizeUnknown: 0, flagged: [], stateWritten: false };
+  summary.wtChildren = cat;
+  const entries = listRuleEntries(root);
+  if (entries === null) {
+    cat.status = "skipped";
+    cat.skipped = `skipped: ${root} missing or unreadable`;
+    return cat;
+  }
+  const verdict = new Map(evaluations.map((e) => [e.path, e]));
+  const canDelete = new Set(eligible);
+  const reportOnlySet = new Set(reportOnly); // PLA-15134: would qualify, but wt-children is not enabled -> listed, never deleted
+  const state = loadWtChildState(config);
+  const next = { children: {} };
+  const day = isoDateKey(new Date(nowMs));
+  const deadline = clock() + config.WT_CHILD_DU_BUDGET_MS;
+  for (const e of entries) {
+    if (e.kind !== "dir") continue;
+    const budgetOut = clock() > deadline;
+    const sizeBytes = budgetOut ? null : size(e.path);
+    const known = sizeBytes !== null && sizeBytes !== undefined;
+    const rec = nextUnknownStreak(state.children[e.name], known, day);
+    next.children[e.name] = rec;
+    const ev = verdict.get(e.path);
+    const child = {
+      name: e.name,
+      path: e.path,
+      sizeBytes: known ? sizeBytes : null,
+      sizeHuman: known ? bytesToHuman(sizeBytes) : "unknown",
+      unknownNights: rec.unknown ? rec.streak : 0,
+      action: canDelete.has(e.path) ? "CANDIDATE" : reportOnlySet.has(e.path) ? "REPORT" : "KEEP",
+      reason: canDelete.has(e.path) ? ev.allowRule : reportOnlySet.has(e.path) ? `${ev.allowRule}; report-only: add --enable-rules wt-children to delete` : ev ? ev.skipReason || "guards-unavailable" : "not-evaluated",
+    };
+    if (budgetOut) child.note = "du budget used up";
+    if (rec.unknown && rec.streak >= config.WT_CHILD_UNKNOWN_NIGHTS) cat.flagged.push(e.name);
+    if (known) cat.totalBytes += sizeBytes;
+    else cat.sizeUnknown += 1;
+    if (child.action === "CANDIDATE") cat.candidates += 1;
+    if (child.action === "REPORT") cat.reportOnly = (cat.reportOnly || 0) + 1;
+    cat.children.push(child);
+  }
+  if (apply) {
+    try {
+      mkdirSync(config.STATE_DIR, { recursive: true });
+      writeFileSync(path.join(config.STATE_DIR, config.WT_CHILD_STATE_FILE), JSON.stringify(next));
+      cat.stateWritten = true;
+    } catch {
+      // state is best effort; the streak just does not advance
+    }
+  }
+  return cat;
+}
+
+function printWtChildren(summary) {
+  const w = summary.wtChildren;
+  if (!w) return;
+  console.log(`~/work/wt children (second worktree root, idle >= ${CONFIG.WT_CHILD_MAX_AGE_DAYS}d, same default-deny rule): root ${w.root}`);
+  if (w.status !== "ok") return console.log(`  ${w.skipped}`);
+  for (const c of w.children) {
+    console.log(`  ${c.action.padEnd(9)} ${String(c.sizeHuman).padStart(9)}  ${c.path}  [${c.reason}]${c.unknownNights ? ` size unknown ${c.unknownNights} night(s)` : ""}${c.note ? ` (${c.note})` : ""}${c.result ? `  -> ${c.result}` : ""}`);
+  }
+  console.log(`  total: ${w.children.length} children, ${bytesToHuman(w.totalBytes)} sized, ${w.sizeUnknown} size unknown, candidates ${w.candidates}${w.reportOnly ? `, report-only ${w.reportOnly} (wt-children opt-in off, nothing deleted)` : ""}${w.flagged.length ? `, FLAGGED size unknown >= ${CONFIG.WT_CHILD_UNKNOWN_NIGHTS} nights: ${w.flagged.join(", ")}` : ""}`);
+}
+
+// ---------------------------------------------------------------------------
+// Nightly top-dirs snapshot + diff (PLA-15113). Writes only into STATE_DIR/topdirs/.
+// ---------------------------------------------------------------------------
+
+/** Parses `du -B1` lines ("<bytes>\t<path>") into [{ bytes, path }]. Junk lines are dropped. */
+export function parseDuLines(text) {
+  const out = [];
+  for (const line of String(text).split("\n")) {
+    const m = /^(\d+)\t(.+)$/.exec(line);
+    if (m) out.push({ bytes: Number(m[1]), path: m[2] });
+  }
+  return out;
+}
+
+/**
+ * Link-aware size tree of `root` down to `depth` (PLA-15134; was `du -x -B1 --max-depth`, which counted hard-linked
+ * pnpm store files in every worktree). -> { status: ok|timeout|error, lines, partial, sharedBytes }.
+ */
+export function duTree(root, depth, timeoutMs) {
+  return linkAwareTree(root, depth, timeoutMs);
+}
+
+/** Pure: changes between two snapshots. Only roots that are "ok" in BOTH count (a timeout is not a deletion). */
+export function diffTopdirs(prev, now, minBytes) {
+  const okRoot = (snap, root) => snap.roots[root] && snap.roots[root].status === "ok";
+  const changes = [];
+  const seen = new Set();
+  for (const [p, e] of Object.entries(now.entries)) {
+    seen.add(p);
+    if (!okRoot(now, e.root) || !okRoot(prev, e.root)) continue;
+    const before = prev.entries[p] ? prev.entries[p].bytes : null;
+    const delta = e.bytes - (before || 0);
+    if (Math.abs(delta) >= minBytes) changes.push({ path: p, prevBytes: before, nowBytes: e.bytes, deltaBytes: delta, kind: before === null ? "new" : "changed" });
+  }
+  for (const [p, e] of Object.entries(prev.entries)) {
+    if (seen.has(p) || !okRoot(now, e.root) || !okRoot(prev, e.root)) continue;
+    if (e.bytes >= minBytes) changes.push({ path: p, prevBytes: e.bytes, nowBytes: null, deltaBytes: -e.bytes, kind: "gone" });
+  }
+  changes.sort((a, b) => Math.abs(b.deltaBytes) - Math.abs(a.deltaBytes));
+  return changes;
+}
+
+/**
+ * Takes the snapshot, diffs it against the newest EARLIER day and writes both files. A re-run on the same UTC
+ * day overwrites that day's files (same result, no extra file). Files older than SNAPSHOT_KEEP_DAYS are removed.
+ * `duFn` is injectable for tests.
+ */
+export function runTopdirsSnapshot(summary, { nowMs = Date.now(), config = CONFIG, duFn = duTree } = {}) {
+  const day = isoDateKey(new Date(nowMs));
+  const dir = path.join(config.STATE_DIR, "topdirs");
+  const snap = { day, takenAt: new Date(nowMs).toISOString(), roots: {}, entries: {} };
+  for (const r of config.SNAPSHOT_ROOTS) {
+    if (!existsSync(r.path)) {
+      snap.roots[r.path] = { depth: r.depth, status: "missing" };
+      continue;
+    }
+    const t0 = Date.now();
+    const res = duFn(r.path, r.depth, config.SNAPSHOT_DU_TIMEOUT_MS);
+    // sharedBytes = hard-linked bytes left out of this root's sizes (info only; not part of the diff)
+    snap.roots[r.path] = { depth: r.depth, status: res.status, partial: Boolean(res.partial), seconds: Math.round((Date.now() - t0) / 1000), sharedBytes: res.sharedBytes || 0 };
+    for (const l of res.lines) snap.entries[l.path] = { bytes: l.bytes, root: r.path };
+  }
+  const cat = { dir, day, roots: snap.roots, entryCount: Object.keys(snap.entries).length, prevDay: null, changes: [], files: [] };
+  summary.snapshot = cat;
+  let prevDay = null;
+  try {
+    prevDay = readdirSync(dir).map((f) => /^topdirs-(\d{4}-\d{2}-\d{2})\.json$/.exec(f)).filter(Boolean).map((m) => m[1]).filter((d) => d < day).sort().pop() || null;
+  } catch {
+    // no snapshot dir yet
+  }
+  let prev = null;
+  if (prevDay) {
+    try {
+      prev = JSON.parse(readFileSync(path.join(dir, `topdirs-${prevDay}.json`), "utf8"));
+      if (!prev || typeof prev.roots !== "object" || typeof prev.entries !== "object") prev = null;
+    } catch {
+      prev = null;
+    }
+  }
+  if (prev) {
+    cat.prevDay = prevDay;
+    cat.changes = diffTopdirs(prev, snap, config.SNAPSHOT_DIFF_MIN_BYTES);
+  }
+  try {
+    mkdirSync(dir, { recursive: true });
+    const snapFile = path.join(dir, `topdirs-${day}.json`);
+    const diffFile = path.join(dir, `topdirs-diff-${day}.json`);
+    writeFileSync(snapFile, JSON.stringify(snap));
+    writeFileSync(diffFile, JSON.stringify({ day, prevDay: cat.prevDay, minBytes: config.SNAPSHOT_DIFF_MIN_BYTES, changes: cat.changes }, null, 1));
+    cat.files = [snapFile, diffFile];
+    const oldest = isoDateKey(new Date(nowMs - config.SNAPSHOT_KEEP_DAYS * DAY_MS));
+    for (const f of readdirSync(dir)) {
+      const m = /^topdirs-(?:diff-)?(\d{4}-\d{2}-\d{2})\.json$/.exec(f);
+      if (m && m[1] < oldest) rmSync(path.join(dir, f), { force: true });
+    }
+  } catch (err) {
+    cat.error = `snapshot files not written: ${String(err.message).slice(0, 200)}`;
+  }
+  return cat;
+}
+
+function printSnapshot(summary) {
+  const s = summary.snapshot;
+  if (!s) return;
+  const bad = Object.entries(s.roots).filter(([, r]) => r.status !== "ok");
+  console.log(`top-dirs snapshot ${s.day}: ${s.entryCount} paths in ${Object.keys(s.roots).length} roots${bad.length ? `; NOT ok: ${bad.map(([p, r]) => `${p}=${r.status}`).join(", ")}` : ""}`);
+  console.log(s.prevDay ? `  diff vs ${s.prevDay}: ${s.changes.length} change(s) >= ${bytesToHuman(CONFIG.SNAPSHOT_DIFF_MIN_BYTES)}` : "  diff: no earlier snapshot yet");
+  for (const c of s.changes.slice(0, CONFIG.SNAPSHOT_DIFF_PRINT)) {
+    console.log(`  ${c.deltaBytes >= 0 ? "+" : "-"}${bytesToHuman(Math.abs(c.deltaBytes)).padStart(9)}  ${c.kind.padEnd(7)} ${c.path}`);
+  }
+  for (const f of s.files) console.log(`  wrote ${f}`);
+  if (s.error) console.log(`  ${s.error}`);
+}
+
 /** Builds the guard bundle rule 1 needs (used by --only runs; the full run reuses its own loads). */
 async function loadWtClosedGuards({ config, loadRegistered, loadReferences, loadDenylistFn, loadRegistryFn }) {
   const reg = await loadRegistered({ config });
   const refs = await loadReferences({ config });
   const deny = await loadDenylistFn({ config });
   const registry = await loadRegistryFn({ config });
-  return guardBundle({ reg, refs, deny, registry, loadDenylistFn, loadRegistryFn, config });
+  return guardBundle({ reg, refs, deny, registry, loadDenylistFn, loadRegistryFn, loadRegistered, loadReferences, config });
 }
 
-function guardBundle({ reg, refs, deny, registry, loadDenylistFn, loadRegistryFn, config }) {
+function guardBundle({ reg, refs, deny, registry, loadDenylistFn, loadRegistryFn, loadRegistered, loadReferences, config }) {
   const failed = [];
   if (reg.status !== "ok") failed.push("registered-paths");
   if (refs.status !== "ok") failed.push("live-references");
@@ -2528,11 +3156,18 @@ function guardBundle({ reg, refs, deny, registry, loadDenylistFn, loadRegistryFn
     registered: reg.status === "ok" ? reg.paths : [],
     refs: refs.refs || [],
     worktrees: registry.worktrees || [],
+    // PLA-15147 (F2): denylist, DB-registered paths, live references and worktree registry are ALL reloaded right
+    // before the delete loop (the scan + sizing can take minutes). Any reload that is not "ok" = null = delete nothing.
     reload: async () => {
+      if (typeof loadRegistered !== "function" || typeof loadReferences !== "function") return null;
       const denyNow = await loadDenylistFn({ config });
       if (denyNow.status !== "ok") return null;
+      const regNow = await loadRegistered({ config });
+      if (!regNow || regNow.status !== "ok") return null;
+      const refsNow = await loadReferences({ config });
+      if (!refsNow || refsNow.status !== "ok") return null;
       const registryNow = await loadRegistryFn({ config });
-      return { denylist: denyNow.entries || [], worktrees: registryNow.worktrees || [] };
+      return { denylist: denyNow.entries || [], registered: regNow.paths || [], refs: refsNow.refs || [], worktrees: registryNow.worktrees || [] };
     },
   };
 }
@@ -2543,13 +3178,21 @@ function printRuleCandidates(title, cat, mode) {
     console.log(`  ${cat.skipped}`);
     return;
   }
+  if (cat.statusLookups) {
+    const sl = cat.statusLookups;
+    console.log(`  issue status source: ${sl.source}; lookups ${sl.lookups}, resolved ${sl.resolved}, unknown ${sl.unknown}${Object.keys(sl.httpErrors).length ? `, HTTP errors ${JSON.stringify(sl.httpErrors)}` : ""}`);
+  }
+  if (cat.warning) console.log(`  ${cat.warning}`);
   for (const c of cat.candidates) {
     const result = c.result ? `  -> ${c.result}` : "";
     console.log(`  ${c.action.padEnd(6)} ${String(c.sizeHuman).padStart(9)}  ${c.path}  [${c.reason}]${result}`);
   }
   const t = cat.totals;
+  if (cat.reportOnly) mode = "dry-run";
   const verb = mode === "apply" ? `deleted ${t.deleted}, freed ${t.freedHuman}` : `would delete ${t.delete}, would free ${t.wouldFreeHuman}`;
   console.log(`  total ${title}: ${t.scanned} dirs scanned, ${verb}, kept ${t.keep}${t.sizeUnknown ? `, size unknown ${t.sizeUnknown}` : ""}`);
+  if (cat.reportOnly) console.log(`  ${cat.reportOnly}`);
+  console.log("  sizes: bytes a delete really frees (hard-linked files shared with paths outside the dir are not counted)");
   if (cat.registrationPrune) console.log(`  git worktree prune: ${cat.registrationPrune.pruned} stale registration(s) pruned`);
 }
 
@@ -2565,10 +3208,15 @@ function parseArgs(argv) {
     throw new Error(`--pa-ci-jobs-days needs a positive number (got ${JSON.stringify(daysRaw)})`);
   }
   if (argv.includes("--only") && valueOf("--only") === null) throw new Error("--only needs a value (supported: " + ONLY_MODES.join(", ") + ")");
+  const enableRulesPresent = argv.some((a) => a === "--enable-rules" || a.startsWith("--enable-rules="));
+  const enableRules = valueOf("--enable-rules");
+  if (enableRulesPresent && enableRules === null) throw new Error("--enable-rules needs a value (supported: " + CONFIG.OPT_IN_RULES.join(", ") + ")");
+  parseEnableRules(enableRules); // validate now: exit 2 on an unknown name, before anything runs
   return {
     apply: argv.includes("--apply"),
     json: argv.includes("--json"),
     only: valueOf("--only") || null,
+    enableRules: enableRules || null,
     paCiJobsDays: daysRaw === null ? null : Number(daysRaw),
   };
 }
@@ -2588,7 +3236,16 @@ function statSize(p) {
   }
 }
 
-function dirSizeBytes(p) {
+/** Link-aware size (PLA-15134): files whose other links are outside `p` are not counted; see releasableBytes(). */
+export function dirSizeBytes(p) {
+  const files = collectFiles(p);
+  const plain = files.filter((f) => !(f.isFile && f.nlink > 1));
+  const linked = files.filter((f) => f.isFile && f.nlink > 1);
+  return plain.reduce((sum, f) => sum + f.sizeBytes, 0) + releasableBytes(linked) + statSize(p);
+}
+
+/** Plain footprint (every link counted). Only for the package caches, where the size IS the cache's own footprint. */
+function dirFootprintBytes(p) {
   return collectFiles(p).reduce((sum, f) => sum + f.sizeBytes, 0) + statSize(p);
 }
 
@@ -2858,12 +3515,15 @@ export async function run({
   loadAllowlistFn = loadAllowlist,
   loadRegistryFn = loadWorktreeRegistry,
   only = null,
+  enableRules = null,
   statfs = statfsSync,
   sizeFn = defaultSizeFn,
   issueStatusEnv = process.env,
   issueFetch = globalThis.fetch,
+  liveFn = collectLivePaths, // PLA-15140: live-process scan used by wt-closed (injectable for tests)
 } = {}) {
   const onlySet = parseOnly(only);
+  const enabledRules = parseEnableRules(enableRules, config); // PLA-15134: opt-in delete for wt-closed / pa-ci-jobs on a FULL run
   const want = (mode) => onlySet === null || onlySet.has(mode);
   const summary = { mode: apply ? "apply" : "dry-run", only, timestamp: new Date(nowMs).toISOString(), categories: {} };
   const dfPath = config.DISK_ALARM_PATH || "/";
@@ -2879,9 +3539,10 @@ export async function run({
     if (want("backups")) runBackups(summary, { apply, config });
     if (want("wt-closed")) {
       const guards = await loadWtClosedGuards({ config, loadRegistered, loadReferences, loadDenylistFn, loadRegistryFn });
-      await runWtClosed(summary, { apply, nowMs, config, guards, source: createIssueStatusSource({ config, env: issueStatusEnv, fetchImpl: issueFetch }), sizeFn });
+      await runWtClosed(summary, { apply, nowMs, config, guards, source: createIssueStatusSource({ config, env: issueStatusEnv, fetchImpl: issueFetch }), sizeFn, liveFn });
     }
     if (want("pa-ci-jobs")) runPaCiJobs(summary, { apply, nowMs, config, sizeFn });
+    if (want("snapshot")) runTopdirsSnapshot(summary, { nowMs, config });
     finishDf();
     return summary;
   }
@@ -2968,11 +3629,24 @@ export async function run({
     // every lookup works again.
     const worktreeGuardsActive = registeredGuardActive && referenceGuardActive && denylistGuardActive;
     let eligible = worktreeGuardsActive ? ageEligible : [];
+    // PLA-15134: the <work>/wt children scan (PLA-15113, rule `registered-git-worktree`) is opt-in. Without
+    // `--enable-rules wt-children` its candidates are REPORTED only: not counted as "would delete", never deleted
+    // (dry-run and --apply alike). The old roots (~/work/*, ~/.paperclip-worktrees, ...) keep their behaviour.
+    const wtChildOptIn = enabledRules.has("wt-children");
+    const reportOnlyChildren = wtChildOptIn ? [] : eligible.filter((e) => isWtChild(e.path, config));
+    if (reportOnlyChildren.length) {
+      const ro = new Set(reportOnlyChildren.map((e) => e.path));
+      eligible = eligible.filter((e) => !ro.has(e.path));
+    }
     const skippedAtDelete = [];
+    // PLA-15113: every <work>/wt child gets its own time-boxed `du`; the same sizes feed the
+    // reclaim estimate below (a JS file walk of a node_modules tree is slow and memory hungry).
+    const wtChildren = runWtChildSizes(summary, { apply, nowMs, config, evaluations, eligible: eligible.map((e) => e.path), reportOnly: reportOnlyChildren.map((e) => e.path), sizeFn: sizeFn === defaultSizeFn ? null : (p) => sizeFn(p, config) });
+    const wtSizeOf = new Map(wtChildren.children.map((c) => [c.path, c.sizeBytes]));
     // Size is measured before deletion in both modes -- measuring only in
     // dry-run (the previous behavior) made every --apply run report
     // reclaimedBytes: 0, the only observability this job gets.
-    const eligibleSizedBytes = eligible.reduce((sum, e) => sum + dirSizeBytes(e.path), 0);
+    const eligibleSizedBytes = eligible.reduce((sum, e) => sum + (wtSizeOf.get(e.path) ?? dirSizeBytes(e.path)), 0);
     let registrationPrune = null;
     if (apply) {
       const deleted = [];
@@ -3021,6 +3695,8 @@ export async function run({
       }
       eligible = deleted;
       registrationPrune = pruneWorktreeRegistrations(config.WORKTREE_OBJECT_STORE_DIR);
+      const gone = new Set(deleted.map((e) => e.path));
+      for (const c of wtChildren.children) if (c.action === "CANDIDATE") c.result = gone.has(c.path) ? "deleted" : "not deleted";
     }
     summary.categories.worktrees = {
       totalScanned: candidates.length,
@@ -3030,11 +3706,14 @@ export async function run({
       eligiblePaths: eligible.map((e) => e.path),
       // The rule that allowed each deletion (named in the log line).
       eligibleRules: eligible.map((e) => ({ path: e.path, rule: e.allowRule })),
+      // PLA-15134: wt-children that pass every guard but are only reported (opt-in off).
+      reportOnlyPaths: reportOnlyChildren.map((e) => e.path),
+      reportOnlyRules: reportOnlyChildren.map((e) => ({ path: e.path, rule: e.allowRule, sizeBytes: wtSizeOf.get(e.path) ?? null })),
       skippedAtDelete,
       // Informational: why a dir was left alone. Only the reasons an operator
       // must see (the others already have their own excluded* lists).
       skipped: evaluations
-        .filter((e) => e.skipReason === "protected-root" || e.skipReason === "not-a-repo" || e.skipReason === "unregistered-clone" || e.skipReason === "locked-worktree" || String(e.skipReason).startsWith("denylist"))
+        .filter((e) => e.skipReason === "protected-root" || e.skipReason === "not-a-repo" || e.skipReason === "unregistered-clone" || e.skipReason === "locked-worktree" || e.skipReason === "untracked-files" || String(e.skipReason).startsWith("denylist"))
         .map((e) => ({ path: e.path, reason: e.skipReason })),
       denylistGuardFailureExcludedPaths: denylistGuardActive ? [] : ageEligible.map((e) => e.path),
       excludedReview: evaluations.filter((e) => e.classification === "review").map((e) => e.path),
@@ -3053,15 +3732,23 @@ export async function run({
   }
 
   // -- closed-issue dirs in <work>/wt (PLA-14947) + <work>/pa-ci/jobs age rule --
+  // PLA-15134: a full run only REPORTS these two rules unless --enable-rules names them (an --only run is already explicit).
+  const wtClosedApply = apply && enabledRules.has("wt-closed");
+  const paCiJobsApply = apply && enabledRules.has("pa-ci-jobs");
   await runWtClosed(summary, {
-    apply,
+    apply: wtClosedApply,
     nowMs,
     config,
-    guards: guardBundle({ reg: registeredLookup, refs: refLookup, deny: denyLookup, registry: registryLookup, loadDenylistFn, loadRegistryFn, config }),
+    guards: guardBundle({ reg: registeredLookup, refs: refLookup, deny: denyLookup, registry: registryLookup, loadDenylistFn, loadRegistryFn, loadRegistered, loadReferences, config }),
     source: createIssueStatusSource({ config, env: issueStatusEnv, fetchImpl: issueFetch }),
     sizeFn,
+    liveFn,
   });
-  runPaCiJobs(summary, { apply, nowMs, config, sizeFn });
+  runPaCiJobs(summary, { apply: paCiJobsApply, nowMs, config, sizeFn });
+  if (apply) {
+    if (!wtClosedApply && summary.categories.wtClosed) summary.categories.wtClosed.reportOnly = "report-only: full run deletes nothing here; add --enable-rules wt-closed or run --only wt-closed --apply";
+    if (!paCiJobsApply && summary.categories.paCiJobs) summary.categories.paCiJobs.reportOnly = "report-only: full run deletes nothing here; add --enable-rules pa-ci-jobs or run --only pa-ci-jobs --apply";
+  }
 
   // -- agent checkouts + gear-camera caches (PLA-10159) --
   runAgentCheckouts(summary, { apply, nowMs, config, registeredPaths, guardsActive: registeredGuardActive && referenceGuardActive, referencedPaths: refLookup.refs });
@@ -3171,8 +3858,10 @@ export async function run({
   {
     const npmDir = config.NPM_CACHE_DIR;
     const pnpmDir = resolvePnpmStore(config);
-    const npmBytes = existsSync(npmDir) ? dirSizeBytes(npmDir) : 0;
-    const pnpmBytes = existsSync(pnpmDir) ? dirSizeBytes(pnpmDir) : 0;
+    // Footprint, not "bytes freed": the trigger asks how big the caches are (unchanged). The pnpm store is hard-linked
+    // into worktrees; pnpm.prunableBytes below is what `pnpm store prune` can free at most (link count 1 only).
+    const npmBytes = existsSync(npmDir) ? dirFootprintBytes(npmDir) : 0;
+    const pnpmBytes = existsSync(pnpmDir) ? dirFootprintBytes(pnpmDir) : 0;
     let usePercent = null;
     try {
       usePercent = checkDiskUsage(config.DISK_ALARM_PATH).usePercent;
@@ -3183,7 +3872,7 @@ export async function run({
     const busy = isPkgManagerBusy(listProcs(), process.getuid());
     const pc = {
       npm: { path: npmDir, sizeBytes: npmBytes },
-      pnpm: { path: pnpmDir, sizeBytes: pnpmBytes },
+      pnpm: { path: pnpmDir, sizeBytes: pnpmBytes, prunableBytes: existsSync(pnpmDir) ? dirSizeBytes(pnpmDir) : 0 },
       usePercent,
       ...decision,
       busy,
@@ -3347,6 +4036,7 @@ export function printSummary(summary) {
     if (summary.categories.backups) printBackups(summary);
     if (summary.categories.wtClosed) printRuleCandidates("wt-closed", summary.categories.wtClosed, summary.mode);
     if (summary.categories.paCiJobs) printRuleCandidates("pa-ci-jobs", summary.categories.paCiJobs, summary.mode);
+    printSnapshot(summary);
     printDf(summary);
     if (summary.mode !== "apply") console.log("\nDry-run only. Re-run with --apply to delete/act.");
     return;
@@ -3389,8 +4079,10 @@ export function printSummary(summary) {
       `excluded as referenced: ${(c.worktrees.excludedReferenced || []).length}, ` +
       `excluded by keep marker: ${(c.worktrees.excludedKeepMarker || []).length})`,
   );
+  printWtChildren(summary);
   const ruleOf = new Map((c.worktrees.eligibleRules || []).map((r) => [r.path, r.rule]));
   for (const p of c.worktrees.eligiblePaths) console.log(`  ${verb}: ${p}  [rule: ${ruleOf.get(p) || "?"}]`);
+  for (const r of c.worktrees.reportOnlyRules || []) console.log(`  report-only (NOT deleted; --enable-rules wt-children to delete): ${r.path}  [rule: ${r.rule}]`);
   for (const s of c.worktrees.skipped || []) console.log(`  skipped: ${s.reason}: ${s.path}`);
   for (const s of c.worktrees.skippedAtDelete || []) console.log(`  skipped at delete (${s.reason}): ${s.path}`);
   const wg = summary.worktreeGuards;
@@ -3528,9 +4220,9 @@ if (isMainModule()) {
     console.error(`host-disk-janitor: ${err.message}`);
     process.exit(2);
   }
-  const { apply, json, only, paCiJobsDays } = args;
+  const { apply, json, only, paCiJobsDays, enableRules } = args;
   const runConfig = paCiJobsDays ? { ...CONFIG, PA_CI_JOBS_MAX_AGE_DAYS: paCiJobsDays } : CONFIG;
-  const summary = await run({ apply, only, config: runConfig });
+  const summary = await run({ apply, only, enableRules, config: runConfig });
   if (json) {
     console.log(JSON.stringify(summary, null, 2));
   } else {
