@@ -49,7 +49,7 @@ export function EgressPostureBadge({ posture, className }: EgressPostureBadgePro
       data-posture={posture}
       aria-label={`Egress posture: ${label}`}
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-tight",
+        "inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-(length:--text-micro) font-medium leading-tight",
         POSTURE_STYLES[posture],
         className,
       )}

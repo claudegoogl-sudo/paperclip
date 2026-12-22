@@ -242,7 +242,7 @@ function BindingCard({
             <span className="text-xs font-medium text-muted-foreground">
               Suggested from denied traffic
             </span>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-(length:--text-micro) text-muted-foreground">
               Origins this secret tried to reach. Check the ones you trust to add them to the
               allowlist, then save. Nothing here is applied until you do.
             </p>
@@ -257,7 +257,7 @@ function BindingCard({
                     onCheckedChange={(v) => toggleOrigin(s.origin, v === true)}
                   />
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{s.origin}</span>
-                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                  <span className="shrink-0 text-(length:--text-micro) text-muted-foreground">
                     {s.count}× · last {new Date(s.lastSeen).toLocaleDateString()}
                   </span>
                 </label>
@@ -296,7 +296,7 @@ function BindingCard({
             </Button>
           )}
           {dirty && !binding.egressAllowlistEnforced ? (
-            <span className="text-[11px] text-muted-foreground">Save before enforcing.</span>
+            <span className="text-(length:--text-micro) text-muted-foreground">Save before enforcing.</span>
           ) : null}
         </div>
       </CardContent>
