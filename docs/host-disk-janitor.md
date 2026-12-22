@@ -81,7 +81,7 @@ Check the effect with a dry-run: `node scripts/host-disk-janitor.mjs`.
 | Rule | Behavior |
 |---|---|
 | Backups | Keeps the newest 6 dumps ("hourly", `BACKUPS_KEEP_HOURLY`) plus the newest dump of each of the last 3 calendar days that have no dump in the hourly window (`BACKUPS_KEEP_DAILY`). Weekly is off (`BACKUPS_KEEP_WEEKLY` 0). At most 9 files; a day is never kept twice (PLA-14720). `.partial`, `.sql`, unrecognized names and unverified archives never take a slot. `--only=backups` runs only this rule (hourly cron) and writes `last-run-backups.json`, so the liveness watchdog keeps tracking `last-run.json`. Freed space = inodes whose last link is deleted (hardlinks count once). |
-| Refill watch | REPORT-ONLY, in the full daily run. Never deletes, with or without `--apply`. Reports (1) `~/work` top-level dirs over 5 GB, idle 3+ days, with no `.janitor-keep`; (2) more than 9 recognized backup dumps, or more than 14 GB of backups; (3) root fs use up 5+ points in 24 h (samples in `~/.paperclip/host-disk-janitor/disk-samples.json`, written by every run). With `--apply` and at least one finding it files or bumps at most one `[host-disk-refill-watch]` issue per day (same path as `[host-disk-alarm]`). A receipt file `refill-issue-receipt.json` in the state dir records the UTC day of the last created issue, so closing the issue and rerunning `--apply` the same day does not create a second one. The first rise check after an install seeds its baseline from `last-run.json` only when that file has `diskAlarm.measuredAt` (the time of the df reading, not the run start). `du` runs at nice 19 / ionice idle, 20 min limit per dir. |
+| Refill watch | REPORT-ONLY, in the full daily run. Never deletes, with or without `--apply`. Reports (1) `~/work` top-level dirs over 5 GB, idle 3+ days, with no `.janitor-keep`; (2) more than 9 recognized backup dumps, or more than 14 GB of backups; (3) root fs use up 5+ points in 24 h (samples in `~/.paperclip/host-disk-janitor/disk-samples.json`, written by every run). With `--apply` and at least one finding it files or bumps at most one `[host-disk-refill-watch]` issue per day (same path as `[host-disk-alarm]`). A receipt file `refill-issue-receipt.json` in the state dir records the UTC day of the last created issue, so closing the issue and rerunning `--apply` the same day does not create a second one. The first rise check after an install seeds its baseline from `last-run.json` only when that file has `diskAlarm.measuredAt` (the time of the df reading, not the run start). `du` runs at nice 19 / ionice idle, 20 min limit per dir. `~/work/wt` is skipped here and sized child by child (PLA-15113, below). |
 | `/tmp/pv-*` | Test roots of `run-vitest-stable.mjs`. Deleted after 24 hours, unless a live process uses the dir (cwd, root, mmap or open fd). If the live-process scan fails, nothing is deleted (PLA-13758). |
 | Agent checkouts | `cop*_wt` and `pla*` checkouts under `instances/default/workspaces/*` and `~/.paperclip-worktrees/*`, idle 14+ days. Any dirty file or unpushed commit keeps the checkout. Deletes only if `~/.config/host-disk-janitor/agent-checkouts.enabled` exists. Cap: 5 GB per run (PLA-10159). |
 | gear-camera-app | Stale children of `test-builds/` and `.cache/` only, same guards and byte cap. |
@@ -101,7 +101,7 @@ node scripts/host-disk-janitor.mjs --only wt-closed,pa-ci-jobs --apply    # ops 
 node scripts/host-disk-janitor.mjs --only pa-ci-jobs --pa-ci-jobs-days 3  # tighter age for one run
 ```
 
-`--only` takes a comma list of `backups`, `wt-closed`, `pa-ci-jobs` (`--only=a,b` also works). A run with `--only` writes `last-run-<modes>.json`, not `last-run.json`.
+`--only` takes a comma list of `backups`, `wt-closed`, `pa-ci-jobs`, `snapshot` (`--only=a,b` also works). A run with `--only` writes `last-run-<modes>.json`, not `last-run.json`.
 
 **Issue status source (rule `wt-closed`).** `auth.json` is never read. Order:
 
@@ -127,6 +127,30 @@ Build the file from the API with a read-only key, for example one `GET /api/issu
 | `outside-root`, `protected-path(...)` | realpath guard |
 
 **Hard guards (code, tested).** A candidate is refused unless its realpath is strictly inside `~/work/wt` (rule 1) or `~/work/pa-ci/jobs` (rule 2). Symlinks are listed and never followed; removing a directory that contains a symlink removes the link, not the target. A candidate that overlaps `instances/default/{workspaces,db,data,backups,projects}` or `~/work/pa-ci/repo` is refused. Each delete re-checks the whole decision (and reloads denylist and worktree registry) right before `rmSync`. The existing 30-day rule skips `~/work/wt` and `~/work/pa-ci` themselves (`protected-root`), even if they were clean, old and allowlisted git checkouts.
+
+## wt children, size streak, /tmp scratch, nightly snapshot (PLA-15113)
+
+Decision on the PLA-15107 disk audit: `~/work/wt` held 56-61 GiB (98 dirs, about 3-4 GB each, mostly `node_modules`) and the janitor never looked inside it.
+
+**1. `~/work/wt` children are a second worktree root.** Every direct child dir of `~/work/wt` is judged by the same default-deny rule as `~/work/*` (section "What is never deleted"): registered git worktree (or allowlist), clean, HEAD pushed, not live-referenced, not denylisted, no `.janitor-keep`. Two differences, both stricter or explicit:
+
+- The idle limit is 14 days (`WT_CHILD_MAX_AGE_DAYS`), not 30. "Idle" = no file newer than 14 days anywhere in the dir (`.git` excluded; `node_modules` counts).
+- Any untracked, not ignored file keeps the dir (`skipped: untracked-files`). A deleted worktree loses untracked files; they are in no remote. The `~/work/*` rule ignores untracked files; this one does not.
+
+A shared stash of the object store does not keep a worktree (same reasoning as PLA-14957). The container `~/work/wt` itself stays `protected-root`. A reference (agent cwd, cron line) AT `~/work/wt` does not shield every child; a reference inside one child shields that child. Non-repo dirs, dirty, unpushed, unregistered, referenced and young dirs are never deleted. The `wt-closed` rule (above) stays separate and can also delete a dir; both are default-deny and idempotent.
+
+**2. Per-child size and the "size unknown" finding.** Each child is sized with its own niced `du` (`WT_CHILD_DU_TIMEOUT_MS`, 5 min; whole run `WT_CHILD_DU_BUDGET_MS`, 45 min; children not reached count as unknown). Text and `--json` (`wtChildren`) list every child with `sizeHuman`, `CANDIDATE`/`KEEP`, the reason, the total and the candidate count. The same sizes give the reclaim estimate of the worktree category (no JS file walk of `node_modules`). The refill watch no longer runs one `du` over the whole `~/work/wt`. A child whose size is unknown on 2 runs on different days in a row (`WT_CHILD_UNKNOWN_NIGHTS`) becomes a refill-watch finding: `~/work/wt/<name>: size unknown on 2 nights in a row`. The counter is in `~/.paperclip/host-disk-janitor/wt-child-sizes.json`. Only `--apply` runs write it; a dry-run shows the count it would have. A known size resets it; a second run on the same UTC day is not a second night.
+
+**3. `/tmp` scratch.** `qa*`, `f8*` and `sync-*` dirs join the `tmpScratch` category with a 3 day idle limit (like `pv-*`, a dir that a live process uses is kept; no live-process scan = nothing deleted). Other `/tmp` rules are unchanged (30 d patterns, `pv-*` 24 h, unmatched 14 d).
+
+**4. Nightly top-dirs snapshot.** Own mode, run after the 02:00 run (cron line in the install notes):
+
+```bash
+node scripts/host-disk-janitor.mjs --only=snapshot --apply   # nice/ionice are applied inside the script
+node scripts/host-disk-janitor.mjs --only=snapshot           # dry-run: writes the same two files (state dir only)
+```
+
+It runs `du -x -B1 --max-depth=N` at nice 19 / ionice idle on non-overlapping roots (`SNAPSHOT_ROOTS`: `~/work`, `~/.paperclip` (depth 3), `~/.paperclip-worktrees`, `~/.prime`, `~/.local`, `~/.cache`, `~/backups`, `~/jukebox`, `~/android-sdk`, `/tmp`; 40 min per root). Files in `~/.paperclip/host-disk-janitor/topdirs/`: `topdirs-YYYY-MM-DD.json` (every path with bytes and its root) and `topdirs-diff-YYYY-MM-DD.json` (changes of 10 MiB or more against the newest earlier day, biggest first, kinds `changed`/`new`/`gone`). A root that timed out or failed is marked in the snapshot and left out of the diff (it is not reported as deleted). A rerun on the same UTC day overwrites that day's files. Files older than 14 days are removed. The script prints the top 20 changes. The snapshot never deletes anything.
 
 ## Deploying
 
