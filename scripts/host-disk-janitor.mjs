@@ -181,6 +181,38 @@ export const CONFIG = {
   // Hard exclusions for the two rules above (realpath overlap in either direction => KEEP).
   // null = built-in list: instances/default/{workspaces,db,data,backups,projects} and <work>/pa-ci/repo.
   PROTECTED_PATHS: null,
+  // -- ~/work/wt children as a second worktree root (PLA-15113) --
+  // Every direct child dir of <work>/wt gets the SAME default-deny rule as ~/work/*
+  // (registered worktree or allowlist, clean, pushed, not live-referenced, not denylisted)
+  // with a shorter idle limit, and an extra "no untracked files" check (deleting a
+  // worktree loses untracked files; they are in no remote).
+  WT_CHILD_MAX_AGE_DAYS: 14,
+  // Each child is sized with its OWN niced `du` (one `du` of the whole dir took 14+ min and timed out).
+  WT_CHILD_DU_TIMEOUT_MS: 5 * 60 * 1000,
+  WT_CHILD_DU_BUDGET_MS: 45 * 60 * 1000,      // total sizing time per run; children not reached are "size unknown"
+  WT_CHILD_UNKNOWN_NIGHTS: 2,                 // "size unknown" on this many runs on different days in a row = refill-watch finding
+  WT_CHILD_STATE_FILE: "wt-child-sizes.json", // in STATE_DIR; written by --apply runs only
+
+  // -- nightly top-dirs snapshot (PLA-15113): `du --max-depth` of the roots below, diffed vs the previous day --
+  // Own mode (`--only=snapshot`), scheduled after the 02:00 run. Writes ONLY into STATE_DIR/topdirs/
+  // (also in dry-run: the snapshot is the point of the run). Roots must not overlap (no double walk).
+  SNAPSHOT_ROOTS: [
+    { path: path.join(HOME, "work"), depth: 2 },
+    { path: path.join(HOME, ".paperclip"), depth: 3 },
+    { path: path.join(HOME, ".paperclip-worktrees"), depth: 2 },
+    { path: path.join(HOME, ".prime"), depth: 2 },
+    { path: path.join(HOME, ".local"), depth: 2 },
+    { path: path.join(HOME, ".cache"), depth: 2 },
+    { path: path.join(HOME, "backups"), depth: 2 },
+    { path: path.join(HOME, "jukebox"), depth: 2 },
+    { path: path.join(HOME, "android-sdk"), depth: 1 },
+    { path: process.env.PLA_JANITOR_TMP_DIR || os.tmpdir(), depth: 2 },
+  ],
+  SNAPSHOT_DU_TIMEOUT_MS: 40 * 60 * 1000,     // per root; a root over this is recorded "timeout" and left out of the diff
+  SNAPSHOT_KEEP_DAYS: 14,
+  SNAPSHOT_DIFF_MIN_BYTES: 10 * 1024 ** 2,    // diff file lists changes of at least this size
+  SNAPSHOT_DIFF_PRINT: 20,                    // top changes printed
+
   // -- agent checkouts (PLA-10159): cop*_wt / pla* git checkouts under
   // instances/default/workspaces/* and ~/.paperclip-worktrees/*. Stricter than
   // the category above: ANY dirty file (untracked included) or unpushed commit
@@ -285,14 +317,19 @@ export const CONFIG = {
   // `pv-XXXXXX` is the per-invocation test root that scripts/run-vitest-stable.mjs
   // (pa-ci / pa-job test runs) creates with mkdtemp. Older runner builds never
   // removed it (PLA-13758), so each run leaked a few tens of MB.
-  TMP_SCRATCH_PATTERNS: [/^pcvt-/, /^pla\d/, /^pv-/],
+  // PLA-15113: `qa*`, `f8*`, `sync-*` agent scratch (QA checkouts, short-lived sync/staging
+  // dirs) joins the category with a 3 day idle limit (rule override below).
+  TMP_SCRATCH_PATTERNS: [/^pcvt-/, /^pla\d/, /^pv-/, /^qa/, /^f8/, /^sync-/],
   TMP_MAX_AGE_DAYS: 30,
   // Per-pattern overrides of the default retention above. `maxAgeHours`
   // replaces TMP_MAX_AGE_DAYS for names matching `pattern`; `skipInUse` also
   // skips a dir that is the cwd, root, mmap or open fd of a live process (and
   // fails closed when the live-process scan fails). CEO ruling on PLA-13517:
   // /tmp/pv-* older than 24h may be pruned; ops kept one dir that was in use.
-  TMP_SCRATCH_RULE_OVERRIDES: [{ pattern: /^pv-/, maxAgeHours: 24, skipInUse: true }],
+  TMP_SCRATCH_RULE_OVERRIDES: [
+    { pattern: /^pv-/, maxAgeHours: 24, skipInUse: true },
+    { pattern: /^(qa|f8|sync-)/, maxAgeHours: 3 * 24, skipInUse: true },
+  ],
   // Unmatched /tmp category: any top-level entry owned by the janitor's own
   // uid (the `paperclip` agent user), any name, whose newest leaf-file mtime
   // is older than this. Agents name scratch dirs freely (`f53rb`,
@@ -721,7 +758,19 @@ export function scanWorktreeCandidates(config = CONFIG) {
     seen.add(p);
     candidates.push(p);
   }
+  // PLA-15113: the direct child dirs of <work>/wt are a second root (the container itself stays "protected-root").
+  for (const p of listSubdirs(wtClosedRoot(config))) {
+    if (seen.has(p)) continue;
+    seen.add(p);
+    candidates.push(p);
+  }
   return candidates;
+}
+
+/** True when `dirPath` is a direct child of <work>/wt (the PLA-15113 second root). */
+export function isWtChild(dirPath, config = CONFIG) {
+  const root = path.resolve(wtClosedRoot(config));
+  return path.dirname(path.resolve(dirPath)) === root;
 }
 
 /** True if `targetPath` resolves to a location inside `candidateDir`. */
@@ -731,7 +780,9 @@ export function isPathAncestorOf(candidateDir, targetPath) {
 }
 
 export function worktreeScanRoots(config = CONFIG) {
-  return [...config.WORKTREE_SCAN_DIRS, config.WORKTREE_HOME_GLOB_ROOT];
+  // <work>/wt is a root too (PLA-15113): a reference AT the container (an agent cwd of ~/work/wt) says
+  // nothing about one child; a reference inside a child still shields that child.
+  return [...config.WORKTREE_SCAN_DIRS, config.WORKTREE_HOME_GLOB_ROOT, wtClosedRoot(config)];
 }
 
 function samePathOrReal(a, b) {
@@ -895,8 +946,16 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
   // (wt-closed, pa-ci-jobs). This 30-day rule must never delete one as a whole.
   const protectedRoot = isProtectedWorkContainer(dirPath, config);
   const classification = classifyWorktree(dirPath);
-  const cutoffMs = nowMs - config.WORKTREE_MAX_AGE_DAYS * DAY_MS;
+  const wtChild = isWtChild(dirPath, config);
+  const cutoffMs = nowMs - (wtChild ? config.WT_CHILD_MAX_AGE_DAYS : config.WORKTREE_MAX_AGE_DAYS) * DAY_MS;
   const isOldEnough = !directoryHasFileNewerThan(dirPath, cutoffMs, [".git"]);
+  // wt children only: any untracked (not ignored) file keeps the dir. classifyWorktree ignores
+  // untracked files; for a worktree they would be lost on delete. A git failure = keep.
+  let hasUntracked = false;
+  if (wtChild && classification === "safe") {
+    const st = runGit(["status", "--porcelain"], dirPath);
+    hasUntracked = st === null || st.trim().length > 0;
+  }
   const isSelf = isPathAncestorOf(dirPath, config.SELF_SCRIPT_PATH);
   const registeredRoot = findRegisteredOverlap(dirPath, registeredPaths);
   const reference = findReferenceOverlap(dirPath, referencedPaths, worktreeScanRoots(config));
@@ -916,6 +975,7 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
   if (protectedRoot) skipReason = "protected-root";
   else if (classification === "not-a-repo") skipReason = "not-a-repo";
   else if (classification !== "safe") skipReason = classification;
+  else if (hasUntracked) skipReason = "untracked-files";
   else if (denied) skipReason = `denylist (${denied.source}: ${denied.path})`;
   else if (isSelf) skipReason = "self";
   else if (registeredRoot !== null) skipReason = "db-registered";
@@ -929,6 +989,8 @@ export function evaluateWorktree(dirPath, nowMs, config = CONFIG, registeredPath
     path: dirPath,
     classification,
     protectedRoot,
+    wtChild,
+    hasUntracked,
     isOldEnough,
     isSelf,
     registeredRoot,
@@ -1922,6 +1984,8 @@ export function checkWorkDirsOverBudget({
     const p = path.join(dir, e.name);
     scanned += 1;
     if (existsSync(path.join(p, config.KEEP_MARKER_NAME))) continue;
+    // <work>/wt is sized child by child (PLA-15113); one du of the container timed out every night.
+    if (path.resolve(p) === path.resolve(wtClosedRoot(config))) continue;
     const sizeBytes = sizeFn(p);
     if (sizeBytes === null) {
       unsized.push(e.name);
@@ -2034,6 +2098,12 @@ export function runRefillWatch(summary, { nowMs = Date.now(), measuredAtMs = nul
   const diskRise = checkRootDiskRise({ usePercent, nowMs: Number.isFinite(measuredAtMs) ? measuredAtMs : nowMs, samples: samples || loadDiskSamples(config), config });
   const findings = [];
   for (const w of work.findings) findings.push(`~/work/${w.name}: ${bytesToHuman(w.sizeBytes)}, untouched ${w.ageDays}d, no ${config.KEEP_MARKER_NAME}`);
+  // PLA-15113: a wt child whose size stayed unknown on N runs on different days in a row is a finding, not a note.
+  const wtc = summary.wtChildren;
+  for (const name of (wtc && wtc.flagged) || []) {
+    const c = wtc.children.find((x) => x.name === name);
+    findings.push(`~/work/wt/${name}: size unknown on ${c ? c.unknownNights : config.WT_CHILD_UNKNOWN_NIGHTS} nights in a row (du over ${Math.round(config.WT_CHILD_DU_TIMEOUT_MS / 60000)} min)`);
+  }
   if (backups.tooMany) findings.push(`backups dir holds ${backups.recognizedCount} recognized dumps (max ${backups.maxCount})`);
   if (backups.tooBig) findings.push(`backups dir is ${bytesToHuman(backups.totalBytes)} (max ${bytesToHuman(backups.maxBytes)})`);
   if (diskRise.flagged) findings.push(`root fs use rose ${diskRise.risePoints} points in 24 h (${diskRise.baselinePercent}% at ${diskRise.baselineTs} -> ${diskRise.usePercent}%)`);
@@ -2118,7 +2188,7 @@ export function formatDfDelta(before, after) {
 // path) is never deleted. Output lists EVERY candidate with action + reason.
 // ---------------------------------------------------------------------------
 
-export const ONLY_MODES = ["backups", "wt-closed", "pa-ci-jobs"];
+export const ONLY_MODES = ["backups", "wt-closed", "pa-ci-jobs", "snapshot"];
 
 /** Parses `--only` (comma list). null = full run. Throws "unsupported ..." on an unknown mode. */
 export function parseOnly(only) {
@@ -2507,6 +2577,223 @@ export function runPaCiJobs(summary, { apply, nowMs, config, sizeFn = defaultSiz
   return cat;
 }
 
+// ---------------------------------------------------------------------------
+// ~/work/wt children: per-child size + "size unknown" streak (PLA-15113)
+// ---------------------------------------------------------------------------
+
+/** Per-child state file: { children: { <name>: { day, unknown, streak } } }. Missing or corrupt = empty. */
+export function loadWtChildState(config = CONFIG) {
+  try {
+    const s = JSON.parse(readFileSync(path.join(config.STATE_DIR, config.WT_CHILD_STATE_FILE), "utf8"));
+    if (s && typeof s.children === "object" && s.children && !Array.isArray(s.children)) return s;
+  } catch {
+    // first run or unreadable
+  }
+  return { children: {} };
+}
+
+/**
+ * Pure: next streak record for one child. A size that is known resets it. "Unknown" counts once per UTC
+ * day, so a second run on the same day (a manual re-run) is not a second night.
+ */
+export function nextUnknownStreak(prev, sizeKnown, day) {
+  if (sizeKnown) return { day, unknown: false, streak: 0 };
+  if (prev && prev.unknown && Number.isFinite(prev.streak)) return { day, unknown: true, streak: prev.day === day ? prev.streak : prev.streak + 1 };
+  return { day, unknown: true, streak: 1 };
+}
+
+/**
+ * Sizes every child dir of <work>/wt with its own time-boxed `du`, lists it with its worktree verdict
+ * (`eligible` = the paths the worktree category may delete) and keeps the "size unknown" streak.
+ * State is written by --apply runs only; a dry-run shows what the streak WOULD be. Never deletes anything.
+ */
+export function runWtChildSizes(summary, { apply = false, nowMs = Date.now(), config = CONFIG, evaluations = [], eligible = [], sizeFn = null, clock = Date.now } = {}) {
+  const root = wtClosedRoot(config);
+  const size = sizeFn || ((p) => boundedDuBytes(p, config.WT_CHILD_DU_TIMEOUT_MS));
+  const cat = { root, status: "ok", children: [], candidates: 0, totalBytes: 0, sizeUnknown: 0, flagged: [], stateWritten: false };
+  summary.wtChildren = cat;
+  const entries = listRuleEntries(root);
+  if (entries === null) {
+    cat.status = "skipped";
+    cat.skipped = `skipped: ${root} missing or unreadable`;
+    return cat;
+  }
+  const verdict = new Map(evaluations.map((e) => [e.path, e]));
+  const canDelete = new Set(eligible);
+  const state = loadWtChildState(config);
+  const next = { children: {} };
+  const day = isoDateKey(new Date(nowMs));
+  const deadline = clock() + config.WT_CHILD_DU_BUDGET_MS;
+  for (const e of entries) {
+    if (e.kind !== "dir") continue;
+    const budgetOut = clock() > deadline;
+    const sizeBytes = budgetOut ? null : size(e.path);
+    const known = sizeBytes !== null && sizeBytes !== undefined;
+    const rec = nextUnknownStreak(state.children[e.name], known, day);
+    next.children[e.name] = rec;
+    const ev = verdict.get(e.path);
+    const child = {
+      name: e.name,
+      path: e.path,
+      sizeBytes: known ? sizeBytes : null,
+      sizeHuman: known ? bytesToHuman(sizeBytes) : "unknown",
+      unknownNights: rec.unknown ? rec.streak : 0,
+      action: canDelete.has(e.path) ? "CANDIDATE" : "KEEP",
+      reason: canDelete.has(e.path) ? ev.allowRule : ev ? ev.skipReason || "guards-unavailable" : "not-evaluated",
+    };
+    if (budgetOut) child.note = "du budget used up";
+    if (rec.unknown && rec.streak >= config.WT_CHILD_UNKNOWN_NIGHTS) cat.flagged.push(e.name);
+    if (known) cat.totalBytes += sizeBytes;
+    else cat.sizeUnknown += 1;
+    if (child.action === "CANDIDATE") cat.candidates += 1;
+    cat.children.push(child);
+  }
+  if (apply) {
+    try {
+      mkdirSync(config.STATE_DIR, { recursive: true });
+      writeFileSync(path.join(config.STATE_DIR, config.WT_CHILD_STATE_FILE), JSON.stringify(next));
+      cat.stateWritten = true;
+    } catch {
+      // state is best effort; the streak just does not advance
+    }
+  }
+  return cat;
+}
+
+function printWtChildren(summary) {
+  const w = summary.wtChildren;
+  if (!w) return;
+  console.log(`~/work/wt children (second worktree root, idle >= ${CONFIG.WT_CHILD_MAX_AGE_DAYS}d, same default-deny rule): root ${w.root}`);
+  if (w.status !== "ok") return console.log(`  ${w.skipped}`);
+  for (const c of w.children) {
+    console.log(`  ${c.action.padEnd(9)} ${String(c.sizeHuman).padStart(9)}  ${c.path}  [${c.reason}]${c.unknownNights ? ` size unknown ${c.unknownNights} night(s)` : ""}${c.note ? ` (${c.note})` : ""}${c.result ? `  -> ${c.result}` : ""}`);
+  }
+  console.log(`  total: ${w.children.length} children, ${bytesToHuman(w.totalBytes)} sized, ${w.sizeUnknown} size unknown, candidates ${w.candidates}${w.flagged.length ? `, FLAGGED size unknown >= ${CONFIG.WT_CHILD_UNKNOWN_NIGHTS} nights: ${w.flagged.join(", ")}` : ""}`);
+}
+
+// ---------------------------------------------------------------------------
+// Nightly top-dirs snapshot + diff (PLA-15113). Writes only into STATE_DIR/topdirs/.
+// ---------------------------------------------------------------------------
+
+/** Parses `du -B1` lines ("<bytes>\t<path>") into [{ bytes, path }]. Junk lines are dropped. */
+export function parseDuLines(text) {
+  const out = [];
+  for (const line of String(text).split("\n")) {
+    const m = /^(\d+)\t(.+)$/.exec(line);
+    if (m) out.push({ bytes: Number(m[1]), path: m[2] });
+  }
+  return out;
+}
+
+/** `du -x -B1 --max-depth=N root` at lowest CPU + IO priority. -> { status: ok|timeout|error, lines, partial } */
+export function duTree(root, depth, timeoutMs) {
+  const du = ["du", "-x", "-B1", `--max-depth=${depth}`, root];
+  const attempts = [["nice", ["-n", "19", "ionice", "-c3", ...du]], ["nice", ["-n", "19", ...du]]];
+  for (const [cmd, args] of attempts) {
+    try {
+      const out = execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024 });
+      return { status: "ok", lines: parseDuLines(out), partial: false };
+    } catch (err) {
+      if (err && err.code === "ETIMEDOUT") return { status: "timeout", lines: [], partial: false };
+      const lines = parseDuLines((err && err.stdout) || ""); // du exits 1 on unreadable subdirs but prints the rest
+      if (lines.length) return { status: "ok", lines, partial: true };
+      // ionice or nice missing, or du failed: try the next form
+    }
+  }
+  return { status: "error", lines: [], partial: false };
+}
+
+/** Pure: changes between two snapshots. Only roots that are "ok" in BOTH count (a timeout is not a deletion). */
+export function diffTopdirs(prev, now, minBytes) {
+  const okRoot = (snap, root) => snap.roots[root] && snap.roots[root].status === "ok";
+  const changes = [];
+  const seen = new Set();
+  for (const [p, e] of Object.entries(now.entries)) {
+    seen.add(p);
+    if (!okRoot(now, e.root) || !okRoot(prev, e.root)) continue;
+    const before = prev.entries[p] ? prev.entries[p].bytes : null;
+    const delta = e.bytes - (before || 0);
+    if (Math.abs(delta) >= minBytes) changes.push({ path: p, prevBytes: before, nowBytes: e.bytes, deltaBytes: delta, kind: before === null ? "new" : "changed" });
+  }
+  for (const [p, e] of Object.entries(prev.entries)) {
+    if (seen.has(p) || !okRoot(now, e.root) || !okRoot(prev, e.root)) continue;
+    if (e.bytes >= minBytes) changes.push({ path: p, prevBytes: e.bytes, nowBytes: null, deltaBytes: -e.bytes, kind: "gone" });
+  }
+  changes.sort((a, b) => Math.abs(b.deltaBytes) - Math.abs(a.deltaBytes));
+  return changes;
+}
+
+/**
+ * Takes the snapshot, diffs it against the newest EARLIER day and writes both files. A re-run on the same UTC
+ * day overwrites that day's files (same result, no extra file). Files older than SNAPSHOT_KEEP_DAYS are removed.
+ * `duFn` is injectable for tests.
+ */
+export function runTopdirsSnapshot(summary, { nowMs = Date.now(), config = CONFIG, duFn = duTree } = {}) {
+  const day = isoDateKey(new Date(nowMs));
+  const dir = path.join(config.STATE_DIR, "topdirs");
+  const snap = { day, takenAt: new Date(nowMs).toISOString(), roots: {}, entries: {} };
+  for (const r of config.SNAPSHOT_ROOTS) {
+    if (!existsSync(r.path)) {
+      snap.roots[r.path] = { depth: r.depth, status: "missing" };
+      continue;
+    }
+    const t0 = Date.now();
+    const res = duFn(r.path, r.depth, config.SNAPSHOT_DU_TIMEOUT_MS);
+    snap.roots[r.path] = { depth: r.depth, status: res.status, partial: Boolean(res.partial), seconds: Math.round((Date.now() - t0) / 1000) };
+    for (const l of res.lines) snap.entries[l.path] = { bytes: l.bytes, root: r.path };
+  }
+  const cat = { dir, day, roots: snap.roots, entryCount: Object.keys(snap.entries).length, prevDay: null, changes: [], files: [] };
+  summary.snapshot = cat;
+  let prevDay = null;
+  try {
+    prevDay = readdirSync(dir).map((f) => /^topdirs-(\d{4}-\d{2}-\d{2})\.json$/.exec(f)).filter(Boolean).map((m) => m[1]).filter((d) => d < day).sort().pop() || null;
+  } catch {
+    // no snapshot dir yet
+  }
+  let prev = null;
+  if (prevDay) {
+    try {
+      prev = JSON.parse(readFileSync(path.join(dir, `topdirs-${prevDay}.json`), "utf8"));
+      if (!prev || typeof prev.roots !== "object" || typeof prev.entries !== "object") prev = null;
+    } catch {
+      prev = null;
+    }
+  }
+  if (prev) {
+    cat.prevDay = prevDay;
+    cat.changes = diffTopdirs(prev, snap, config.SNAPSHOT_DIFF_MIN_BYTES);
+  }
+  try {
+    mkdirSync(dir, { recursive: true });
+    const snapFile = path.join(dir, `topdirs-${day}.json`);
+    const diffFile = path.join(dir, `topdirs-diff-${day}.json`);
+    writeFileSync(snapFile, JSON.stringify(snap));
+    writeFileSync(diffFile, JSON.stringify({ day, prevDay: cat.prevDay, minBytes: config.SNAPSHOT_DIFF_MIN_BYTES, changes: cat.changes }, null, 1));
+    cat.files = [snapFile, diffFile];
+    const oldest = isoDateKey(new Date(nowMs - config.SNAPSHOT_KEEP_DAYS * DAY_MS));
+    for (const f of readdirSync(dir)) {
+      const m = /^topdirs-(?:diff-)?(\d{4}-\d{2}-\d{2})\.json$/.exec(f);
+      if (m && m[1] < oldest) rmSync(path.join(dir, f), { force: true });
+    }
+  } catch (err) {
+    cat.error = `snapshot files not written: ${String(err.message).slice(0, 200)}`;
+  }
+  return cat;
+}
+
+function printSnapshot(summary) {
+  const s = summary.snapshot;
+  if (!s) return;
+  const bad = Object.entries(s.roots).filter(([, r]) => r.status !== "ok");
+  console.log(`top-dirs snapshot ${s.day}: ${s.entryCount} paths in ${Object.keys(s.roots).length} roots${bad.length ? `; NOT ok: ${bad.map(([p, r]) => `${p}=${r.status}`).join(", ")}` : ""}`);
+  console.log(s.prevDay ? `  diff vs ${s.prevDay}: ${s.changes.length} change(s) >= ${bytesToHuman(CONFIG.SNAPSHOT_DIFF_MIN_BYTES)}` : "  diff: no earlier snapshot yet");
+  for (const c of s.changes.slice(0, CONFIG.SNAPSHOT_DIFF_PRINT)) {
+    console.log(`  ${c.deltaBytes >= 0 ? "+" : "-"}${bytesToHuman(Math.abs(c.deltaBytes)).padStart(9)}  ${c.kind.padEnd(7)} ${c.path}`);
+  }
+  for (const f of s.files) console.log(`  wrote ${f}`);
+  if (s.error) console.log(`  ${s.error}`);
+}
+
 /** Builds the guard bundle rule 1 needs (used by --only runs; the full run reuses its own loads). */
 async function loadWtClosedGuards({ config, loadRegistered, loadReferences, loadDenylistFn, loadRegistryFn }) {
   const reg = await loadRegistered({ config });
@@ -2882,6 +3169,7 @@ export async function run({
       await runWtClosed(summary, { apply, nowMs, config, guards, source: createIssueStatusSource({ config, env: issueStatusEnv, fetchImpl: issueFetch }), sizeFn });
     }
     if (want("pa-ci-jobs")) runPaCiJobs(summary, { apply, nowMs, config, sizeFn });
+    if (want("snapshot")) runTopdirsSnapshot(summary, { nowMs, config });
     finishDf();
     return summary;
   }
@@ -2969,10 +3257,14 @@ export async function run({
     const worktreeGuardsActive = registeredGuardActive && referenceGuardActive && denylistGuardActive;
     let eligible = worktreeGuardsActive ? ageEligible : [];
     const skippedAtDelete = [];
+    // PLA-15113: every <work>/wt child gets its own time-boxed `du`; the same sizes feed the
+    // reclaim estimate below (a JS file walk of a node_modules tree is slow and memory hungry).
+    const wtChildren = runWtChildSizes(summary, { apply, nowMs, config, evaluations, eligible: eligible.map((e) => e.path), sizeFn: sizeFn === defaultSizeFn ? null : (p) => sizeFn(p, config) });
+    const wtSizeOf = new Map(wtChildren.children.map((c) => [c.path, c.sizeBytes]));
     // Size is measured before deletion in both modes -- measuring only in
     // dry-run (the previous behavior) made every --apply run report
     // reclaimedBytes: 0, the only observability this job gets.
-    const eligibleSizedBytes = eligible.reduce((sum, e) => sum + dirSizeBytes(e.path), 0);
+    const eligibleSizedBytes = eligible.reduce((sum, e) => sum + (wtSizeOf.get(e.path) ?? dirSizeBytes(e.path)), 0);
     let registrationPrune = null;
     if (apply) {
       const deleted = [];
@@ -3021,6 +3313,8 @@ export async function run({
       }
       eligible = deleted;
       registrationPrune = pruneWorktreeRegistrations(config.WORKTREE_OBJECT_STORE_DIR);
+      const gone = new Set(deleted.map((e) => e.path));
+      for (const c of wtChildren.children) if (c.action === "CANDIDATE") c.result = gone.has(c.path) ? "deleted" : "not deleted";
     }
     summary.categories.worktrees = {
       totalScanned: candidates.length,
@@ -3034,7 +3328,7 @@ export async function run({
       // Informational: why a dir was left alone. Only the reasons an operator
       // must see (the others already have their own excluded* lists).
       skipped: evaluations
-        .filter((e) => e.skipReason === "protected-root" || e.skipReason === "not-a-repo" || e.skipReason === "unregistered-clone" || e.skipReason === "locked-worktree" || String(e.skipReason).startsWith("denylist"))
+        .filter((e) => e.skipReason === "protected-root" || e.skipReason === "not-a-repo" || e.skipReason === "unregistered-clone" || e.skipReason === "locked-worktree" || e.skipReason === "untracked-files" || String(e.skipReason).startsWith("denylist"))
         .map((e) => ({ path: e.path, reason: e.skipReason })),
       denylistGuardFailureExcludedPaths: denylistGuardActive ? [] : ageEligible.map((e) => e.path),
       excludedReview: evaluations.filter((e) => e.classification === "review").map((e) => e.path),
@@ -3347,6 +3641,7 @@ export function printSummary(summary) {
     if (summary.categories.backups) printBackups(summary);
     if (summary.categories.wtClosed) printRuleCandidates("wt-closed", summary.categories.wtClosed, summary.mode);
     if (summary.categories.paCiJobs) printRuleCandidates("pa-ci-jobs", summary.categories.paCiJobs, summary.mode);
+    printSnapshot(summary);
     printDf(summary);
     if (summary.mode !== "apply") console.log("\nDry-run only. Re-run with --apply to delete/act.");
     return;
@@ -3389,6 +3684,7 @@ export function printSummary(summary) {
       `excluded as referenced: ${(c.worktrees.excludedReferenced || []).length}, ` +
       `excluded by keep marker: ${(c.worktrees.excludedKeepMarker || []).length})`,
   );
+  printWtChildren(summary);
   const ruleOf = new Map((c.worktrees.eligibleRules || []).map((r) => [r.path, r.rule]));
   for (const p of c.worktrees.eligiblePaths) console.log(`  ${verb}: ${p}  [rule: ${ruleOf.get(p) || "?"}]`);
   for (const s of c.worktrees.skipped || []) console.log(`  skipped: ${s.reason}: ${s.path}`);
