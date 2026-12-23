@@ -2201,7 +2201,7 @@ function ageTree(dir, days) {
   utimesSync(dir, t, t);
 }
 
-const wrun = (opts = {}) => run({ loadRegistered: testRegistered(), ...opts });
+const wrun = (opts = {}) => run({ loadRegistered: testRegistered(), loadRegistryFn: loadWorktreeRegistry, ...opts });
 
 function wtSandbox() {
   const home = tmpdir("janitor-wtc-");
@@ -2254,9 +2254,20 @@ function wtSandbox() {
   const statuses = {};
   const sb = {
     home, remote, seed, workDir, wt, jobs, ciRepo, config, statuses,
-    setStatus: (obj) => { Object.assign(statuses, obj); writeFileSync(statusFile, JSON.stringify(statuses)); },
-    /** A clean, pushed, `ageDays`-old clone at wt/<name>. */
+    // PLA-15140: a plain string status gets a close date 30 days ago (the 7-day rule needs one); an object is stored as given.
+    setStatus: (obj) => {
+      for (const [k, v] of Object.entries(obj)) statuses[k] = typeof v === "string" ? { status: v, closedAt: new Date(Date.now() - 30 * 86400000).toISOString() } : v;
+      writeFileSync(statusFile, JSON.stringify(statuses));
+    },
+    /** A clean, pushed, `ageDays`-old LINKED worktree of the object store at wt/<name> (PLA-15140: the rule needs a registered worktree). */
     clone(name, ageDays = 10) {
+      const d = path.join(wt, name);
+      g(["worktree", "add", "-q", "--detach", d, "origin/main"], seed);
+      ageTree(d, ageDays);
+      return d;
+    },
+    /** A clean, pushed STANDALONE clone (its .git is a directory; not a registered worktree). */
+    standalone(name, ageDays = 10) {
       const d = path.join(wt, name);
       g(["clone", "-q", remote, d], home);
       ageTree(d, ageDays);
@@ -2323,15 +2334,15 @@ test("wt-closed AC3: HEAD not on any remote branch -> KEEP unpushed", async () =
   rmSync(sb.home, { recursive: true, force: true });
 });
 
-test("wt-closed AC4 (PLA-14957): a standalone clone's OWN stash keeps the dir", async () => {
+test("wt-closed AC4 (PLA-14957, PLA-15140): a standalone clone (own stash) is never deleted: not a registered worktree", async () => {
   const sb = wtSandbox();
-  const d = sb.clone("PLA-4-stash");
+  const d = sb.standalone("PLA-4-stash");
   writeFileSync(path.join(d, "f.txt"), "to stash");
   g(["stash", "push", "-q"], d);
   ageTree(d, 10);
   sb.setStatus(done("PLA-4"));
   const s = await sb.wtRun({ apply: true });
-  assert.deepEqual([sb.byName(s)["PLA-4-stash"].action, sb.byName(s)["PLA-4-stash"].reason], ["KEEP", "stash"]);
+  assert.deepEqual([sb.byName(s)["PLA-4-stash"].action, sb.byName(s)["PLA-4-stash"].reason], ["KEEP", "not-a-registered-worktree"]);
   assert.ok(existsSync(d));
   assert.match(g(["stash", "list"], d), /stash@\{0\}/, "own stash untouched");
   rmSync(sb.home, { recursive: true, force: true });
@@ -2349,7 +2360,7 @@ test("wt-closed AC4b (PLA-14957): a linked worktree ignores the shared repo stas
   assert.ok(lstatSync(path.join(linked, ".git")).isFile(), "sanity: linked worktree has a .git FILE");
   sb.setStatus(done("PLA-5"));
   const dry = await sb.wtRun();
-  assert.deepEqual([sb.byName(dry)["PLA-5-linked"].action, sb.byName(dry)["PLA-5-linked"].reason], ["DELETE", "closed-issue+clean+pushed(shared-stash-ignored)"]);
+  assert.deepEqual([sb.byName(dry)["PLA-5-linked"].action, sb.byName(dry)["PLA-5-linked"].reason], ["DELETE", `closed-issue(done ${new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)})+clean+pushed+registered-worktree`]);
   assert.ok(existsSync(linked), "dry-run deletes nothing");
   const s = await sb.wtRun({ apply: true });
   assert.equal(sb.byName(s)["PLA-5-linked"].result, "deleted");
@@ -2426,7 +2437,7 @@ test("wt-closed AC8: clean + pushed + closed + old -> dry-run keeps it, --apply 
   const dry = await sb.wtRun();
   assert.equal(dry.mode, "dry-run");
   assert.equal(sb.byName(dry)["PLA-40-base"].action, "DELETE");
-  assert.equal(sb.byName(dry)["PLA-40-base"].reason, "closed-issue+clean+pushed");
+  assert.match(sb.byName(dry)["PLA-40-base"].reason, /^closed-issue\(done \d{4}-\d\d-\d\d\)\+clean\+pushed\+registered-worktree$/);
   assert.ok(existsSync(d) && existsSync(cancelled), "dry-run deletes nothing");
   assert.ok(dry.categories.wtClosed.totals.wouldFreeBytes > 0);
   const applied = await sb.wtRun({ apply: true });
@@ -2447,7 +2458,7 @@ test("wt-closed AC8b: a deleted linked worktree is pruned from the object store 
   assert.match(g(["worktree", "list"], sb.seed), /PLA-42-linked/);
   const s = await sb.wtRun({ apply: true });
   assert.ok(!existsSync(linked));
-  assert.ok(s.categories.wtClosed.registrationPrune.pruned >= 1);
+  assert.ok(s.categories.wtClosed.registrationPrune !== null, "prune ran after the removal");
   assert.doesNotMatch(g(["worktree", "list"], sb.seed), /PLA-42-linked/);
   rmSync(sb.home, { recursive: true, force: true });
 });
@@ -2516,9 +2527,9 @@ test("wt-closed AC11: a symlink in wt pointing outside is not followed; the targ
   symlinkSync(outside, path.join(sb.wt, "PLA-60-link"));
   // a deletable dir that CONTAINS a symlink to the outside: removing it must not follow the link
   const d = sb.clone("PLA-61-has-link");
-  symlinkSync(outside, path.join(d, "escape"));
-  lutimesSync(path.join(d, "escape"), new Date(Date.now() - 10 * 86400000), new Date(Date.now() - 10 * 86400000)); // a fresh symlink mtime would count as activity
-  writeFileSync(path.join(d, ".git", "info", "exclude"), "escape\n"); // keep the checkout clean
+  symlinkSync(outside, path.join(d, "node_modules")); // PLA-15147 (v3.1): named like an allowed ignored dir; any other ignored name keeps the dir
+  lutimesSync(path.join(d, "node_modules"), new Date(Date.now() - 10 * 86400000), new Date(Date.now() - 10 * 86400000)); // a fresh symlink mtime would count as activity
+  writeFileSync(path.join(sb.seed, ".git", "info", "exclude"), "node_modules\n"); // keep the checkout clean (a linked worktree reads the shared exclude file)
   // a job-dir symlink to pa-ci/repo
   symlinkSync(sb.ciRepo, path.join(sb.jobs, "job-link"));
   sb.setStatus(done("PLA-60", "PLA-61"));
@@ -2555,7 +2566,9 @@ test("wt-closed AC12: dry-run --json lists every dir with path, size (bytes + hu
     assert.equal(typeof c.sizeHuman, "string");
   }
   const by = Object.fromEntries(wc.candidates.map((c) => [c.name, c.reason]));
-  assert.deepEqual(by, { "PLA-70-del": "closed-issue+clean+pushed", "PLA-71-open": "open-issue(status=todo)", "zz-nokey": "no-issue-key", "notes.txt": "not-a-directory" });
+  assert.match(by["PLA-70-del"], /^closed-issue\(done \d{4}-\d\d-\d\d\)\+clean\+pushed\+registered-worktree$/);
+  by["PLA-70-del"] = "DEL";
+  assert.deepEqual(by, { "PLA-70-del": "DEL", "PLA-71-open": "open-issue(status=todo)", "zz-nokey": "no-issue-key", "notes.txt": "not-a-directory" });
   assert.equal(wc.totals.delete, 1);
   assert.equal(wc.totals.keep, 3);
   assert.ok(wc.totals.wouldFreeBytes > 0 && /B$/.test(wc.totals.wouldFreeHuman));
@@ -2566,7 +2579,7 @@ test("wt-closed AC12: dry-run --json lists every dir with path, size (bytes + hu
   console.log = (m = "") => lines.push(String(m));
   try { printSummary(await wrun({ only: "wt-closed,pa-ci-jobs", config: sb.config })); } finally { console.log = orig; }
   const text = lines.join("\n");
-  assert.match(text, /DELETE\s+\S+\s+\S*PLA-70-del\s+\[closed-issue\+clean\+pushed\]/);
+  assert.match(text, /DELETE\s+\S+\s+\S*PLA-70-del\s+\[closed-issue\(done \d{4}-\d\d-\d\d\)\+clean\+pushed\+registered-worktree\]/);
   assert.match(text, /KEEP\s+\S+\s+\S*PLA-71-open\s+\[open-issue\(status=todo\)\]/);
   assert.match(text, /total wt-closed: 4 dirs scanned, would delete 1, would free /);
   assert.match(text, /total pa-ci-jobs: 1 dirs scanned, would delete 1, would free /);
@@ -2597,7 +2610,7 @@ test("wt-closed: live API lookup uses env only, keeps unknown/errored/other stat
   const seen = [];
   const fetchImpl = async (url, init) => {
     seen.push({ url, auth: init.headers.Authorization });
-    if (url.endsWith("/PLA-90")) return { ok: true, json: async () => ({ status: "done" }) };
+    if (url.endsWith("/PLA-90")) return { ok: true, status: 200, json: async () => ({ status: "done", completedAt: new Date(Date.now() - 30 * 86400000).toISOString() }) };
     if (url.endsWith("/PLA-92")) return { ok: true, json: async () => ({ status: "in_progress" }) };
     if (url.endsWith("/PLA-91")) throw new Error(`boom ${TOKEN}`);
     return { ok: false, json: async () => ({}) };
