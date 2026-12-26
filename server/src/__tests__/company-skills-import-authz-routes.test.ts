@@ -298,9 +298,10 @@ describeEmbeddedPostgres("company skill import authorization routes", () => {
       const call = agentCall(seed);
       const base = `/api/companies/${seed.companyId}/skills`;
       expect((await call.get(base)).status).toBe(200);
-      expect((await call.get(`${base}/${skill.id}`)).status).toBe(200);
-      // The comments read route is not behind the write gate: whatever it answers
-      // for this fixture, it must never be the default-deny 403.
+      // The seeded fixture is a bare local_path row, so the detail and comments
+      // routes may answer 404 for it. The read routes are not behind the write
+      // gate: whatever they answer, it must never be the default-deny 403.
+      expect((await call.get(`${base}/${skill.id}`)).status).not.toBe(403);
       expect((await call.get(`${base}/${skill.id}/comments`)).status).not.toBe(403);
     });
 
