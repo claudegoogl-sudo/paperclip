@@ -1896,8 +1896,29 @@ describe("company skill mutation permissions", () => {
     );
   });
 
-  it("does not require consent for suggest-tier skill mutations under the open default", async () => {
+  it("denies an unconsented suggest-tier agent that lacks canCreateSkills", async () => {
+    mockAccessService.decide.mockResolvedValue(denySkillChangeDecision(
+      "deny_missing_consent",
+      "Permission skills:suggest-changes requires accepted change consent before applying this mutation.",
+    ));
+    mockCompanySkillPolicyService.resolveAgentPrincipal.mockImplementation(async (_companyId, agentId) => ({
+      type: "agent", id: agentId, role: "engineer", canCreateSkills: false, builtIn: false,
+    }));
+
+    const res = await request(await createApp(assignedAgentActor()))
+      .post("/api/companies/company-1/skills")
+      .send({ name: "Draft", slug: "draft", markdown: "# Draft" });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+    expect(res.body.code).toBe("skill_permission_missing");
+    expect(mockCompanySkillService.createLocalSkill).not.toHaveBeenCalled();
+  });
+
+  it("does not require consent for suggest-tier skill mutations by a built-in managed agent under the open default", async () => {
     const { forbidden } = await import("../errors.js");
+    mockCompanySkillPolicyService.resolveAgentPrincipal.mockImplementation(async (_companyId, agentId) => ({
+      type: "agent", id: agentId, role: "general", canCreateSkills: false, builtIn: true,
+    }));
     mockAccessService.decide.mockResolvedValue(denySkillChangeDecision(
       "deny_missing_consent",
       "Permission skills:suggest-changes requires accepted change consent before applying this mutation.",
@@ -1924,12 +1945,13 @@ describe("company skill mutation permissions", () => {
 
 
   it("allows suggest-tier skill mutations without a second consent decision", async () => {
-    mockAccessService.decide
-      .mockResolvedValueOnce(denySkillChangeDecision(
-        "deny_missing_consent",
-        "Permission skills:suggest-changes requires accepted change consent before applying this mutation.",
-      ))
-      .mockResolvedValueOnce(allowSkillChangeDecision("allow_consented_change"));
+    // Only ONE decision is queued: the route must not ask for a second one
+    // (asserted below). A second queued value would never be consumed and would
+    // leak into the next test, because clearAllMocks keeps the once-queue.
+    mockAccessService.decide.mockResolvedValueOnce(denySkillChangeDecision(
+      "deny_missing_consent",
+      "Permission skills:suggest-changes requires accepted change consent before applying this mutation.",
+    ));
     mockAgentService.getById.mockResolvedValue({
       id: "55555555-5555-4555-8555-555555555555",
       companyId: "company-1",
