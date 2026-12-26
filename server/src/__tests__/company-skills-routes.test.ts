@@ -1945,12 +1945,13 @@ describe("company skill mutation permissions", () => {
 
 
   it("allows suggest-tier skill mutations without a second consent decision", async () => {
-    mockAccessService.decide
-      .mockResolvedValueOnce(denySkillChangeDecision(
-        "deny_missing_consent",
-        "Permission skills:suggest-changes requires accepted change consent before applying this mutation.",
-      ))
-      .mockResolvedValueOnce(allowSkillChangeDecision("allow_consented_change"));
+    // Only ONE decision is queued: the route must not ask for a second one
+    // (asserted below). A second queued value would never be consumed and would
+    // leak into the next test, because clearAllMocks keeps the once-queue.
+    mockAccessService.decide.mockResolvedValueOnce(denySkillChangeDecision(
+      "deny_missing_consent",
+      "Permission skills:suggest-changes requires accepted change consent before applying this mutation.",
+    ));
     mockAgentService.getById.mockResolvedValue({
       id: "55555555-5555-4555-8555-555555555555",
       companyId: "company-1",
