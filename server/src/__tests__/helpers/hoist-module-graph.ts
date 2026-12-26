@@ -17,17 +17,22 @@ import { beforeAll } from "vitest";
  * result for every test in the block.
  *
  * Read `.value` only inside a test body. It throws before `beforeAll` runs.
+ *
+ * `hookTimeoutMs` is optional. It overrides the 30 s `hookTimeout` of the
+ * vitest config for this one hook. Use it for a large route graph that is
+ * slow to transform on a 2-vCPU CI host.
  */
 export function hoistModuleGraph<T>(
   registerMocks: () => void,
   loadGraph: () => Promise<T>,
+  hookTimeoutMs?: number,
 ): { readonly value: T } {
   let graph: T | undefined;
 
   beforeAll(async () => {
     registerMocks();
     graph = await loadGraph();
-  });
+  }, hookTimeoutMs);
 
   return {
     get value(): T {

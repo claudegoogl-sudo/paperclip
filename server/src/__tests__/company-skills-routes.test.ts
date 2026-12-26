@@ -297,7 +297,7 @@ describe("company skill mutation permissions", () => {
       vi.importActual<typeof import("../middleware/index.js")>("../middleware/index.js"),
     ]);
     return { companySkillRoutes, errorHandler };
-  });
+  }, 120_000);
 
   function createApp(actor: Record<string, unknown>, onResponse?: (res: express.Response) => void, database: any = {},
     options: { pluginWorkerManager?: PluginWorkerManager } = {}) {
