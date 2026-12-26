@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { activityLog, agentConfigRevisions, agents, approvals, budgetPolicies, companies, createDb, principalPermissionGrants } from "@paperclipai/db";
+import { activityLog, agentConfigRevisions, agents, approvals, budgetPolicies, companies, companyMemberships, createDb, principalPermissionGrants } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { createAgentLifecycle } from "../services/agent-lifecycle.js";
 import { agentService } from "../services/agents.js";
@@ -23,6 +23,7 @@ describeEmbeddedPostgres("skill-write authority is passed on only by an actor th
   afterEach(async () => {
     await db.delete(activityLog);
     await db.delete(principalPermissionGrants);
+    await db.delete(companyMemberships);
     await db.delete(budgetPolicies);
     await db.delete(approvals);
     await db.delete(agentConfigRevisions);
@@ -45,6 +46,8 @@ describeEmbeddedPostgres("skill-write authority is passed on only by an actor th
       companyId, name: `Agent ${randomUUID()}`, role: "engineer", permissions,
       adapterType: "process", adapterConfig: {}, runtimeConfig: {},
     }).returning();
+    // Real agents have a membership. Without it, access decisions stop before the grant check.
+    await db.insert(companyMemberships).values({ companyId, principalType: "agent", principalId: agent!.id, status: "active", membershipRole: "member" });
     if (grant) {
       await db.insert(principalPermissionGrants).values({
         companyId, principalType: "agent", principalId: agent!.id, permissionKey: "skills:create",
@@ -134,9 +137,12 @@ describeEmbeddedPostgres("skill-write authority is passed on only by an actor th
     const authorize = async (refreshAgentId: string) => (await skillSourceSetupContext(db, {
       companyId, refreshUserId: null, refreshAgentId, refreshLocalTrusted: true,
       refreshGrantId: randomUUID(), connectionId: randomUUID(),
-    })).authorize("skills.update", {});
+    })).authorize("skills.update", { sourceType: "git", sourceLocator: "https://github.com/acme/skills" });
 
-    await expect(authorize(denied.id)).rejects.toMatchObject({ status: 403 });
+    await expect(authorize(denied.id)).rejects.toMatchObject({
+      status: 403,
+      message: "The agent who connected this source no longer has permission to write company skills.",
+    });
     await expect(authorize(allowed.id)).resolves.toBeUndefined();
   });
 });

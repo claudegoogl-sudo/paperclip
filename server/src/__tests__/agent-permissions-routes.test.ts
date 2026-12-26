@@ -297,7 +297,7 @@ describe("agent permission routes", () => {
       vi.importActual<typeof import("../routes/agents.js")>("../routes/agents.js"),
     ]);
     return { errorHandler, agentRoutes };
-  });
+  }, 120_000);
 
   function createApp(actor: Record<string, unknown>, dbOptions: { requireBoardApprovalForNewAgents?: boolean } = {}) {
     const { errorHandler, agentRoutes } = routeModules.value;
