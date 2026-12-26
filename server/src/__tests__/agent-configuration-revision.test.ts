@@ -53,6 +53,13 @@ describe("agent configuration revisions and redactions", () => {
     }
   });
 
+  it("hashes a CEO row the same before and after API normalization", () => {
+    const presented = { ...agent, role: "ceo" as const, permissions: { canCreateAgents: true, canCreateSkills: true } };
+    for (const permissions of [{}, { canCreateAgents: false }]) {
+      expect(agentConfigurationRevision({ ...presented, permissions })).toBe(agentConfigurationRevision(presented));
+    }
+  });
+
   it("preserves redacted secrets while changing another key and permits explicit removal", () => {
     const displayed = redactAgentAdapterConfig(agent.adapterConfig);
     expect(restoreAgentConfigurationRedactions({ ...displayed, model: "new" }, agent.adapterConfig, displayed))
