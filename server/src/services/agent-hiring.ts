@@ -56,9 +56,12 @@ export async function prepareAgentHire(db: Db, companyId: string, input: CreateA
   const requestedPermissions = data.permissions && typeof data.permissions === "object" && !Array.isArray(data.permissions)
     ? Object.fromEntries(Object.entries(data.permissions).filter(([key]) => key !== CEO_HIRING_DENIAL_KEY)) : data.permissions;
   const normalizedPermissions = normalizeAgentPermissions(requestedPermissions, { context: "create", skillRole: role });
-  // An agent cannot hire skill-write authority it does not hold itself.
-  const hiringAgentId = currentPluginInteractionOrigin()?.agentId ?? options?.createdByAgentId;
-  if (hiringAgentId && normalizedPermissions.canCreateSkills && !(await agentHoldsSkillWrite(db, companyId, hiringAgentId))) {
+  // An agent cannot hire skill-write authority it does not hold itself. An
+  // importing agent lives in its own company, not in the company it hires into.
+  const origin = currentPluginInteractionOrigin();
+  const hiringAgentId = origin?.agentId ?? options?.createdByAgentId;
+  const hiringAgentCompanyId = origin?.companyId ?? options?.createdByAgentCompanyId ?? companyId;
+  if (hiringAgentId && normalizedPermissions.canCreateSkills && !(await agentHoldsSkillWrite(db, hiringAgentCompanyId, hiringAgentId))) {
     if ((requestedPermissions as { canCreateSkills?: unknown } | null | undefined)?.canCreateSkills === true) {
       throw skillWriteHandOverDenied();
     }

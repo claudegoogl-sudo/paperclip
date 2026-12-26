@@ -84,6 +84,20 @@ describeEmbeddedPostgres("skill-write authority is passed on only by an actor th
     expect(await storedSkillSetting(byBoard.id)).toBe(true);
   });
 
+  it("checks an importing agent's right in its own company, not in the company it hires into", async () => {
+    const source = await seedCompany();
+    const target = await seedCompany();
+    const lifecycle = createAgentLifecycle(db);
+    const hireAs = (agentId: string) => lifecycle.requestHire(target, hireInput({ permissions: { canCreateSkills: true } }),
+      { createdByAgentId: agentId, createdByAgentCompanyId: source });
+
+    const without = await seedAgent(source);
+    await expect(hireAs(without.id)).rejects.toMatchObject({ status: 403, message: "Missing permission: skills:create" });
+
+    const holder = await seedAgent(source, {}, true);
+    expect(await storedSkillSetting((await hireAs(holder.id)).id)).toBe(true);
+  });
+
   it("denies an agent's configuration write that turns skill writes on", async () => {
     const companyId = await seedCompany();
     const service = agentService(db);
