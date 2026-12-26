@@ -66,6 +66,7 @@ import { getTelemetryClient } from "../telemetry.js";
 import {
   companySkillPolicyService,
   normalizeSkillPolicySourceType,
+  agentLacksSkillWritePermission,
   type SkillPolicyPrincipal,
 } from "../services/company-skill-policy.js";
 import { authorizationDeniedDetails, type AuthorizationActor } from "../services/authorization.js";
@@ -268,18 +269,13 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
       });
     }
     const principal = await skillPolicyPrincipal(req, companyId, database);
-    // Default-deny for agent keys: a missing grant is tolerated for board users
-    // (company policy governs them), but an agent with no skill grant at all
-    // needs an explicit permissions.canCreateSkills=true (a skills:create grant
-    // is already allowed above). An unmaterialized company policy is open by
-    // default and must not grant it. An agent holding skills:suggest-changes
-    // (deny_missing_consent) keeps its consent-gated path.
-    if (
-      !platformDecision.allowed
-      && req.actor.type === "agent"
-      && ["deny_no_grant", "deny_missing_grant"].includes(platformDecision.reason)
-      && principal.canCreateSkills !== true
-    ) {
+    // Default-deny for agent keys: a missing grant or an unconsented
+    // skills:suggest-changes grant is tolerated for board users (company policy
+    // governs them), but an agent needs a skills:create grant (allowed above) or
+    // an explicit permissions.canCreateSkills=true. An unmaterialized company
+    // skill policy is open by default and must not grant it. Built-in managed
+    // agents keep their own mutation gate.
+    if (!platformDecision.allowed && req.actor.type === "agent" && agentLacksSkillWritePermission(principal)) {
       throw forbidden("Missing permission: skills:create", {
         code: "skill_permission_missing",
         reason: platformDecision.reason,

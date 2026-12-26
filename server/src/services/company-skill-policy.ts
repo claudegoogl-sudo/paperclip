@@ -15,6 +15,7 @@ import {
 import { conflict, forbidden, notFound } from "../errors.js";
 import { logActivity, type LogActivityInput } from "./activity-log.js";
 import { normalizeAgentPermissions } from "../lib/agent-permissions.js";
+import { readBuiltInAgentMarker } from "../lib/built-in-agent-metadata.js";
 
 export type SkillPolicyPrincipal = {
   type: "agent" | "board";
@@ -22,7 +23,19 @@ export type SkillPolicyPrincipal = {
   role: string | null;
   /** Agents only: effective `permissions.canCreateSkills` (missing value = role default, off for most roles). */
   canCreateSkills?: boolean;
+  /** Agents only: a built-in managed agent (for example Reflection Coach) keeps its own consent-gated mutation path. */
+  builtIn?: boolean;
 };
+
+/**
+ * Default-deny for agent keys. An agent may write company skills only with an
+ * effective `canCreateSkills` (explicit true, or the ceo/cto role default), or
+ * with a `skills:create` grant (decided before this check). A built-in managed
+ * agent keeps its own mutation gate. Board users are governed by company policy.
+ */
+export function agentLacksSkillWritePermission(principal: SkillPolicyPrincipal): boolean {
+  return principal.type === "agent" && principal.canCreateSkills !== true && principal.builtIn !== true;
+}
 
 const OPEN_DEFAULT_POLICY: EffectiveSkillPolicy = {
   schemaVersion: 1,
@@ -127,7 +140,7 @@ export function companySkillPolicyService(db: Db) {
 
   async function resolveAgentPrincipal(companyId: string, agentId: string): Promise<SkillPolicyPrincipal> {
     const agent = await db
-      .select({ id: agents.id, companyId: agents.companyId, role: agents.role, permissions: agents.permissions })
+      .select({ id: agents.id, companyId: agents.companyId, role: agents.role, permissions: agents.permissions, metadata: agents.metadata })
       .from(agents)
       .where(eq(agents.id, agentId))
       .then((rows) => rows[0] ?? null);
@@ -142,6 +155,7 @@ export function companySkillPolicyService(db: Db) {
       id: agent.id,
       role: agent.role,
       canCreateSkills: normalizeAgentPermissions(agent.permissions, { role: agent.role }).canCreateSkills,
+      builtIn: readBuiltInAgentMarker(agent.metadata) !== null,
     };
   }
 

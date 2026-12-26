@@ -727,7 +727,8 @@ Company skill mutations (`skills install`, `skills import`, `skills create`, and
 explicit company skill policy restriction can still deny them. Agent keys are
 default-deny: an agent needs a `skills:create` grant or an explicit
 `canCreateSkills: true` permission (default on only for the `ceo` and `cto`
-roles), otherwise the API answers 403 `Missing permission: skills:create`.
+roles; a `skills:suggest-changes` grant alone is not enough, built-in managed
+agents excepted), otherwise the API answers 403 `Missing permission: skills:create`.
 Core safety and company boundary checks still apply, and `agents:create`
 remains required when a command also creates agents.
 

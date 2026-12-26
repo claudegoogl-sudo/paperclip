@@ -116,8 +116,9 @@ describeEmbeddedPostgres("company skill import authorization routes", () => {
     role?: string;
     permissions?: Record<string, unknown>;
     grant?: boolean;
+    suggestGrant?: boolean;
   } = {}) {
-    const { role = "ceo", permissions = { canCreateSkills: false }, grant = true } = options;
+    const { role = "ceo", permissions = { canCreateSkills: false }, grant = true, suggestGrant = false } = options;
     const [company] = await db.insert(companies).values({
       name: "Company Skill Import Authz",
       issuePrefix: `IA${randomUUID().replace(/-/g, "").slice(0, 6)}`,
@@ -168,6 +169,16 @@ describeEmbeddedPostgres("company skill import authorization routes", () => {
         principalType: "agent",
         principalId: agentId,
         permissionKey: "skills:create",
+        scope: null,
+        grantedByUserId: null,
+      });
+    }
+    if (suggestGrant) {
+      await db.insert(principalPermissionGrants).values({
+        companyId,
+        principalType: "agent",
+        principalId: agentId,
+        permissionKey: "skills:suggest-changes",
         scope: null,
         grantedByUserId: null,
       });
@@ -270,6 +281,16 @@ describeEmbeddedPostgres("company skill import authorization routes", () => {
         expect(rows[0]!.markdown).toBe("# Existing Skill\n");
       });
     }
+
+    it("403s an engineer that holds only the default skills:suggest-changes grant (no consent, no canCreateSkills)", async () => {
+      const seed = await seedGrantedAgentWithResponsibleUser({ role: "engineer", permissions: {}, grant: false, suggestGrant: true });
+      const skillDir = await writeSkillFixture(seed.companyId);
+      const call = agentCall(seed);
+      const res = await call.post(`/api/companies/${seed.companyId}/skills/import`).send({ source: skillDir });
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.code).toBe("skill_permission_missing");
+      expect(await db.select().from(companySkills)).toHaveLength(0);
+    });
 
     it("keeps read routes open for an agent without a skill grant", async () => {
       const seed = await seedGrantedAgentWithResponsibleUser({ role: "engineer", permissions: {}, grant: false });
