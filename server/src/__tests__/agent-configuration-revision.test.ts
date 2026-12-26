@@ -44,7 +44,7 @@ describe("agent configuration revisions and redactions", () => {
   });
 
   it("normalizes raw and presented rows and ignores live bookkeeping", () => {
-    expect(agentConfigurationRevision({ ...agent, appearance: resolveAgentAppearance(null, agent.id), permissions: { canCreateAgents: false, canCreateSkills: true } }))
+    expect(agentConfigurationRevision({ ...agent, appearance: resolveAgentAppearance(null, agent.id), permissions: { canCreateAgents: false, canCreateSkills: false } }))
       .toBe(agentConfigurationRevision(agent));
     const runtimeChange = { ...agent, status: "running", spentMonthlyCents: 100, updatedAt: new Date() };
     expect(agentConfigurationRevision(runtimeChange)).toBe(agentConfigurationRevision(agent));

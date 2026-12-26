@@ -78,7 +78,7 @@ export function roleOwnsSkillGovernance(role: string | null | undefined): boolea
 }
 
 export function defaultAgentPermissions(
-  options?: { lowTrust?: boolean; context?: AgentPermissionsContext; role?: string | null },
+  options?: { lowTrust?: boolean; context?: AgentPermissionsContext; role?: string | null; skillRole?: string | null },
 ): NormalizedAgentPermissions {
   return {
     // A CEO row without a recorded hiring restriction keeps its legacy hiring
@@ -87,7 +87,7 @@ export function defaultAgentPermissions(
     // Default-deny: company-skill writes are an instruction-injection surface
     // (a skill an agent writes can be attached to itself). Only the skill
     // governance roles default on, and never a low-trust agent.
-    canCreateSkills: options?.lowTrust !== true && roleOwnsSkillGovernance(options?.role),
+    canCreateSkills: options?.lowTrust !== true && roleOwnsSkillGovernance(options?.skillRole ?? options?.role),
   };
 }
 
@@ -108,15 +108,21 @@ export function ceoHiringDenial(permissions: unknown): CeoHiringDenial | null {
     : null;
 }
 
+/**
+ * `role` applies every role-based rule, including the CEO's hiring authority.
+ * `skillRole` sets only the `canCreateSkills` default. Writers that must not
+ * change how `canCreateAgents` resolves pass `skillRole` instead of `role`.
+ */
 export function normalizeAgentPermissions(
   permissions: unknown,
-  options?: { context?: AgentPermissionsContext; role?: string | null },
+  options?: { context?: AgentPermissionsContext; role?: string | null; skillRole?: string | null },
 ): NormalizedAgentPermissions {
   const lowTrust = permissionsImplyLowTrust(permissions);
   const defaults = defaultAgentPermissions({
     lowTrust,
     context: options?.context ?? "stored",
     role: options?.role,
+    skillRole: options?.skillRole,
   });
   const record = asRecord(permissions);
   if (!record) {

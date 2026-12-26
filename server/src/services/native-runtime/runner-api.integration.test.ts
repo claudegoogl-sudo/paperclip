@@ -403,6 +403,10 @@ else if(m.id!==undefined) send({id:m.id,result:{}});
       operationId: "POST /api/companies/{companyId}/skills/{skillId}/test-runs", pathParams: { skillId: skill.id },
       body: { agentId: fixture.agentId, content: "Fixture input" },
     } };
+    // A skill test run is a skill write, so assignment grants alone are not enough.
+    const denied = await fixture.authority.execute({ ...call, callId: "skill-test-denied" }) as any;
+    expect(denied).toMatchObject({ ok: false, status: 403, data: { error: "Missing permission: skills:create" } });
+    await server.db.update(agents).set({ permissions: { canCreateSkills: true } }).where(eq(agents.id, fixture.agentId));
     const result = await fixture.authority.execute(call) as any;
     expect(result).toMatchObject({ ok: true, status: 201, data: { skillId: skill.id, agentId: fixture.agentId } });
     expect(await fixture.authority.execute(call)).toEqual(result);

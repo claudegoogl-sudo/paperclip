@@ -729,6 +729,7 @@ default-deny: an agent needs a `skills:create` grant or an explicit
 `canCreateSkills: true` permission (default on only for the `ceo` and `cto`
 roles; a `skills:suggest-changes` grant alone is not enough, built-in managed
 agents excepted), otherwise the API answers 403 `Missing permission: skills:create`.
+The same rule covers skill test runs (start, cancel, delete).
 Core safety and company boundary checks still apply, and `agents:create`
 remains required when a command also creates agents.
 

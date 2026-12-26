@@ -97,6 +97,16 @@ describe("agent permissions service", () => {
     expect(defaultAgentPermissions({ context: "create", role: "cto", lowTrust: true }).canCreateSkills).toBe(false);
   });
 
+  it("applies skillRole to skill creation only, never to a CEO's hiring restriction", () => {
+    const denial = { actorType: "user", actorId: "board-user", at: "2026-11-08T00:00:00.000Z" };
+    expect(normalizeAgentPermissions({ ceoHiringDeniedBy: denial }, { skillRole: "ceo" })).toMatchObject({
+      canCreateAgents: false,
+      canCreateSkills: true,
+      ceoHiringDeniedBy: denial,
+    });
+    expect(normalizeAgentPermissions({ canCreateAgents: false }, { context: "create", skillRole: "ceo" }).canCreateAgents).toBe(false);
+  });
+
   it("preserves explicit canCreateAgents overrides in both contexts", () => {
     expect(normalizeAgentPermissions({ canCreateAgents: false }, { context: "create" }).canCreateAgents).toBe(false);
     expect(normalizeAgentPermissions({ canCreateAgents: true }).canCreateAgents).toBe(true);
