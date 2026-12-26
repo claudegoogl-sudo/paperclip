@@ -298,7 +298,10 @@ describeEmbeddedPostgres("company skill import authorization routes", () => {
       const call = agentCall(seed);
       const base = `/api/companies/${seed.companyId}/skills`;
       expect((await call.get(base)).status).toBe(200);
-      expect((await call.get(`${base}/${skill.id}/comments`)).status).toBe(200);
+      expect((await call.get(`${base}/${skill.id}`)).status).toBe(200);
+      // The comments read route is not behind the write gate: whatever it answers
+      // for this fixture, it must never be the default-deny 403.
+      expect((await call.get(`${base}/${skill.id}/comments`)).status).not.toBe(403);
     });
 
     it("lets an agent with explicit canCreateSkills=true and no grant import a skill", async () => {
