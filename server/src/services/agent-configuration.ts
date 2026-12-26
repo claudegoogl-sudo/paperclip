@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { currentPluginInteractionOrigin } from "./plugin-interaction-context.js";
+import { agentHoldsSkillWrite, skillWriteHandOverDenied } from "./skill-write-authority.js";
 import { assertAgentInteraction } from "./agent-interaction-policy.js";
 import { preserveAgentInteractionPermissions } from "../lib/agent-interaction-permissions.js";
 import { notifyMuseContactVerification } from "../modules/external-agents/index.js";
@@ -103,6 +104,17 @@ export async function prepareAgentConfiguration(db: Db, existing: AgentConfigura
         ? { ...(incoming as Record<string, unknown>), [CEO_HIRING_DENIAL_KEY]: denial } : incoming,
       { skillRole: (data as { role?: string | null }).role ?? existing.role },
     );
+    // Rollback and import writes by an agent must not turn skill writes on either.
+    const writingAgentId = currentPluginInteractionOrigin()?.agentId ?? options?.recordRevision?.createdByAgentId;
+    const next = normalizedPatch.permissions as { canCreateSkills: boolean };
+    if (writingAgentId && next.canCreateSkills
+      && !normalizeAgentPermissions(existing.permissions, { role: existing.role }).canCreateSkills
+      && !(await agentHoldsSkillWrite(db, existing.companyId, writingAgentId))) {
+      if ((incoming as { canCreateSkills?: unknown } | null | undefined)?.canCreateSkills === true) {
+        throw skillWriteHandOverDenied();
+      }
+      next.canCreateSkills = false;
+    }
   }
   if (
     Object.prototype.hasOwnProperty.call(normalizedPatch, "adapterConfig") &&

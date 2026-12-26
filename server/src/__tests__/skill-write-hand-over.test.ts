@@ -1,0 +1,128 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { activityLog, agentConfigRevisions, agents, approvals, budgetPolicies, companies, createDb, principalPermissionGrants } from "@paperclipai/db";
+import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { createAgentLifecycle } from "../services/agent-lifecycle.js";
+import { agentService } from "../services/agents.js";
+import { approvalService } from "../services/approvals.js";
+import { skillSourceSetupContext } from "../services/skill-source-sync.js";
+
+const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
+const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+
+describeEmbeddedPostgres("skill-write authority is passed on only by an actor that holds it", () => {
+  let db!: ReturnType<typeof createDb>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-skill-hand-over-");
+    db = createDb(tempDb.connectionString);
+  }, 120_000);
+
+  afterEach(async () => {
+    await db.delete(activityLog);
+    await db.delete(principalPermissionGrants);
+    await db.delete(budgetPolicies);
+    await db.delete(approvals);
+    await db.delete(agentConfigRevisions);
+    await db.delete(agents);
+    await db.delete(companies);
+  });
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  async function seedCompany() {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Paperclip", issuePrefix: `T${companyId.slice(0, 6).toUpperCase()}` });
+    return companyId;
+  }
+
+  async function seedAgent(companyId: string, permissions: Record<string, unknown> = {}, grant = false) {
+    const [agent] = await db.insert(agents).values({
+      companyId, name: `Agent ${randomUUID()}`, role: "engineer", permissions,
+      adapterType: "process", adapterConfig: {}, runtimeConfig: {},
+    }).returning();
+    if (grant) {
+      await db.insert(principalPermissionGrants).values({
+        companyId, principalType: "agent", principalId: agent!.id, permissionKey: "skills:create",
+      });
+    }
+    return agent!;
+  }
+
+  const storedSkillSetting = (id: string) => db.select().from(agents).where(eq(agents.id, id))
+    .then((rows) => (rows[0]!.permissions as Record<string, unknown>).canCreateSkills);
+
+  const hireInput = (extra: Record<string, unknown>) => ({
+    name: `Hire ${randomUUID()}`, adapterType: "process", adapterConfig: { command: "echo safe" }, ...extra,
+  });
+
+  it("denies a hire that asks for skill writes the hiring agent lacks, and drops the role default", async () => {
+    const companyId = await seedCompany();
+    const lifecycle = createAgentLifecycle(db);
+    const hirer = await seedAgent(companyId);
+    const by = { createdByAgentId: hirer.id };
+
+    await expect(lifecycle.requestHire(companyId, hireInput({ permissions: { canCreateSkills: true } }), by))
+      .rejects.toMatchObject({ status: 403, message: "Missing permission: skills:create" });
+
+    const cto = await lifecycle.requestHire(companyId, hireInput({ role: "cto", permissions: {} }), by);
+    expect(await storedSkillSetting(cto.id)).toBe(false);
+  });
+
+  it("lets a hiring agent with a skills:create grant, or a board user, hand it over", async () => {
+    const companyId = await seedCompany();
+    const lifecycle = createAgentLifecycle(db);
+    const holder = await seedAgent(companyId, {}, true);
+
+    const byAgent = await lifecycle.requestHire(companyId, hireInput({ permissions: { canCreateSkills: true } }), { createdByAgentId: holder.id });
+    expect(await storedSkillSetting(byAgent.id)).toBe(true);
+    const byBoard = await lifecycle.requestHire(companyId, hireInput({ permissions: { canCreateSkills: true } }));
+    expect(await storedSkillSetting(byBoard.id)).toBe(true);
+  });
+
+  it("denies an agent's configuration write that turns skill writes on", async () => {
+    const companyId = await seedCompany();
+    const service = agentService(db);
+    const actor = await seedAgent(companyId);
+    const patch = { permissions: { canCreateSkills: true } };
+
+    await expect(service.update(actor.id, patch as never, { recordRevision: { createdByAgentId: actor.id, source: "rollback" } }))
+      .rejects.toMatchObject({ status: 403, message: "Missing permission: skills:create" });
+    expect(await storedSkillSetting(actor.id)).toBeUndefined();
+
+    await service.update(actor.id, patch as never);
+    expect(await storedSkillSetting(actor.id)).toBe(true);
+  });
+
+  it("does not let a resubmitted hire payload turn skill writes on at activation", async () => {
+    const companyId = await seedCompany();
+    const pending = await createAgentLifecycle(db).requestHire(companyId, hireInput({ status: "pending_approval" }));
+    const approvalSvc = approvalService(db);
+    const approval = await approvalSvc.create(companyId, {
+      type: "hire_agent", requestedByAgentId: null, requestedByUserId: "board-user", status: "pending",
+      payload: { agentId: pending.id, permissions: { canCreateSkills: true } },
+      decisionNote: null, decidedByUserId: null, decidedAt: null, updatedAt: new Date(),
+    });
+
+    await approvalSvc.approve(approval.id, "board-user", "approved");
+
+    expect(await storedSkillSetting(pending.id)).toBe(false);
+  });
+
+  it("stops an automatic source sync once the agent who set it up may not write skills", async () => {
+    const companyId = await seedCompany();
+    const denied = await seedAgent(companyId);
+    const allowed = await seedAgent(companyId, { canCreateSkills: true });
+    const authorize = async (refreshAgentId: string) => (await skillSourceSetupContext(db, {
+      companyId, refreshUserId: null, refreshAgentId, refreshLocalTrusted: true,
+      refreshGrantId: randomUUID(), connectionId: randomUUID(),
+    })).authorize("skills.update", {});
+
+    await expect(authorize(denied.id)).rejects.toMatchObject({ status: 403 });
+    await expect(authorize(allowed.id)).resolves.toBeUndefined();
+  });
+});

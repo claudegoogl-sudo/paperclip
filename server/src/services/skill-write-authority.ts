@@ -1,0 +1,28 @@
+import { and, eq } from "drizzle-orm";
+import { agents, principalPermissionGrants, type Db } from "@paperclipai/db";
+import { forbidden } from "../errors.js";
+import { normalizeAgentPermissions } from "../lib/agent-permissions.js";
+
+/**
+ * Skill-write authority is passed on only by an agent that holds it. Without this
+ * an agent with hiring, permission or configuration rights could hire, import or
+ * roll back its way around the default-deny on company skill writes.
+ */
+export async function agentHoldsSkillWrite(db: Db, companyId: string, agentId: string): Promise<boolean> {
+  const [agent] = await db.select({ role: agents.role, permissions: agents.permissions }).from(agents)
+    .where(and(eq(agents.companyId, companyId), eq(agents.id, agentId)));
+  if (!agent) return false;
+  if (normalizeAgentPermissions(agent.permissions, { role: agent.role }).canCreateSkills) return true;
+  const [grant] = await db.select({ id: principalPermissionGrants.id }).from(principalPermissionGrants).where(and(
+    eq(principalPermissionGrants.companyId, companyId), eq(principalPermissionGrants.principalType, "agent"),
+    eq(principalPermissionGrants.principalId, agentId), eq(principalPermissionGrants.permissionKey, "skills:create")));
+  return Boolean(grant);
+}
+
+export function skillWriteHandOverDenied() {
+  return forbidden("Missing permission: skills:create", {
+    code: "skill_permission_missing",
+    permission: "skills:create",
+    reason: "Only an actor that can write company skills may turn this on for an agent.",
+  });
+}

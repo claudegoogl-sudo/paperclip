@@ -123,6 +123,7 @@ import {
 } from "./native-runtime/provider-profile.js";
 import { managedAgentProfileService } from "./managed-agent-profiles.js";
 import { CEO_HIRING_DENIAL_KEY, ceoHiringDenial } from "../lib/agent-permissions.js";
+import { agentHoldsSkillWrite } from "./skill-write-authority.js";
 import { remoteAgentProfileService } from "./remote-agent-profiles.js";
 
 const EXPORT_READ_CONCURRENCY = 8;
@@ -5313,9 +5314,12 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
       await access.setPrincipalPermission(companyId, "agent", agent.id, "agents:create", false, null);
       return updated;
     };
+    const actorMayGrantSkillWrite = !actorAgentId || Boolean(actorAgentCompanyId
+      && await agentHoldsSkillWrite(db, actorAgentCompanyId, actorAgentId));
     const importedGrants = (agent: { role: string }, manifestAgent: { permissions?: unknown; permissionGrants?: PortableAgentPermissionGrant[] }) =>
       (manifestAgent.permissionGrants ?? []).filter(grant =>
-        !(agent.role === "ceo" && grant.permissionKey === "agents:create" && ceoHiringDenial(manifestAgent.permissions)));
+        !(agent.role === "ceo" && grant.permissionKey === "agents:create" && ceoHiringDenial(manifestAgent.permissions))
+        && !(grant.permissionKey === "skills:create" && !actorMayGrantSkillWrite));
     const mode = resolveImportMode(options);
     const plan = await buildPreview(input, options);
     if (plan.preview.errors.length > 0) {

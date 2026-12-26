@@ -22,7 +22,9 @@ set.
 ## Permission Model
 
 - Company skill reads: any same-company actor
-- Company skill mutations: open to same-company actors by default. Missing `skills:create` grants and `canCreateSkills` settings do not deny ordinary skill work; only an explicit company skill policy restriction does. Core safety and company-boundary checks always remain enforced.
+- Company skill mutations by agents: default-deny. You need a `skills:create` grant or `canCreateSkills: true` (on by default only for the `ceo` and `cto` roles). This covers create, import, install, edit, delete and skill test runs. A `403 Missing permission: skills:create` is final: do not look for another route. Ask your manager or a board user for the permission.
+- You can turn skill writing on for another agent (hire, permissions, import) only when you hold it yourself.
+- Company skill mutations by board users: open by default; an explicit company skill policy restriction can deny them. Core safety and company-boundary checks always remain enforced.
 - Agent skill assignment: same permission model as updating that agent
 - Team installs continue to require `agents:create` because they import or create agents in addition to attaching skills.
 
