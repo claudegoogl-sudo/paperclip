@@ -1,11 +1,14 @@
 import { LOW_TRUST_REVIEW_PRESET, type PermissionKey } from "@paperclipai/shared";
 
-/** Direct grants for newly activated standard agents. Existing agents are not backfilled. */
+/**
+ * Direct grants for newly activated standard agents. Existing agents are not backfilled.
+ * `skills:create` is deliberately absent: it authorizes every company-skill write
+ * (import, install, edit, delete), so it is granted explicitly, never by default.
+ */
 export const NEW_STANDARD_AGENT_DEFAULT_GRANT_KEYS = [
   "agents:read",
   "agents:configure",
   "agents:suggest-changes",
-  "skills:create",
   "skills:suggest-changes",
   "tools:manage_connections",
   "tools:manage_profiles",
@@ -67,6 +70,13 @@ export function permissionsImplyLowTrust(permissions: unknown): boolean {
  */
 export type AgentPermissionsContext = "create" | "stored";
 
+/** Roles that own skill governance and keep skill authoring by default. */
+export const SKILL_GOVERNANCE_ROLES: readonly string[] = ["ceo", "cto"];
+
+export function roleOwnsSkillGovernance(role: string | null | undefined): boolean {
+  return typeof role === "string" && SKILL_GOVERNANCE_ROLES.includes(role.trim().toLowerCase());
+}
+
 export function defaultAgentPermissions(
   options?: { lowTrust?: boolean; context?: AgentPermissionsContext; role?: string | null },
 ): NormalizedAgentPermissions {
@@ -74,7 +84,10 @@ export function defaultAgentPermissions(
     // A CEO row without a recorded hiring restriction keeps its legacy hiring
     // authority, so reads report what enforcement allows.
     canCreateAgents: (options?.context === "create" || options?.role === "ceo") && options?.lowTrust !== true,
-    canCreateSkills: true,
+    // Default-deny: company-skill writes are an instruction-injection surface
+    // (a skill an agent writes can be attached to itself). Only the skill
+    // governance roles default on, and never a low-trust agent.
+    canCreateSkills: options?.lowTrust !== true && roleOwnsSkillGovernance(options?.role),
   };
 }
 

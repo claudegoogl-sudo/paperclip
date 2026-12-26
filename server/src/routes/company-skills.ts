@@ -66,6 +66,7 @@ import { getTelemetryClient } from "../telemetry.js";
 import {
   companySkillPolicyService,
   normalizeSkillPolicySourceType,
+  agentLacksSkillWritePermission,
   type SkillPolicyPrincipal,
 } from "../services/company-skill-policy.js";
 import { authorizationDeniedDetails, type AuthorizationActor } from "../services/authorization.js";
@@ -267,10 +268,24 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
         reason: "platform_invariant",
       });
     }
+    const principal = await skillPolicyPrincipal(req, companyId, database);
+    // Default-deny for agent keys: a missing grant or an unconsented
+    // skills:suggest-changes grant is tolerated for board users (company policy
+    // governs them), but an agent needs a skills:create grant (allowed above) or
+    // an explicit permissions.canCreateSkills=true. An unmaterialized company
+    // skill policy is open by default and must not grant it. Built-in managed
+    // agents keep their own mutation gate.
+    if (!platformDecision.allowed && req.actor.type === "agent" && agentLacksSkillWritePermission(principal)) {
+      throw forbidden("Missing permission: skills:create", {
+        code: "skill_permission_missing",
+        reason: platformDecision.reason,
+        permission: "skills:create",
+      });
+    }
     const resolvedResource = typeof resource === "function" ? await resource() : await resource;
     const policyDecision = await companySkillPolicyService(database).evaluate({
       companyId,
-      principal: await skillPolicyPrincipal(req, companyId, database),
+      principal,
       action,
       resource: resolvedResource,
     });

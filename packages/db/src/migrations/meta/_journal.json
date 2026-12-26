@@ -3823,6 +3823,13 @@
       "when": 1794402758305,
       "tag": "0726_tool_mcp_app_views_run_fk_index",
       "breakpoints": true
+    },
+    {
+      "idx": 727,
+      "version": "7",
+      "when": 1794406358305,
+      "tag": "0727_agents_skill_create_default_deny",
+      "breakpoints": true
     }
   ]
 }

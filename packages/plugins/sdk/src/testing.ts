@@ -2376,7 +2376,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
             pausedAt: null,
             permissions: {
               canCreateAgents: Boolean(declaration.permissions?.canCreateAgents),
-              canCreateSkills: declaration.permissions?.canCreateSkills !== false,
+              canCreateSkills: declaration.permissions?.canCreateSkills === true,
             },
             lastHeartbeatAt: null,
             metadata: managedAgentMetadata(agentKey),
@@ -2417,7 +2417,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
               pausedAt: null,
               permissions: {
                 canCreateAgents: Boolean(declaration.permissions?.canCreateAgents),
-                canCreateSkills: declaration.permissions?.canCreateSkills !== false,
+                canCreateSkills: declaration.permissions?.canCreateSkills === true,
               },
               lastHeartbeatAt: null,
               metadata: managedAgentMetadata(agentKey),
@@ -2441,7 +2441,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
             budgetMonthlyCents: declaration.budgetMonthlyCents ?? 0,
             permissions: {
               canCreateAgents: Boolean(declaration.permissions?.canCreateAgents),
-              canCreateSkills: declaration.permissions?.canCreateSkills !== false,
+              canCreateSkills: declaration.permissions?.canCreateSkills === true,
             },
             metadata: managedAgentMetadata(agentKey, resolved.agent.metadata),
             updatedAt: new Date(),
