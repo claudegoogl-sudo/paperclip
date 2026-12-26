@@ -723,11 +723,13 @@ Required Paperclip runtime skills (heartbeat, etc.) remain server-enforced and
 are added on top of whatever the desired set names.
 
 Company skill mutations (`skills install`, `skills import`, `skills create`, and
-`skills scan-projects`) are open to same-company actors by default. Missing
-`skills:create` grants and `canCreateSkills` settings do not deny these commands;
-only an explicit company skill policy restriction does. Core safety and company
-boundary checks still apply, and `agents:create` remains required when a command
-also creates agents.
+`skills scan-projects`) are open to same-company board users by default; an
+explicit company skill policy restriction can still deny them. Agent keys are
+default-deny: an agent needs a `skills:create` grant or an explicit
+`canCreateSkills: true` permission (default on only for the `ceo` and `cto`
+roles), otherwise the API answers 403 `Missing permission: skills:create`.
+Core safety and company boundary checks still apply, and `agents:create`
+remains required when a command also creates agents.
 
 ### Catalog (app-shipped skills)
 
