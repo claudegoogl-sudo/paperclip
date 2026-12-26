@@ -101,6 +101,7 @@ export async function prepareAgentConfiguration(db: Db, existing: AgentConfigura
     normalizedPatch.permissions = normalizeAgentPermissions(
       denial && (incoming as Record<string, unknown> | null)?.canCreateAgents !== true
         ? { ...(incoming as Record<string, unknown>), [CEO_HIRING_DENIAL_KEY]: denial } : incoming,
+      { role: (data as { role?: string | null }).role ?? existing.role },
     );
   }
   if (

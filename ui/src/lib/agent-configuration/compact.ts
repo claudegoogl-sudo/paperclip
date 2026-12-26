@@ -14,7 +14,7 @@ export function compactAgentConfiguration(document: AgentConfigurationDocument):
   }
   if (spec.budgetMonthlyCents === 0) delete spec.budgetMonthlyCents;
   if (spec.permissions) {
-    const defaults = { canCreateAgents: false, canCreateSkills: true, canAssignTasks: false, trustPreset: "standard" };
+    const defaults = { canCreateAgents: false, canCreateSkills: false, canAssignTasks: false, trustPreset: "standard" };
     spec.permissions = Object.fromEntries(Object.entries(spec.permissions).filter(([key, value]) =>
       value !== defaults[key as keyof typeof defaults] && nonempty(value)));
     if (!Object.keys(spec.permissions).length) delete spec.permissions;

@@ -714,6 +714,8 @@ describe("company skill mutation permissions", () => {
       type: "agent",
       id: agentId,
       role: "engineer",
+      // Effective permissions.canCreateSkills; tests of the default-deny gate override this.
+      canCreateSkills: true,
     }));
     mockCompanySkillPolicyService.evaluate.mockImplementation(async (input) => ({
       allowed: true,
@@ -1518,24 +1520,76 @@ describe("company skill mutation permissions", () => {
     });
   });
 
-  it("allows same-company agents without skill change grants when no explicit policy exists", async () => {
+  it("denies same-company agents without skill change grants and without canCreateSkills, even with no explicit policy", async () => {
     mockAccessService.decide.mockResolvedValue(denySkillChangeDecision());
-    mockAgentService.getById.mockResolvedValue({
-      id: "55555555-5555-4555-8555-555555555555",
-      companyId: "company-1",
-      permissions: { canCreateSkills: false },
-    });
+    mockCompanySkillPolicyService.resolveAgentPrincipal.mockImplementation(async (_companyId, agentId) => ({
+      type: "agent", id: agentId, role: "engineer", canCreateSkills: false,
+    }));
+
+    const res = await request(await createApp(assignedAgentActor()))
+      .post("/api/companies/company-1/skills/import")
+      .send({ source: "https://github.com/vercel-labs/agent-browser" });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+    expect(res.body.error).toBe("Missing permission: skills:create");
+    expect(res.body.code).toBe("skill_permission_missing");
+    expect(mockAccessService.hasPermission).not.toHaveBeenCalledWith("company-1", "agent", "55555555-5555-4555-8555-555555555555", "agents:create");
+    expect(mockCompanySkillPolicyService.evaluate).not.toHaveBeenCalled();
+    expect(mockCompanySkillService.importFromSource).not.toHaveBeenCalled();
+  });
+
+  it("denies a skill-less agent on every route behind assertCanMutateCompanySkills", async () => {
+    mockAccessService.decide.mockResolvedValue(denySkillChangeDecision());
+    mockCompanySkillPolicyService.resolveAgentPrincipal.mockImplementation(async (_companyId, agentId) => ({
+      type: "agent", id: agentId, role: "qa", canCreateSkills: false,
+    }));
+    const app = await createApp(assignedAgentActor());
+    const c = "/api/companies/company-1";
+    const attempts = [
+      request(app).post(`${c}/skills/import`).send({ source: "https://github.com/vercel-labs/agent-browser" }),
+      request(app).post(`${c}/skills/install-catalog`).send({ catalogSkillId: "paperclipai:bundled:software-development:review" }),
+      request(app).post(`${c}/skills`).send({ name: "Injected", slug: "injected", markdown: "# x" }),
+      request(app).patch(`${c}/skills/skill-1`).send({ description: "rewritten" }),
+      request(app).patch(`${c}/skills/skill-1/files`).send({ path: "SKILL.md", content: "# rewritten" }),
+      request(app).delete(`${c}/skills/skill-1/files`).send({ path: "SKILL.md", target: "file" }),
+      request(app).delete(`${c}/skills/skill-1`),
+      request(app).post(`${c}/skills/skill-1/install-update`).send({}),
+      request(app).post(`${c}/skills/skill-1/reset`).send({}),
+      request(app).post(`${c}/skills/skill-1/rename`).send({ name: "x" }),
+      request(app).post(`${c}/skills/scan-projects`).send({ mode: "preview", workspaceIds: ["11111111-1111-4111-8111-111111111111"] }),
+    ];
+    for (const pending of attempts) {
+      const res = await pending;
+      const label = `${res.request.method} ${res.request.url}`;
+      expect(res.status, `${label}: ${JSON.stringify(res.body)}`).toBe(403);
+      expect(res.body.code, label).toBe("skill_permission_missing");
+    }
+    expect(mockCompanySkillService.importFromSource).not.toHaveBeenCalled();
+    expect(mockCompanySkillService.installFromCatalog).not.toHaveBeenCalled();
+    expect(mockCompanySkillService.deleteSkill).not.toHaveBeenCalled();
+    expect(mockCompanySkillService.updateSkill).not.toHaveBeenCalled();
+  });
+
+  it("keeps read routes open for an agent without skill change permission", async () => {
+    mockAccessService.decide.mockResolvedValue(denySkillChangeDecision());
+    mockCompanySkillPolicyService.resolveAgentPrincipal.mockImplementation(async (_companyId, agentId) => ({
+      type: "agent", id: agentId, role: "engineer", canCreateSkills: false,
+    }));
+    const res = await request(await createApp(assignedAgentActor())).get("/api/companies/company-1/skills");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+  });
+
+  it("allows an agent with explicit canCreateSkills and no grant", async () => {
+    mockAccessService.decide.mockResolvedValue(denySkillChangeDecision());
+    mockCompanySkillPolicyService.resolveAgentPrincipal.mockImplementation(async (_companyId, agentId) => ({
+      type: "agent", id: agentId, role: "engineer", canCreateSkills: true,
+    }));
 
     const res = await request(await createApp(assignedAgentActor()))
       .post("/api/companies/company-1/skills/import")
       .send({ source: "https://github.com/vercel-labs/agent-browser" });
 
     expect(res.status, JSON.stringify(res.body)).toBe(201);
-    expect(mockAccessService.decide).toHaveBeenCalledWith(expect.objectContaining({
-      action: "skill_config:update",
-      resource: { type: "company", companyId: "company-1" },
-    }));
-    expect(mockAccessService.hasPermission).not.toHaveBeenCalledWith("company-1", "agent", "55555555-5555-4555-8555-555555555555", "agents:create");
     expect(mockCompanySkillService.importFromSource).toHaveBeenCalled();
   });
 
@@ -1895,33 +1949,26 @@ describe("company skill mutation permissions", () => {
     );
   });
 
-  it("allows same-company agents without either legacy skill grant", async () => {
+  it("denies same-company agents with empty permissions and neither legacy skill grant", async () => {
     mockAccessService.decide.mockResolvedValue(denySkillChangeDecision());
-    mockAgentService.getById.mockResolvedValue({
-      id: "55555555-5555-4555-8555-555555555555",
-      companyId: "company-1",
-      permissions: {},
-    });
+    mockCompanySkillPolicyService.resolveAgentPrincipal.mockImplementation(async (_companyId, agentId) => ({
+      type: "agent", id: agentId, role: "engineer", canCreateSkills: false,
+    }));
 
     const res = await request(await createApp(assignedAgentActor()))
       .post("/api/companies/company-1/skills/import")
       .send({ source: "https://github.com/vercel-labs/agent-browser" });
 
-    expect(res.status, JSON.stringify(res.body)).toBe(201);
-    expect(mockAccessService.decide).toHaveBeenCalledWith(expect.objectContaining({
-      action: "skill_config:update",
-      resource: { type: "company", companyId: "company-1" },
-    }));
-    expect(mockCompanySkillService.importFromSource).toHaveBeenCalled();
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+    expect(res.body.error).toBe("Missing permission: skills:create");
+    expect(mockCompanySkillService.importFromSource).not.toHaveBeenCalled();
   });
 
-  it("does not require unrelated agents:create grants for open-default skill mutations", async () => {
+  it("does not let an unrelated agents:create grant stand in for skills:create", async () => {
     mockAccessService.decide.mockResolvedValue(denySkillChangeDecision());
-    mockAgentService.getById.mockResolvedValue({
-      id: "agent-1",
-      companyId: "company-1",
-      permissions: { canCreateSkills: false },
-    });
+    mockCompanySkillPolicyService.resolveAgentPrincipal.mockImplementation(async (_companyId, agentId) => ({
+      type: "agent", id: agentId, role: "engineer", canCreateSkills: false,
+    }));
     mockAccessService.hasPermission.mockImplementation(async (
       _companyId: string,
       _principalType: string,
@@ -1939,13 +1986,13 @@ describe("company skill mutation permissions", () => {
       .post("/api/companies/company-1/skills/import")
       .send({ source: "https://github.com/vercel-labs/agent-browser" });
 
-    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
     expect(mockAccessService.decide).toHaveBeenCalledWith(expect.objectContaining({
       action: "skill_config:update",
       resource: { type: "company", companyId: "company-1" },
     }));
     expect(mockAccessService.hasPermission).not.toHaveBeenCalledWith("company-1", "agent", "agent-1", "agents:create");
-    expect(mockCompanySkillService.importFromSource).toHaveBeenCalled();
+    expect(mockCompanySkillService.importFromSource).not.toHaveBeenCalled();
   });
 
   it("routes skill test input CRUD through skills mutation permissions", async () => {

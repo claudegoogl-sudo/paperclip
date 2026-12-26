@@ -267,10 +267,29 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
         reason: "platform_invariant",
       });
     }
+    const principal = await skillPolicyPrincipal(req, companyId, database);
+    // Default-deny for agent keys: a missing grant is tolerated for board users
+    // (company policy governs them), but an agent with no skill grant at all
+    // needs an explicit permissions.canCreateSkills=true (a skills:create grant
+    // is already allowed above). An unmaterialized company policy is open by
+    // default and must not grant it. An agent holding skills:suggest-changes
+    // (deny_missing_consent) keeps its consent-gated path.
+    if (
+      !platformDecision.allowed
+      && req.actor.type === "agent"
+      && ["deny_no_grant", "deny_missing_grant"].includes(platformDecision.reason)
+      && principal.canCreateSkills !== true
+    ) {
+      throw forbidden("Missing permission: skills:create", {
+        code: "skill_permission_missing",
+        reason: platformDecision.reason,
+        permission: "skills:create",
+      });
+    }
     const resolvedResource = typeof resource === "function" ? await resource() : await resource;
     const policyDecision = await companySkillPolicyService(database).evaluate({
       companyId,
-      principal: await skillPolicyPrincipal(req, companyId, database),
+      principal,
       action,
       resource: resolvedResource,
     });

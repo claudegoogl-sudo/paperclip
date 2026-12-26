@@ -1695,7 +1695,7 @@ export function ConfigurationTab({
   }, [onSavingChange, isConfigSaving]);
 
   const canCreateAgents = Boolean(agent.permissions?.canCreateAgents);
-  const canCreateSkills = agent.permissions?.canCreateSkills !== false;
+  const canCreateSkills = agent.permissions?.canCreateSkills === true;
   const canAssignTasks = Boolean(agent.access?.canAssignTasks);
   const taskAssignSource = agent.access?.taskAssignSource ?? "none";
   const taskAssignLocked = agent.role === "ceo" || canCreateAgents;

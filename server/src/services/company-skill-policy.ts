@@ -14,11 +14,14 @@ import {
 } from "@paperclipai/shared";
 import { conflict, forbidden, notFound } from "../errors.js";
 import { logActivity, type LogActivityInput } from "./activity-log.js";
+import { normalizeAgentPermissions } from "../lib/agent-permissions.js";
 
 export type SkillPolicyPrincipal = {
   type: "agent" | "board";
   id: string;
   role: string | null;
+  /** Agents only: effective `permissions.canCreateSkills` (missing value = role default, off for most roles). */
+  canCreateSkills?: boolean;
 };
 
 const OPEN_DEFAULT_POLICY: EffectiveSkillPolicy = {
@@ -124,7 +127,7 @@ export function companySkillPolicyService(db: Db) {
 
   async function resolveAgentPrincipal(companyId: string, agentId: string): Promise<SkillPolicyPrincipal> {
     const agent = await db
-      .select({ id: agents.id, companyId: agents.companyId, role: agents.role })
+      .select({ id: agents.id, companyId: agents.companyId, role: agents.role, permissions: agents.permissions })
       .from(agents)
       .where(eq(agents.id, agentId))
       .then((rows) => rows[0] ?? null);
@@ -134,7 +137,12 @@ export function companySkillPolicyService(db: Db) {
         code: "skill_company_boundary_denied",
       });
     }
-    return { type: "agent", id: agent.id, role: agent.role };
+    return {
+      type: "agent",
+      id: agent.id,
+      role: agent.role,
+      canCreateSkills: normalizeAgentPermissions(agent.permissions, { role: agent.role }).canCreateSkills,
+    };
   }
 
   async function hasLegacyBroadMutationGrant(companyId: string, principal: SkillPolicyPrincipal) {

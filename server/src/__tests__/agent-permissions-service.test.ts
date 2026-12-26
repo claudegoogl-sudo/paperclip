@@ -85,9 +85,16 @@ describe("agent permissions service", () => {
     ).toBe(true);
   });
 
-  it("enables skill creation by default", () => {
-    expect(defaultAgentPermissions().canCreateSkills).toBe(true);
-    expect(defaultAgentPermissions({ lowTrust: true, context: "create" }).canCreateSkills).toBe(true);
+  it("denies skill creation by default except for skill governance roles", () => {
+    expect(defaultAgentPermissions().canCreateSkills).toBe(false);
+    expect(defaultAgentPermissions({ lowTrust: true, context: "create" }).canCreateSkills).toBe(false);
+    for (const role of ["engineer", "designer", "qa", "general", "pm", "researcher", null]) {
+      expect(defaultAgentPermissions({ context: "create", role }).canCreateSkills, String(role)).toBe(false);
+    }
+    for (const role of ["ceo", "cto", "CTO"]) {
+      expect(defaultAgentPermissions({ context: "create", role }).canCreateSkills, role).toBe(true);
+    }
+    expect(defaultAgentPermissions({ context: "create", role: "cto", lowTrust: true }).canCreateSkills).toBe(false);
   });
 
   it("preserves explicit canCreateAgents overrides in both contexts", () => {
@@ -101,10 +108,17 @@ describe("agent permissions service", () => {
     ).toBe(true);
   });
 
-  it("defaults missing skill creation permission to true and preserves explicit false", () => {
-    expect(normalizeAgentPermissions({}).canCreateSkills).toBe(true);
+  it("fails closed on a missing skill creation permission and preserves explicit values", () => {
+    expect(normalizeAgentPermissions({}).canCreateSkills).toBe(false);
+    expect(normalizeAgentPermissions({}, { role: "engineer" }).canCreateSkills).toBe(false);
+    expect(normalizeAgentPermissions({}, { context: "create", role: "engineer" }).canCreateSkills).toBe(false);
+    expect(normalizeAgentPermissions(null, { role: "qa" }).canCreateSkills).toBe(false);
+    expect(normalizeAgentPermissions({}, { role: "ceo" }).canCreateSkills).toBe(true);
+    expect(normalizeAgentPermissions({}, { role: "cto" }).canCreateSkills).toBe(true);
     expect(normalizeAgentPermissions({ canCreateSkills: false }).canCreateSkills).toBe(false);
+    expect(normalizeAgentPermissions({ canCreateSkills: false }, { role: "cto" }).canCreateSkills).toBe(false);
     expect(normalizeAgentPermissions({ canCreateSkills: true }).canCreateSkills).toBe(true);
+    expect(normalizeAgentPermissions({ canCreateSkills: true }, { role: "engineer" }).canCreateSkills).toBe(true);
   });
 
   it("leaves omitted canCreateAgents undefined at the schema layer", () => {
@@ -113,8 +127,9 @@ describe("agent permissions service", () => {
     expect(agentPermissionsSchema.parse({ canCreateAgents: true }).canCreateAgents).toBe(true);
   });
 
-  it("validates skill creation permission with a default-on value", () => {
-    expect(agentPermissionsSchema.parse({ canCreateAgents: false }).canCreateSkills).toBe(true);
+  it("validates skill creation permission without injecting a default-on value", () => {
+    expect(agentPermissionsSchema.parse({ canCreateAgents: false }).canCreateSkills).toBeUndefined();
+    expect(agentPermissionsSchema.parse({}).canCreateSkills).toBeUndefined();
     expect(agentPermissionsSchema.parse({ canCreateAgents: false, canCreateSkills: false }).canCreateSkills).toBe(false);
     expect(updateAgentPermissionsSchema.parse({
       canCreateAgents: false,

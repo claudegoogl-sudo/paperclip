@@ -17,7 +17,9 @@ export const agentPermissionsSchema = z.object({
   // No schema default: the server derives the default (enabled unless the
   // permissions record marks the agent low-trust) when the field is omitted.
   canCreateAgents: z.boolean().optional(),
-  canCreateSkills: z.boolean().optional().default(true),
+  // No schema default: the server derives the default (off unless the role owns
+  // skill governance) so an omitted field can never turn skill authoring on.
+  canCreateSkills: z.boolean().optional(),
   trustPreset: trustPresetSchema.optional(),
   authorizationPolicy: trustAuthorizationPolicySchema.optional(),
   interactions: agentInteractionPermissionsSchema.optional(),
