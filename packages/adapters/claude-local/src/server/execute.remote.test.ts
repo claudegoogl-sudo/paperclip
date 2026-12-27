@@ -550,6 +550,7 @@ describe("claude remote execution", () => {
     const managedRemoteWorkspace = "/remote/workspace/.paperclip-runtime/runs/run-ssh-resume/workspace";
     await mkdir(workspaceDir, { recursive: true });
 
+    const dbgLogs: string[] = [];
     await execute({
       runId: "run-ssh-resume",
       agent: {
@@ -604,8 +605,10 @@ describe("claude remote execution", () => {
           strictHostKeyChecking: true,
         },
       },
-      onLog: async () => {},
+      onLog: async (_stream: string, chunk: string) => { dbgLogs.push(chunk); },
     });
+
+    expect(dbgLogs.join("").split("\n").filter((line) => line.includes("prompt bundle")).join(" | ")).toBe("DEBUG-KEY");
 
     expect(runChildProcess.mock.calls.filter(call => !call[2].includes("--version"))).toHaveLength(1);
     const call = runChildProcess.mock.calls.find(call => !call[2].includes("--version")) as unknown as [string, string, string[]] | undefined;
