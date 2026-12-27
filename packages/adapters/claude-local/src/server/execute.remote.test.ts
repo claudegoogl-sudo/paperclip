@@ -566,11 +566,11 @@ describe("claude remote execution", () => {
           cwd: managedRemoteWorkspace,
           // Stored sessions must carry a prompt-bundle pin to be resume-eligible
           // (see the missing-pin bust in execute.ts). This is the bundle key for
-          // an empty adapterConfig as of the v2026.1207.0 merge: no instructions,
+          // an empty adapterConfig as of the PLA-15391 skill reference edit: no instructions,
           // no configured skills, but the operational skill is always mounted for
           // legacy adapters (upstream's resolveLegacyPaperclipDesiredSkillNames)
           // and its library manifest participates in the bundle hash.
-          promptBundleKey: "837677e888c0f9bdfdc9afb9ed0ca94d365ee31872db77510915a163212d3c20",
+          promptBundleKey: "22ab12eec1096ec77ce430a548893ee0eb813389bc577e2c0328454be8c254ef",
           remoteExecution: {
             transport: "ssh",
             host: "127.0.0.1",
@@ -853,7 +853,7 @@ describe("claude remote execution", () => {
       },
       runtime: {
         sessionId: "12345678-1234-4abc-9def-123456789012",
-        sessionParams: { sessionId: "12345678-1234-4abc-9def-123456789012", cwd: workspaceDir, promptBundleKey: "837677e888c0f9bdfdc9afb9ed0ca94d365ee31872db77510915a163212d3c20" },
+        sessionParams: { sessionId: "12345678-1234-4abc-9def-123456789012", cwd: workspaceDir, promptBundleKey: "22ab12eec1096ec77ce430a548893ee0eb813389bc577e2c0328454be8c254ef" },
         sessionDisplayId: "12345678-1234-4abc-9def-123456789012",
         taskKey: null,
       },
