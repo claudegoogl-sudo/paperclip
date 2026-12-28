@@ -40,6 +40,9 @@ type HeartbeatRun = typeof heartbeatRuns.$inferSelect;
 
 export type RunSlotRequest = { attachSetupRequest: boolean; retryRefused: boolean };
 
+type IssueRow = { id: string; status: string; priority: string | null; updatedAt: Date; executionRunId: string | null;
+  createdByUserId: string | null };
+
 type HandOutRequest = RunSlotRequest & {
   /** Agents whose caller asked for the hand-out; a refusal for lack of a slot is recorded for them. */
   requested: ReadonlySet<string>;
@@ -81,7 +84,7 @@ export function runSlotCandidate(agent: Pick<AgentRow, "id" | "companyId">, fact
   input: { runningCount: number; justEnded: boolean; now: Date }): RunSlotCandidate {
   const ready = facts.filter(run => run.readinessRank < 3);
   const oldest = (runs: readonly QueuedRunDispatchFacts[]) => Math.min(...runs.map(run => run.createdAt.getTime()));
-  const aged = ready.filter(run => hasQueuedRunAged(run, input.now));
+  const aged = ready.filter(run => !run.shareDeferred && hasQueuedRunAged(run, input.now));
   return {
     agentId: agent.id,
     companyId: agent.companyId,
@@ -127,6 +130,8 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
   getCutoff: () => Promise<Date | null>;
   listQueuedRuns: (agentId: string, cutoff: Date | null) => Promise<R[]>;
   listDependencyReadiness: (companyId: string, runs: R[]) => Promise<Map<string, { isDependencyReady: boolean }>>;
+  /** What the agent's own pass knows about refused claims of this run. */
+  claimRefusal: (run: R, issueById: Map<string, IssueRow>) => { backedOff: boolean; shareDeferred: boolean };
   track: (promise: Promise<unknown>) => void;
 }) {
   const queuedIn = (cutoff: Date | null) => and(
@@ -202,13 +207,20 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
           return typeof issueId === "string" && issueId ? [issueId] : [];
         }))];
         const issueRows = issueIds.length
-          ? await db.select({ id: issues.id, status: issues.status, priority: issues.priority,
-            createdByUserId: issues.createdByUserId }).from(issues)
+          ? await db.select({ id: issues.id, status: issues.status, priority: issues.priority, updatedAt: issues.updatedAt,
+            executionRunId: issues.executionRunId, createdByUserId: issues.createdByUserId }).from(issues)
             .where(and(eq(issues.companyId, agent.companyId), inArray(issues.id, issueIds)))
           : [];
-        const { facts } = await queuedRunDispatchFacts(db, { agent, queuedRuns, dependencyReadiness,
-          issueById: new Map(issueRows.map(row => [row.id, row])), now, checkPersonOrigin: true });
-        candidates.push(runSlotCandidate(agent, facts, { runningCount, justEnded: agent.id === endedAgentId, now }));
+        const issueById = new Map(issueRows.map(row => [row.id, row]));
+        const { facts } = await queuedRunDispatchFacts(db, { agent, queuedRuns, dependencyReadiness, issueById, now,
+          checkPersonOrigin: true });
+        // A run whose claim is backed off cannot lift its agent's rank: it ranks as not ready.
+        const ranked = facts.map(entry => {
+          const refusal = deps.claimRefusal(entry.run, issueById);
+          return { ...entry, shareDeferred: refusal.shareDeferred,
+            readinessRank: refusal.backedOff ? 3 : entry.readinessRank };
+        });
+        candidates.push(runSlotCandidate(agent, ranked, { runningCount, justEnded: agent.id === endedAgentId, now }));
       } catch (err) {
         onError(agent.id, err);
       }

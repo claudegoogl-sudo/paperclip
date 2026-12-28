@@ -2587,6 +2587,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     getCutoff: getWorktreeExecutionCutoff,
     listQueuedRuns: (agentId, cutoff) => listQueuedRunCandidates(agentId, cutoff),
     listDependencyReadiness: (companyId, runs) => listQueuedRunDependencyReadiness(companyId, runs),
+    claimRefusal: (run, issueById) => {
+      const backedOff = claimBackedOff(run.id, new Date(), queuedRunTaskStamp(run, issueById));
+      return { backedOff, shareDeferred: backedOff || declinedAgedClaimAt.has(run.id) };
+    },
     track: (promise) => {
       activeRunExecutionPromises.add(promise);
       void promise.finally(() => activeRunExecutionPromises.delete(promise)).catch(() => undefined);

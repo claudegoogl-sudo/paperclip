@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Db } from "@paperclipai/db";
-import { createRunSlotHandOut, pickRunSlotCandidate, rankRunSlotCandidates, type RunSlotCandidate } from "./run-slot-handout.js";
+import { createRunSlotHandOut, pickRunSlotCandidate, rankRunSlotCandidates, runSlotCandidate,
+  type RunSlotCandidate } from "./run-slot-handout.js";
 
 const candidate = (agentId: string, values: Partial<RunSlotCandidate> = {}): RunSlotCandidate =>
   ({ agentId, companyId: "company", personWaiting: false, tier: 0, oldestQueuedAt: 1_000, agedSince: null, ...values });
@@ -15,6 +16,20 @@ describe("run slot rank", () => {
       candidate("person-busy", { personWaiting: true, tier: 2 }),
     ]);
     expect(ranked.map(entry => entry.agentId)).toEqual(["person-busy", "idle-older", "idle-newer", "ended", "busy"]);
+  });
+
+  it("lifts no rank for a run that is not ready, and keeps a deferred one out of the aged share", () => {
+    const now = new Date(10 * 60 * 60_000);
+    const run = (values: object) => ({ id: "run", createdAt: new Date(0), wakeReason: null, requestedByUser: false,
+      sourceEndedAt: null, readinessRank: 0, priorityRank: 2, personTask: true, ...values });
+    const input = { runningCount: 0, justEnded: false, now };
+    const agent = { id: "agent", companyId: "company" };
+
+    expect(runSlotCandidate(agent, [run({ readinessRank: 3 })], input))
+      .toMatchObject({ personWaiting: false, tier: 3, agedSince: null });
+    expect(runSlotCandidate(agent, [run({ shareDeferred: true })], input))
+      .toMatchObject({ personWaiting: true, tier: 0, agedSince: null });
+    expect(runSlotCandidate(agent, [run({})], input)).toMatchObject({ agedSince: 0 });
   });
 
   it("gives the fourth hand-out to the oldest aged run", () => {
@@ -49,6 +64,7 @@ function handOutDeps(overrides: Partial<Parameters<typeof createRunSlotHandOut>[
     getCutoff: async () => null,
     listQueuedRuns: async () => [],
     listDependencyReadiness: async () => new Map(),
+    claimRefusal: () => ({ backedOff: false, shareDeferred: false }),
     track: () => undefined,
     ...overrides,
   };
