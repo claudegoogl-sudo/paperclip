@@ -5,6 +5,7 @@ import request from "supertest";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  agents,
   authUsers,
   companies,
   companyMemberships,
@@ -12,6 +13,7 @@ import {
   instanceUserRoles,
   invites,
   principalPermissionGrants,
+  routines,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -20,6 +22,9 @@ import {
 import { registerActorContext } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { accessRoutes } from "../routes/access.js";
+import { issueRoutes } from "../routes/issues.js";
+import { routineRoutes } from "../routes/routines.js";
+import { secretRoutes } from "../routes/secrets.js";
 import { accessService } from "../services/access.js";
 import { boardAuthService } from "../services/board-auth.js";
 import { caseHandoffActorContext, restoreCaseHandoffActor } from "../services/case-handoff-authority.js";
@@ -273,6 +278,102 @@ describeEmbeddedPostgres("restricted board API keys and instance-admin authority
       access.canUser(otherCompanyId, { ...actor, keyCompanyId: companyId }, "joins:approve"),
     ).resolves.toBe(false);
   });
+});
+
+// The other side of the rule: the narrow keys that host tools hold must keep
+// working through their user's company membership alone.
+describeEmbeddedPostgres("restricted board API keys keep company member routes", () => {
+  let db!: ReturnType<typeof createDb>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-restricted-board-key-member-");
+    db = createDb(tempDb.connectionString);
+  }, 60_000);
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  it.each([
+    { role: "operator", companyBound: true },
+    { role: "operator", companyBound: false },
+    { role: "owner", companyBound: true },
+    { role: "owner", companyBound: false },
+  ])(
+    "a locked-profile key (company bound: $companyBound) of an $role passes routine PATCH, assigned issue create and secret list",
+    async ({ role, companyBound }) => {
+      const companyId = randomUUID();
+      const userId = randomUUID();
+      const agentId = randomUUID();
+      const routineId = randomUUID();
+      const now = new Date();
+      await db.insert(authUsers).values({
+        id: userId,
+        name: userId,
+        email: `${userId}@example.com`,
+        emailVerified: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.insert(companies).values({
+        id: companyId,
+        name: "Member routes",
+        issuePrefix: `M${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+        requireBoardApprovalForNewAgents: false,
+      });
+      await db.insert(companyMemberships).values({
+        companyId,
+        principalType: "user",
+        principalId: userId,
+        status: "active",
+        membershipRole: role,
+      });
+      await db.insert(instanceUserRoles).values({ userId, role: "instance_admin" });
+      await db.insert(agents).values({
+        id: agentId,
+        companyId,
+        name: "Assignee",
+        role: "engineer",
+        adapterType: "process",
+      });
+      await db.insert(routines).values({
+        id: routineId,
+        companyId,
+        assigneeAgentId: agentId,
+        title: "Paused routine",
+        status: "paused",
+      });
+      const key = await boardAuthService(db).createNamedBoardApiKey({
+        userId,
+        name: "tool-key",
+        scope: { kind: "standard" },
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        companyId: companyBound ? companyId : null,
+        lockedProfile: "tool",
+        scopes: null,
+      });
+      const app = express();
+      app.use(express.json());
+      registerActorContext(app, db, { deploymentMode: "authenticated" });
+      app.use("/api", routineRoutes(db));
+      app.use("/api", secretRoutes(db));
+      app.use("/api", issueRoutes(db, {} as never));
+      app.use(errorHandler);
+      const auth = { authorization: `Bearer ${key.token}` };
+
+      // Turning a routine on needs tasks:assign.
+      const patched = await request(app).patch(`/api/routines/${routineId}`).set(auth).send({ status: "active" });
+      expect([patched.status, patched.body.status]).toEqual([200, "active"]);
+      const created = await request(app)
+        .post(`/api/companies/${companyId}/issues`)
+        .set(auth)
+        .send({ title: "Assigned by a tool key", status: "backlog", assigneeAgentId: agentId });
+      expect([created.status, created.body.assigneeAgentId]).toEqual([201, agentId]);
+      const listed = await request(app).get(`/api/companies/${companyId}/secrets`).set(auth);
+      expect(listed.status).toBe(200);
+    },
+  );
 });
 
 describe("route authorization reads the request actor", () => {
