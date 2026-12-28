@@ -1214,8 +1214,15 @@ describeEmbeddedPostgres("issue recovery actions", () => {
       await db.update(issues).set({ responsibleUserId: "local-board" }).where(eq(issues.id, sourceIssueId));
       await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }).where(eq(agents.id, coderId));
       await seedHeartbeatRun({ companyId, agentId: coderId, runId: randomUUID() });
-      const repaired = await request(app).patch(`/api/issues/${sourceIssueId}`)
+      // The engine is an agent setting. A task override does not change it.
+      const ignored = await request(app).patch(`/api/issues/${sourceIssueId}`)
         .send({ comment: "Use the CLI installation", resume: true, assigneeAdapterOverrides: { adapterConfig: { engine: "cli" } } })
+        .expect(200);
+      expect(ignored.body.status).toBe("blocked");
+      await db.update(agents).set({ adapterConfig: { engine: "cli", model: "claude-sonnet-5-5" } })
+        .where(eq(agents.id, coderId));
+      const repaired = await request(app).patch(`/api/issues/${sourceIssueId}`)
+        .send({ comment: "Use the CLI installation", resume: true })
         .expect(200);
       expect(repaired.body.status).toBe("todo");
       await vi.waitFor(async () => {
