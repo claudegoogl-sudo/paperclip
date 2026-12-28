@@ -439,6 +439,7 @@ describe("plugin SDK test harness", () => {
         { agentKey: "helper", displayName: "Helper", role: "engineer" },
         { agentKey: "muted", displayName: "Muted", role: "ceo", permissions: { canCreateSkills: false } },
         { agentKey: "writer", displayName: "Writer", role: "engineer", permissions: { canCreateSkills: true } },
+        { agentKey: "bounded", displayName: "Bounded", role: "cto", permissions: { authorizationPolicy: { trustBoundary: {} } } },
       ],
     };
     const harness = createTestHarness({ manifest });
@@ -449,5 +450,6 @@ describe("plugin SDK test harness", () => {
     expect(await skillDefault("helper")).toBe(false);
     expect(await skillDefault("muted")).toBe(false);
     expect(await skillDefault("writer")).toBe(true);
+    expect(await skillDefault("bounded")).toBe(false);
   });
 });

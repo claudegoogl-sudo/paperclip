@@ -514,7 +514,16 @@ function managedAgentCanCreateSkills(declaration: { role?: string | null; permis
   const permissions = declaration.permissions;
   if (typeof permissions?.canCreateSkills === "boolean") return permissions.canCreateSkills;
   const role = declaration.role?.trim().toLowerCase();
-  return (role === "ceo" || role === "cto") && permissions?.trustPreset !== "low_trust_review";
+  return (role === "ceo" || role === "cto") && !isLowTrustDeclaration(permissions);
+}
+
+/** Same signals as the host's `permissionsImplyLowTrust`. */
+function isLowTrustDeclaration(permissions: Record<string, unknown> | null | undefined): boolean {
+  const record = (value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  const policy = record(permissions?.authorizationPolicy);
+  return [permissions?.trustPreset, policy?.trustPreset, record(permissions?.reviewPreset)?.id, record(policy?.reviewPreset)?.id]
+    .includes("low_trust_review") || record(policy?.trustBoundary) !== null;
 }
 
 /**
