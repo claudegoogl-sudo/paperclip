@@ -13,6 +13,7 @@ import {
 } from "@paperclipai/shared";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
 import { githubChatManagementService } from "./chat-github-management.js";
+import type { ConnectionManagementContext } from "./connection-management.js";
 import { chatChannelRoutes } from "../routes/chat-channels.js";
 import type { ChatChannelService } from "./chat-channels.js";
 import { errorHandler } from "../middleware/index.js";
@@ -104,6 +105,25 @@ const support = await getEmbeddedPostgresTestSupport();
     await db.delete(instanceUserRoles).where(eq(instanceUserRoles.userId, f.userId));
     await expect(f.save(f.configuration, 1)).rejects.toMatchObject({ status: 403 });
     expect((await db.select().from(chatGitHubConfigurations).where(eq(chatGitHubConfigurations.endpointId, f.endpoint.id)))[0].revision).toBe(1);
+  });
+
+  it("does not apply the instance-admin role for a restricted board key", async () => {
+    const f = await fixture();
+    await db.insert(instanceUserRoles).values({ userId: f.userId, role: "instance_admin" });
+    f.configuration.responsibleUserId = f.otherUserId;
+    const save = (restricted: boolean) => githubChatManagementService(db).saveConfiguration(
+      f.endpoint.id,
+      { configuration: f.configuration, expectedRevision: 0 },
+      f.userId,
+      {
+        actor: { type: "board", source: "board_key", userId: f.userId, companyIds: [f.company.id], ignoreInstanceAdmin: restricted || undefined },
+        audit: { actorType: "user", actorId: f.userId },
+        reauthorize: async () => {},
+      } as unknown as ConnectionManagementContext,
+    );
+    await expect(save(true)).rejects.toMatchObject({ status: 403 });
+    expect(await db.select().from(chatGitHubConfigurations).where(eq(chatGitHubConfigurations.endpointId, f.endpoint.id))).toEqual([]);
+    await expect(save(false)).resolves.toMatchObject({ revision: 1 });
   });
 
   it("does not borrow an admin role from another company", async () => {

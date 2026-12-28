@@ -54,6 +54,7 @@ import {
   issues,
   authUsers,
   companyMemberships,
+  instanceUserRoles,
   principalPermissionGrants,
   toolConnections,
   toolConnectionInstalls,
@@ -773,6 +774,34 @@ describe("AgentMail durable email pipeline", () => {
     await f.service.tick();
     expect((await f.service.publication(changed.id, f.companyId)).outcome).toBe("failed");
     expect(f.sends).toHaveLength(1);
+  });
+  it.each([true, false])("rechecks the instance-admin role of a queued send (restricted board key: %s)", async (restricted) => {
+    const f = await fixture();
+    const parent = await issueService(db).create(f.companyId, { title: "Parent", status: "todo", assigneeAgentId: f.agentId });
+    const input = emailSendSchema.parse({ endpointId: f.endpointId, parentIssueId: parent.id,
+      to: ["recipient@example.test"], subject: "Hello", text: "Send", idempotencyKey: randomUUID() });
+    const server = express();
+    server.use(express.json());
+    server.use((req, _res, next) => {
+      req.actor = { type: "board", source: "board_key", userId: "email-board", companyIds: [f.companyId],
+        memberships: [{ companyId: f.companyId, membershipRole: "operator", status: "active" }],
+        ignoreInstanceAdmin: restricted || undefined };
+      next();
+    });
+    server.use("/api", emailRoutes(db, f.service));
+    server.use(errorHandler);
+    await request(server).post(`/api/companies/${f.companyId}/email/send`).send(input).expect(202);
+    // The membership alone no longer allows writes when the queued mail is sent.
+    await db.update(companyMemberships).set({ membershipRole: "viewer" })
+      .where(and(eq(companyMemberships.companyId, f.companyId), eq(companyMemberships.principalId, "email-board")));
+    const [role] = await db.insert(instanceUserRoles).values({ userId: "email-board", role: "instance_admin" }).returning();
+    try {
+      await f.service.tick();
+      expect((await f.service.publication(input.idempotencyKey, f.companyId)).outcome).toBe(restricted ? "failed" : "sent");
+      expect(f.sends).toHaveLength(restricted ? 0 : 1);
+    } finally {
+      await db.delete(instanceUserRoles).where(eq(instanceUserRoles.id, role.id));
+    }
   });
   it("retries transient sends with the same key and stops beyond the idempotency window", async () => {
     const f = await fixture();
