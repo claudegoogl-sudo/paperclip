@@ -252,7 +252,7 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
     "resolveSessionBeforeForWakeup" | "hasResolvablePriorSessionWorkspaceForWake">,
   Pick<HeartbeatRecoveryDependencies, "setRunStatusFromLive"> {
   sweepPendingCleanupLeases: ReturnType<typeof createHeartbeatRecovery>["sweepPendingCleanupLeases"];
-  options: Pick<HeartbeatServiceOptions, "beforeChatControlRecoveryCheck">;
+  options: Pick<HeartbeatServiceOptions, "beforeChatControlRecoveryCheck" | "pluginWorkerManager">;
   issuesSvc: Pick<ReturnType<typeof issueService>, "getDependencyReadiness" | "listDependencyReadiness" | "updateForCompany">;
   treeControlSvc: Pick<ReturnType<typeof issueTreeControlService>, "getActivePauseHoldGate">;
   budgets: Pick<ReturnType<typeof budgetService>, "getInvocationBlock">;
@@ -2578,9 +2578,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     isBlocked: async () => Boolean(isAdmissionBlocked && (await isAdmissionBlocked())),
     dispatch: (agentId, request) => dispatchQueuedRuns(agentId, request),
     probeSlots: () => hostRunAdmission.probe(),
-    recordDeferral: (agentId, details) => hostRunAdmission.recordDeferral(agentId, details,
-      details.deferralReason === "memory_pressure"
-        ? { message: "heartbeat dispatch deferred by cgroup memory pressure" } : undefined),
+    recordDeferral: (agentId, details) => hostRunAdmission.recordProbeDeferral(agentId, details),
+    configured: Boolean(options.pluginWorkerManager),
     getAgent,
     getAgentInvokability,
     maxConcurrentRuns: agent => parseHeartbeatPolicy(agent).maxConcurrentRuns,

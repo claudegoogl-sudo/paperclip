@@ -209,6 +209,14 @@ export function createHostRunAdmission(input: {
     );
   }
 
+  /** A refusal that `probe` reported: `reserve` never ran, so count it here. */
+  function recordProbeDeferral(agentId: string, details: Record<string, unknown>) {
+    const memory = details.deferralReason === "memory_pressure";
+    if (memory) runAdmissionMemoryDeferralCount += 1;
+    recordDeferral(agentId, details,
+      memory ? { message: "heartbeat dispatch deferred by cgroup memory pressure" } : undefined);
+  }
+
   return {
     hostRunCeiling,
     countAgentsWithQueuedRuns,
@@ -217,6 +225,7 @@ export function createHostRunAdmission(input: {
     probe,
     release,
     recordDeferral,
+    recordProbeDeferral,
     memoryPressureDeferralDetails,
     deferredAgentIds: hostCeilingDeferredAgentIds,
     getState: async () => {

@@ -25,6 +25,7 @@ import { heartbeatService } from "../services/heartbeat.ts";
 import { HOST_MAX_CONCURRENT_RUNS_ENV_VAR } from "../services/host-run-ceiling.ts";
 import { createDeliveryWorkCoordinator } from "../services/delivery-work-coordinator.ts";
 import { usageLimitParkService } from "../services/usage-limit-park.ts";
+import { resetStartupRecoveryStateForTests, setStartupQueuedRunPassPending } from "../startup-recovery-state.ts";
 import { logger } from "../middleware/logger.ts";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
@@ -63,6 +64,7 @@ describeEmbeddedPostgres("ranked hand-out of free host run slots", { timeout: 12
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    resetStartupRecoveryStateForTests();
     await db.update(heartbeatRuns).set({ status: "cancelled", finishedAt: new Date() })
       .where(inArray(heartbeatRuns.status, ["queued", "scheduled_retry"]));
     await writeFile(join(releaseDir, "stop"), "");
@@ -381,6 +383,21 @@ describeEmbeddedPostgres("ranked hand-out of free host run slots", { timeout: 12
 
     await vi.waitFor(async () => expect(await statusOf(personWork)).toBe("running"), WAIT);
     expect(await statusOf(agentWork)).toBe("queued");
+  });
+
+  it("starts only the requested agent until the startup queued-run pass has finished", async () => {
+    const heartbeat = await buildHeartbeat(2);
+    const companyId = await seedCompany();
+    const woken = await seedAgent(companyId);
+    const wokenRun = await queueRun(woken, { minutesOld: 1 });
+    // Ranks above the woken agent, and may still wait on restart recovery.
+    const heldRun = await queueRun(await seedAgent(companyId), { minutesOld: 30, byPerson: true });
+    setStartupQueuedRunPassPending(true);
+
+    await heartbeat.startNextQueuedRunForAgent(woken.agentId);
+
+    await vi.waitFor(async () => expect(await statusOf(wokenRun)).toBe("running"), WAIT);
+    expect(await statusOf(heldRun)).toBe("queued");
   });
 
   it("AC9: simultaneous hand-outs from two service instances never pass the host limit", async () => {
