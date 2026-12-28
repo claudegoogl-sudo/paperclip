@@ -159,6 +159,32 @@ describeEmbeddedPostgres("skill-write authority is passed on only by an actor th
     }
   });
 
+  it("checks the acting agent again on the locked row when a permissions save turns skill writes on", async () => {
+    const companyId = await seedCompany();
+    const service = agentService(db);
+    const turnOn = (targetId: string, actorAgentId: string | null) =>
+      service.updatePermissions(targetId, { canCreateAgents: false, canCreateSkills: true }, { actorAgentId });
+    const row = (id: string) => db.select().from(agents).where(eq(agents.id, id)).then((rows) => rows[0]!);
+    const without = await seedAgent(companyId);
+    const holder = await seedAgent(companyId, {}, true);
+    // Off in the locked row: the state after a board turned it off behind the route's earlier read.
+    const target = await seedAgent(companyId, { canCreateSkills: false });
+    const before = await row(target.id);
+
+    await expect(turnOn(target.id, without.id)).rejects.toMatchObject({ status: 403, message: "Missing permission: skills:create" });
+    expect(await row(target.id)).toEqual(before);
+
+    await turnOn(target.id, holder.id);
+    expect(await storedSkillSetting(target.id)).toBe(true);
+    // Saving a setting that is already on hands nothing over.
+    await turnOn(target.id, without.id);
+    expect(await storedSkillSetting(target.id)).toBe(true);
+
+    const byBoard = await seedAgent(companyId, { canCreateSkills: false });
+    await turnOn(byBoard.id, null);
+    expect(await storedSkillSetting(byBoard.id)).toBe(true);
+  });
+
   it("keeps the setting on when the grant cannot be removed, so a retry completes the removal", async () => {
     const companyId = await seedCompany();
     const service = agentService(db);

@@ -51,6 +51,7 @@ describeEmbeddedPostgres("agent skill-create default-deny migration", () => {
         general: await insertAgent("general", "general", { canCreateSkills: true, trustPreset: "standard" }),
         ceo: await insertAgent("ceo", "ceo", { canCreateSkills: true }),
         ctoMissing: await insertAgent("cto-missing", "CTO", {}),
+        ctoPadded: await insertAgent("cto-padded", "\tCTO\n", { canCreateSkills: true }),
       };
 
       const statements = readFileSync(migrationPath, "utf8")
@@ -74,6 +75,7 @@ describeEmbeddedPostgres("agent skill-create default-deny migration", () => {
       expect(await permissionsOf(ids.general)).toEqual({ canCreateSkills: false, trustPreset: "standard" });
       expect(await permissionsOf(ids.ceo)).toEqual({ canCreateSkills: true });
       expect(await permissionsOf(ids.ctoMissing)).toEqual({});
+      expect(await permissionsOf(ids.ctoPadded)).toEqual({ canCreateSkills: true });
 
       const audit = async () => sql`
         SELECT entity_id, details FROM activity_log
@@ -90,6 +92,7 @@ describeEmbeddedPostgres("agent skill-create default-deny migration", () => {
       expect(previousById.has(ids.engineerFalse)).toBe(false);
       expect(previousById.has(ids.ceo)).toBe(false);
       expect(previousById.has(ids.ctoMissing)).toBe(false);
+      expect(previousById.has(ids.ctoPadded)).toBe(false);
 
       // A second run changes nothing and records nothing.
       const before = await sql`SELECT id, permissions, updated_at FROM agents ORDER BY id`;
