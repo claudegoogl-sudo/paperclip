@@ -36,12 +36,15 @@ import type {
   PluginIssueAttachment,
   PluginIssueOrchestrationSummary,
   PluginExecutionWorkspaceMetadata,
+  PluginIssuesClient,
+  PluginIssueMutationActor,
 } from "@paperclipai/plugin-sdk";
 import type { CreateIssueThreadInteraction, InviteJoinType, IssueDocumentSummary, IssueRelationIssueSummary, PermissionKey, PrincipalType } from "@paperclipai/shared";
 import {
   pluginOperationIssueOriginKind,
   isSuccessfulHeartbeatRunStatus,
   RUN_STARTUP_STAGES,
+  isUuidLike,
   type RunStartupStage,
 } from "@paperclipai/shared";
 import { reportPluginStartupStage } from "./run-startup-stage.js";
@@ -1033,6 +1036,79 @@ export function recordWorkerProviderSpan(
   try { visit(params, parent, 0); } catch {}
 }
 
+/**
+ * Every field `issues.create` accepts from a worker. The issue service inserts
+ * the remaining input as columns, so any other key is refused. The `Record` type
+ * keeps this list equal to the protocol: a new protocol field fails the
+ * typecheck until it is added here.
+ */
+const PLUGIN_ISSUE_CREATE_FIELDS: Record<keyof Parameters<HostServices["issues"]["create"]>[0], true> = {
+  companyId: true,
+  projectId: true,
+  goalId: true,
+  parentId: true,
+  inheritExecutionWorkspaceFromIssueId: true,
+  title: true,
+  description: true,
+  status: true,
+  priority: true,
+  assigneeAgentId: true,
+  assigneeUserId: true,
+  requestDepth: true,
+  billingCode: true,
+  assigneeAdapterOverrides: true,
+  surfaceVisibility: true,
+  originKind: true,
+  originId: true,
+  originRunId: true,
+  blockedByIssueIds: true,
+  labelIds: true,
+  executionWorkspaceId: true,
+  executionWorkspacePreference: true,
+  executionWorkspaceSettings: true,
+  actorAgentId: true,
+  actorUserId: true,
+  actorRunId: true,
+};
+
+/**
+ * Every key an `issues.update` patch may hold: the fields of the SDK
+ * `ctx.issues.update` patch type and the actor fields.
+ */
+const PLUGIN_ISSUE_PATCH_FIELDS: Record<
+  keyof Parameters<PluginIssuesClient["update"]>[1] | keyof PluginIssueMutationActor,
+  true
+> = {
+  title: true,
+  description: true,
+  status: true,
+  priority: true,
+  assigneeAgentId: true,
+  assigneeUserId: true,
+  billingCode: true,
+  originKind: true,
+  originId: true,
+  originRunId: true,
+  requestDepth: true,
+  executionWorkspaceId: true,
+  executionWorkspacePreference: true,
+  executionWorkspaceSettings: true,
+  blockedByIssueIds: true,
+  labelIds: true,
+  actorAgentId: true,
+  actorUserId: true,
+  actorRunId: true,
+};
+
+function assertPluginIssueFields(method: string, input: object, allowed: Record<string, true>): void {
+  const unknown = Object.entries(input)
+    .filter(([key, value]) => value !== undefined && !Object.hasOwn(allowed, key))
+    .map(([key]) => key);
+  if (unknown.length > 0) {
+    throw new Error(`Plugin ${method} does not accept these fields: ${unknown.join(", ")}`);
+  }
+}
+
 export function buildHostServices(
   db: Db,
   pluginId: string,
@@ -1530,6 +1606,56 @@ export function buildHostServices(
   };
 
   /**
+   * SECURITY-CRITICAL: an agent id from a plugin worker is untrusted. The host
+   * accepts it only when it is the agent of the current interaction in this
+   * company, or an agent that this plugin manages in this company according to
+   * `plugin_managed_resources` (`agents.metadata` is not trusted). An absent or
+   * null id means "no agent". Call this before any write or wake.
+   */
+  const requirePluginActorAgent = async (
+    companyId: string,
+    agentId: unknown,
+    field: "actorAgentId" | "authorAgentId",
+  ): Promise<void> => {
+    if (agentId === undefined || agentId === null) return;
+    const origin = currentPluginInteractionOrigin();
+    if (origin && origin.companyId === companyId && origin.agentId === agentId) return;
+    if (typeof agentId === "string" && isUuidLike(agentId)) {
+      const [managed] = await db
+        .select({ id: pluginManagedResources.id })
+        .from(pluginManagedResources)
+        .where(and(
+          eq(pluginManagedResources.pluginId, pluginId),
+          eq(pluginManagedResources.companyId, companyId),
+          eq(pluginManagedResources.resourceKind, "agent"),
+          eq(pluginManagedResources.resourceId, agentId),
+        ))
+        .limit(1);
+      if (managed) return;
+    }
+    throw new Error(
+      `${field} "${String(agentId)}" is neither the invoking agent nor an agent managed by this plugin in this company`,
+    );
+  };
+
+  /** A plugin may write as a user only if that user could take the action in the web app. */
+  const requirePluginActorUser = async (companyId: string, userId: unknown): Promise<void> => {
+    if (userId === undefined || userId === null) return;
+    if (typeof userId !== "string" || userId.length === 0) {
+      throw new Error("A plugin-supplied user id must be a non-empty string");
+    }
+    await requireActiveHumanMember(companyId, userId);
+  };
+
+  const requirePluginIssueActor = async (
+    companyId: string,
+    actor: { actorAgentId?: unknown; actorUserId?: unknown },
+  ): Promise<void> => {
+    await requirePluginActorAgent(companyId, actor.actorAgentId, "actorAgentId");
+    await requirePluginActorUser(companyId, actor.actorUserId);
+  };
+
+  /**
    * Wake the assignee of a continuation issue after a plugin-relayed board-user
    * interaction resolution, mirroring the web app's board interaction routes
    * (routes/issues.ts's queueResolvedInteractionContinuationWakeup) so a
@@ -1752,6 +1878,7 @@ export function buildHostServices(
     actorUserId?: string | null;
     actorRunId?: string | null;
   }) => {
+    await requirePluginIssueActor(params.companyId, params);
     const existing = requireInCompany("Issue", await issues.getById(params.issueId), params.companyId);
     const previous = await issues.getRelationSummaries(params.issueId);
     await issues.update(params.issueId, {
@@ -2368,7 +2495,14 @@ export function buildHostServices(
       async resolve(params) {
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
-        return secretsHandler.resolve({ ...params, companyId });
+        // Only the protocol fields go through: the handler also takes audit
+        // attribution (actor, issue and run ids), which a worker must not set.
+        return secretsHandler.resolve({
+          secretRef: params.secretRef,
+          runId: params.runId,
+          configPath: params.configPath,
+          companyId,
+        });
       },
       // Fork-only worker-lifetime service-context read. NO companyId is
       // asserted here and no availability stub runs: the secrets handler
@@ -2746,6 +2880,8 @@ export function buildHostServices(
       async create(params) {
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
+        assertPluginIssueFields("issues.create", params, PLUGIN_ISSUE_CREATE_FIELDS);
+        await requirePluginIssueActor(companyId, params);
         const { actorAgentId, actorUserId, actorRunId, originKind, surfaceVisibility, ...issueInput } = params;
         const normalizedOriginKind = normalizePluginOriginKind(
           surfaceVisibility === "plugin_operation" && !originKind
@@ -2796,6 +2932,8 @@ export function buildHostServices(
         const existing = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
         await requirePluginReadableIssue(params.issueId, companyId);
         const patch = { ...(params.patch as Record<string, unknown>) };
+        assertPluginIssueFields("issues.update", patch, PLUGIN_ISSUE_PATCH_FIELDS);
+        await requirePluginIssueActor(companyId, patch);
         const actorAgentId = typeof patch.actorAgentId === "string" ? patch.actorAgentId : null;
         const actorUserId = typeof patch.actorUserId === "string" ? patch.actorUserId : null;
         const actorRunId = typeof patch.actorRunId === "string" ? patch.actorRunId : null;
@@ -2898,6 +3036,7 @@ export function buildHostServices(
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
         requireInCompany("Issue", await issues.getById(params.issueId), companyId);
+        await requirePluginActorAgent(companyId, params.actorAgentId, "actorAgentId");
         const ownership = await issues.assertCheckoutOwner(
           params.issueId,
           params.actorAgentId,
@@ -3089,6 +3228,7 @@ export function buildHostServices(
       async requestWakeup(params) {
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
+        await requirePluginIssueActor(companyId, params);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
         if (!issue.assigneeAgentId) {
           throw new Error("Issue has no assigned agent to wake");
@@ -3155,6 +3295,7 @@ export function buildHostServices(
       async requestWakeups(params) {
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
+        await requirePluginIssueActor(companyId, params);
         const results = [];
         for (const issueId of [...new Set(params.issueIds)]) {
           const issue = requireInCompany("Issue", await issues.getById(issueId), companyId);
@@ -3361,15 +3502,11 @@ export function buildHostServices(
         if (refuseClosed && isClosed) {
           throw new Error(`Issue is closed (status: ${issue.status})`);
         }
-        // SECURITY-CRITICAL: the host must not let a plugin mint *user* authorship. A
-        // worker-supplied user id is untrusted: it would write authorType "user",
-        // indistinguishable from a real board comment, and governance leans on
-        if (params.actorUserId) {
-          await requireActiveHumanMember(companyId, params.actorUserId);
-        }
-        // comment authorship (send-it-back-to-me, approvals, audit). Relays are
-        // attributed to the plugin's own agent identity; operator identity, if any,
-        // belongs in the comment body/metadata, not in host-minted authorship.
+        // SECURITY-CRITICAL: a worker-supplied author is untrusted. Governance
+        // leans on comment authorship (send-it-back-to-me, approvals, audit), so
+        // the host binds both ids before anything is written.
+        await requirePluginActorUser(companyId, params.actorUserId);
+        await requirePluginActorAgent(companyId, params.authorAgentId, "authorAgentId");
         // Bind any standalone assets created via artifacts.create onto this
         // comment. The preflight runs BEFORE the comment row exists, so a
         // conflicting attachmentIds list fails createComment explicitly and
@@ -3539,6 +3676,7 @@ export function buildHostServices(
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
+        await requirePluginActorAgent(companyId, params.authorAgentId, "authorAgentId");
         const interaction = await issueThreadInteractionService(db).create(issue, params.interaction as CreateIssueThreadInteraction, {
           agentId: params.authorAgentId ?? null,
         });
@@ -4236,6 +4374,7 @@ export function buildHostServices(
         if (params.principalType !== "agent" && params.principalType !== "user") {
           throw new Error("principalType must be 'agent' or 'user'");
         }
+        await requirePluginActorUser(companyId, params.grantedByUserId);
         if (params.principalType === "agent") {
           requireInCompany("Agent", await agents.getById(params.principalId), companyId);
         } else {
