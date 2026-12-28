@@ -41,7 +41,7 @@ describeEmbeddedPostgres("skill-write authority is passed on only by an actor th
     return companyId;
   }
 
-  async function seedAgent(companyId: string, permissions: Record<string, unknown> = {}, grant = false) {
+  async function seedAgent(companyId: string, permissions: Record<string, unknown> = {}, grant: boolean | Record<string, unknown> = false) {
     const [agent] = await db.insert(agents).values({
       companyId, name: `Agent ${randomUUID()}`, role: "engineer", permissions,
       adapterType: "process", adapterConfig: {}, runtimeConfig: {},
@@ -51,6 +51,7 @@ describeEmbeddedPostgres("skill-write authority is passed on only by an actor th
     if (grant) {
       await db.insert(principalPermissionGrants).values({
         companyId, principalType: "agent", principalId: agent!.id, permissionKey: "skills:create",
+        scope: grant === true ? null : grant,
       });
     }
     return agent!;
@@ -85,6 +86,21 @@ describeEmbeddedPostgres("skill-write authority is passed on only by an actor th
     expect(await storedSkillSetting(byAgent.id)).toBe(true);
     const byBoard = await lifecycle.requestHire(companyId, hireInput({ permissions: { canCreateSkills: true } }));
     expect(await storedSkillSetting(byBoard.id)).toBe(true);
+    // An empty scope is no scope.
+    const emptyScope = await seedAgent(companyId, {}, {});
+    const byEmptyScope = await lifecycle.requestHire(companyId, hireInput({ permissions: { canCreateSkills: true } }), { createdByAgentId: emptyScope.id });
+    expect(await storedSkillSetting(byEmptyScope.id)).toBe(true);
+  });
+
+  it.each([
+    ["off", {}],
+    ["on", { canCreateSkills: true }],
+  ])("does not count a scoped skills:create grant with the setting %s, as a direct skill write refuses it", async (_state, permissions) => {
+    const companyId = await seedCompany();
+    const scoped = await seedAgent(companyId, permissions, { projectIds: [randomUUID()] });
+
+    await expect(createAgentLifecycle(db).requestHire(companyId, hireInput({ permissions: { canCreateSkills: true } }), { createdByAgentId: scoped.id }))
+      .rejects.toMatchObject({ status: 403, message: "Missing permission: skills:create" });
   });
 
   it("checks an importing agent's right in its own company, not in the company it hires into", async () => {

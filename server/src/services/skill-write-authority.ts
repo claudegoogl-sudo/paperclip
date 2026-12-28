@@ -12,11 +12,13 @@ export async function agentHoldsSkillWrite(db: Db, companyId: string, agentId: s
   const [agent] = await db.select({ role: agents.role, permissions: agents.permissions }).from(agents)
     .where(and(eq(agents.companyId, companyId), eq(agents.id, agentId)));
   if (!agent) return false;
-  if (normalizeAgentPermissions(agent.permissions, { role: agent.role }).canCreateSkills) return true;
-  const [grant] = await db.select({ id: principalPermissionGrants.id }).from(principalPermissionGrants).where(and(
+  // A grant decides before the setting: a direct company-skill write sends no
+  // scope, so it refuses a scoped grant even when the setting is on.
+  const [grant] = await db.select({ scope: principalPermissionGrants.scope }).from(principalPermissionGrants).where(and(
     eq(principalPermissionGrants.companyId, companyId), eq(principalPermissionGrants.principalType, "agent"),
     eq(principalPermissionGrants.principalId, agentId), eq(principalPermissionGrants.permissionKey, "skills:create")));
-  return Boolean(grant);
+  if (grant) return Object.keys(grant.scope ?? {}).length === 0;
+  return normalizeAgentPermissions(agent.permissions, { role: agent.role }).canCreateSkills;
 }
 
 export function skillWriteHandOverDenied(reason = "Only an actor that can write company skills may turn this on for an agent.") {
