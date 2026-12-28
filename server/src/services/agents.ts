@@ -11,6 +11,7 @@ import { conflict, notFound, unprocessable } from "../errors.js";
 
 import { preserveAgentInteractionPermissions } from "../lib/agent-interaction-permissions.js";
 import { normalizeAgentPermissions } from "../lib/agent-permissions.js";
+import { agentHoldsSkillWrite, skillWriteHandOverDenied } from "./skill-write-authority.js";
 
 import {
   agentRecordQueries,
@@ -62,6 +63,14 @@ export function agentService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
         if (!current) return null;
         if (current.status === "pending_approval") throw conflict("Pending approval agent permissions cannot be changed before board approval");
         const protectedPermissions = preserveAgentInteractionPermissions(current.permissions, permissions);
+        // The route decides the hand-over on a row read before this transaction.
+        // The setting can have been turned off since, so decide again on the
+        // locked row.
+        if (options?.actorAgentId && permissions.canCreateSkills === true
+          && !normalizeAgentPermissions(current.permissions, { role: current.role }).canCreateSkills
+          && !(await agentHoldsSkillWrite(tx as unknown as Db, current.companyId, options.actorAgentId))) {
+          throw skillWriteHandOverDenied();
+        }
         // Turning skill writes off also removes a skills:create grant, which
         // would otherwise still allow them. Decided on the locked row and in the
         // same transaction, so a failed removal leaves the setting on and a
