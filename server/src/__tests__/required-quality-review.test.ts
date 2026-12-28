@@ -90,9 +90,9 @@ const support = await getEmbeddedPostgresTestSupport();
   });
   it("does not silently drop a required review when reusing an open task by title or idempotency key", async () => {
     const f = await fixture(false), service = issueService(db);
-    await expect(service.create(f.companyId, { title: f.task.title, allowDuplicate: false, executionPolicy: executionPolicyRecord({ requiredQualityReview: requirement }) })).rejects.toMatchObject({ details: { code: "required_quality_review_mismatch" } });
+    await expect(service.create(f.companyId, { title: f.task.title, allowDuplicate: false, reuseAccess: "internal", executionPolicy: executionPolicyRecord({ requiredQualityReview: requirement }) })).rejects.toMatchObject({ details: { code: "required_quality_review_mismatch" } });
     const child = await service.createChild(f.issueId, { title: "Existing child", idempotencyKey: "same-child" });
-    await expect(service.createChild(f.issueId, { title: "Existing child", idempotencyKey: "same-child", executionPolicy: executionPolicyRecord({ requiredQualityReview: requirement }) })).rejects.toMatchObject({ details: { code: "required_quality_review_mismatch" } });
+    await expect(service.createChild(f.issueId, { title: "Existing child", idempotencyKey: "same-child", reuseAccess: "internal", executionPolicy: executionPolicyRecord({ requiredQualityReview: requirement }) })).rejects.toMatchObject({ details: { code: "required_quality_review_mismatch" } });
     expect(child.issue.executionPolicy).toBeNull();
   });
   it("rejects stale revisions, removed attachments and changed requirement identities", async () => {

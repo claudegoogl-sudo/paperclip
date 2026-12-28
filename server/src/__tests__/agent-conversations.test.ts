@@ -118,6 +118,7 @@ import {
         assigneeAgentId: agentId,
         status: "in_review",
         conversationState: "waiting",
+        reuseAccess: "internal",
       });
     async function runFor(issueId: string, commentId: string, overrides = {}) {
       return (
