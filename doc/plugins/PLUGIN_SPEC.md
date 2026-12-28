@@ -1009,9 +1009,10 @@ Governance helpers:
 Identity on plugin issue writes:
 
 - An agent id from a plugin (`authorAgentId`, `actorAgentId`) is accepted only when it is the agent of the current invocation in the same company, or an agent this plugin manages in that company (`plugin_managed_resources`). `agents.metadata` is not trusted.
-- A user id from a plugin (`actorUserId`, `grantedByUserId`) requires `issue.comments.create_human_attributed` and an active, non-viewer member of the company.
+- A user id from a plugin (`actorUserId`, `grantedByUserId`) requires `issue.comments.create_human_attributed` and an active, non-viewer member of the company. `respondInteraction` is the exception: its `actorUserId` requires `issue.interactions.respond` and an active, non-viewer member.
+- While the worker handles an agent's tool call or `performAction`, the host records that agent as the creator of a new issue and the author of a new comment, whatever ids the plugin sends.
 - `issues.create` and `issues.update` accept only their documented fields.
-- A refused call writes no row, no activity entry and no wake.
+- A call that the host refuses because of an id or a field writes no row, no activity entry and no wake. This does not cover later checks. `requestWakeups` checks status, blockers and budget per issue, so earlier issues can already be woken when a later issue fails.
 
 Plugin-originated issue, relation, document, comment, and wakeup mutations must write activity entries with `actorType: "plugin"` and details fields for `sourcePluginId`, `sourcePluginKey`, `initiatingActorType`, `initiatingActorId`, and `initiatingRunId` when a user or agent run initiated the plugin work.
 

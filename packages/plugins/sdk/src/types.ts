@@ -1632,7 +1632,10 @@ export interface PluginIssueDocumentsClient {
 /**
  * Who a plugin issue write is attributed to. The host checks every id a plugin
  * sends and rejects the whole call (nothing is written, nobody is woken) when a
- * check fails. Omit an id, or pass `null`, to attribute nothing.
+ * check fails. Omit an id, or pass `null`, to name nobody. While the worker
+ * handles an agent's tool call or `performAction`, the host still records that
+ * agent as the creator of a new issue and the author of a new comment, whatever
+ * ids the plugin sends.
  */
 export interface PluginIssueMutationActor {
   /**
@@ -1943,7 +1946,8 @@ export interface PluginIssueAttachmentContent {
  * - `issue.comments.read` for `listComments`
  * - `issue.attachments.read` for `listAttachments`
  * - `issue.comments.create` for `createComment`
- * - `issue.comments.create_human_attributed` for `createComment` and every other issue write that passes `actorUserId`
+ * - `issue.comments.create_human_attributed` for `createComment`, `create`, `update`, `relations.*`,
+ *   `requestWakeup` and `requestWakeups` calls that pass `actorUserId` (not for `respondInteraction`)
  * - `issue.interactions.create` for `createInteraction`, `suggestTasks`, `askUserQuestions`, `requestConfirmation`, and `requestCheckboxConfirmation`
  * - `issue.interactions.read` for `listInteractions`
  * - `issue.interactions.respond` for `respondInteraction`
@@ -2077,7 +2081,8 @@ export interface PluginIssuesClient {
    * Pass `authorAgentId` to attribute the comment to an agent (requires
    * `issue.comments.create`). The host accepts only the agent of the current
    * invocation or an agent this plugin manages in the company, and rejects any
-   * other id. Omit it for a comment with no agent author.
+   * other id. Outside an agent invocation, omit it for a comment with no agent
+   * author. Inside one, the invoking agent is the author.
    *
    * Pass `actorUserId` to attribute the comment to a real human instead —
    * for example, relaying a paired chat user's reply back into the issue

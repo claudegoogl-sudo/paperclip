@@ -772,7 +772,15 @@ names another id fails: nothing is written and nobody is woken.
 |----------|--------------------------|
 | `authorAgentId`, `actorAgentId` | it is the agent of the current invocation (tool call or `performAction`) in the same company, or an agent this plugin manages in that company (`ctx.agents.managed`) |
 | `actorUserId`, `grantedByUserId` | the plugin has `issue.comments.create_human_attributed` and the user is an active, non-viewer company member |
-| nothing, or `null` | always; no agent or user is attributed |
+| nothing, or `null` | always; the plugin names no agent or user |
+
+While the worker handles an agent's tool call or `performAction`, the host
+records that agent as the creator of a new issue and as the author of a new
+comment. It does so whatever ids the plugin sends, including none.
+
+`ctx.issues.respondInteraction` is different. Its `actorUserId` must be an
+active, non-viewer member, but the method needs only
+`issue.interactions.respond`.
 
 A scoped API route (`onApiRequest`) has no invoking agent, so only a managed
 agent id is accepted there. `issues.create` and `issues.update` also reject any
@@ -788,8 +796,8 @@ ctx.tools.register("report", declaration, async (params, runCtx) => {
 });
 ```
 
-Without `authorAgentId`, `ctx.issues.createComment` posts a comment with no
-agent or user author. A plugin that relays a message a human
+Outside an agent invocation, `ctx.issues.createComment` without
+`authorAgentId` posts a comment with no agent or user author. A plugin that relays a message a human
 actually sent — a chat gateway bridging Slack/Telegram replies back onto an
 issue, for example — can instead attribute the comment to that person by
 passing `actorUserId`:
@@ -819,7 +827,7 @@ Required capabilities:
 | `ctx.issues.assertCheckoutOwner` | `issues.checkout` |
 | `ctx.issues.createComment` | `issue.comments.create` |
 | `ctx.issues.createComment` with `actorUserId` | `issue.comments.create` + `issue.comments.create_human_attributed` |
-| Any other issue write with `actorUserId` | the method's capability + `issue.comments.create_human_attributed` |
+| `ctx.issues.create` / `update` / `relations.*` / `requestWakeup` / `requestWakeups` with `actorUserId` | the method's capability + `issue.comments.create_human_attributed` |
 | `ctx.issues.requestWakeup` / `requestWakeups` | `issues.wakeup` |
 | `ctx.issues.summaries.getOrchestration` | `issues.orchestration.read` |
 
