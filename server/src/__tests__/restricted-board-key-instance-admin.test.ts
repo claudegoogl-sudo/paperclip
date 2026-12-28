@@ -377,12 +377,30 @@ describeEmbeddedPostgres("restricted board API keys keep company member routes",
 });
 
 describe("route authorization reads the request actor", () => {
+  // The first argument of canUser may hold one level of parentheses.
+  const byUserId = /(canUser\(\s*(?:[^,()]|\([^()]*\))+,\s*|isInstanceAdmin\(\s*)req\.actor[?!]?\.userId/;
+
+  it("the source scan finds each way to pass the caller's user id", () => {
+    const found = [
+      'canUser(companyId, req.actor.userId, "tasks:assign")',
+      'canUser(companyId, req.actor?.userId, "tasks:assign")',
+      'canUser(getCompanyId(req), req.actor!.userId, "tasks:assign")',
+      'canUser(\n  req.params.companyId as string,\n  req.actor.userId,\n  "tasks:assign",\n)',
+      "isInstanceAdmin( req.actor?.userId)",
+      "isInstanceAdmin(\n  req.actor.userId,\n)",
+    ];
+    const allowed = ['canUser(companyId, req.actor, "tasks:assign")', "isInstanceAdmin(member.principalId)"];
+    expect(found.filter((source) => !byUserId.test(source))).toEqual([]);
+    expect(allowed.filter((source) => byUserId.test(source))).toEqual([]);
+  });
+
   it("no route asks about the caller by user id alone", () => {
     const routesDir = new URL("../routes/", import.meta.url);
-    const byUserId = /(canUser\([^,()]+,\s*|isInstanceAdmin\()req\.actor\.userId/;
-    const offenders = readdirSync(routesDir)
-      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
-      .filter((file) => byUserId.test(readFileSync(new URL(file, routesDir), "utf8")));
+    const files = readdirSync(routesDir, { encoding: "utf8", recursive: true })
+      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"));
+    // An empty list would make this test pass without reading anything.
+    expect(files).toContain("access.ts");
+    const offenders = files.filter((file) => byUserId.test(readFileSync(new URL(file, routesDir), "utf8")));
     expect(offenders).toEqual([]);
   });
 });
