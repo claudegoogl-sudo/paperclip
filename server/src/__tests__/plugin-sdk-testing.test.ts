@@ -422,4 +422,32 @@ describe("plugin SDK test harness", () => {
       /issue\.attachments\.read/,
     );
   });
+
+  it("gives managed agents the same skill-write default as the host", async () => {
+    const manifest: PaperclipPluginManifestV1 = {
+      id: "paperclip.test-managed-agent-skill-default",
+      apiVersion: 1,
+      version: "0.1.0",
+      displayName: "Managed agents",
+      description: "Test plugin",
+      author: "Paperclip",
+      categories: ["automation"],
+      capabilities: ["agents.managed"],
+      entrypoints: { worker: "./dist/worker.js" },
+      agents: [
+        { agentKey: "lead", displayName: "Lead", role: "cto" },
+        { agentKey: "helper", displayName: "Helper", role: "engineer" },
+        { agentKey: "muted", displayName: "Muted", role: "ceo", permissions: { canCreateSkills: false } },
+        { agentKey: "writer", displayName: "Writer", role: "engineer", permissions: { canCreateSkills: true } },
+      ],
+    };
+    const harness = createTestHarness({ manifest });
+    const skillDefault = async (agentKey: string) =>
+      (await harness.ctx.agents.managed.reconcile(agentKey, "company-1")).agent?.permissions.canCreateSkills;
+
+    expect(await skillDefault("lead")).toBe(true);
+    expect(await skillDefault("helper")).toBe(false);
+    expect(await skillDefault("muted")).toBe(false);
+    expect(await skillDefault("writer")).toBe(true);
+  });
 });
