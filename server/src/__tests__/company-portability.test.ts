@@ -2161,7 +2161,7 @@ describe("company portability", () => {
             "agents:",
             "  coder:",
             "    adapter:",
-            "      type: process",
+            "      type: codex_local",
             "      config: {}",
             "    permissionGrants:",
             "      - permissionKey: agents:suggest-changes",
