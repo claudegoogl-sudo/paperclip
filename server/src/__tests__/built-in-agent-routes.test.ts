@@ -278,7 +278,7 @@ describe("built-in agent routes", () => {
       .send({});
 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(mockAccessService.canUser).toHaveBeenCalledWith(companyId, "board-user", "tasks:assign");
+    expect(mockAccessService.canUser).toHaveBeenCalledWith(companyId, expect.objectContaining({ userId: "board-user" }), "tasks:assign");
     expect(mockBuiltInAgentService.enableRoutineSchedule).toHaveBeenCalledWith(
       companyId,
       "reflection-coach",

@@ -38,7 +38,7 @@ export function teamsCatalogRoutes(db: Db) {
 
     if (req.actor.type === "board") {
       if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) return;
-      const allowed = await access.canUser(companyId, req.actor.userId, "agents:create");
+      const allowed = await access.canUser(companyId, req.actor, "agents:create");
       if (!allowed) {
         throw forbidden("Missing permission: agents:create");
       }

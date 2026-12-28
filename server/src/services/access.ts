@@ -450,13 +450,18 @@ export function accessService(db: Db) {
     }).then((decision) => decision.allowed);
   }
 
+  /**
+   * To authorize a request, pass `req.actor`: board key restrictions live on
+   * the actor, not on the user. A bare user id is only for a question about a
+   * person who is not the caller.
+   */
   async function canUser(
     companyId: string,
-    userId: string | null | undefined,
+    subject: AuthorizationActor | string | null | undefined,
     permissionKey: PermissionKey,
   ): Promise<boolean> {
     return authorization.decide({
-      actor: { type: "board", userId },
+      actor: typeof subject === "object" && subject !== null ? subject : { type: "board", userId: subject },
       action: permissionKey,
       resource: { type: "company", companyId },
     }).then((decision) => decision.allowed);

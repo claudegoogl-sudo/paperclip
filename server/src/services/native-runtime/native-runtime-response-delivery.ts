@@ -72,7 +72,9 @@ async function authorize(db: Db, command: ResponseCommand) {
   }
   const access = accessService(db);
   const local = command.localImplicit && loadConfig().deploymentMode === "local_trusted";
-  const admin = local || await access.isInstanceAdmin(command.actor.userId);
+  // The recheck can only narrow what the request had: a restricted board key
+  // enqueues with isInstanceAdmin false and must not regain it from the user row.
+  const admin = local || (command.actor.isInstanceAdmin && await access.isInstanceAdmin(command.actor.userId));
   if (!local) {
     const membership = await access.getMembership(command.request.companyId, "user", command.actor.userId);
     if (membership?.status !== "active" || (!admin && membership.membershipRole === "viewer")) {

@@ -26,7 +26,7 @@ export function agentPermissionGrantRoutes(db: Db) {
       const txDb = tx as unknown as Db;
       const access = accessService(txDb);
       if (req.actor.source !== "local_implicit"
-        && !await access.canUser(agent.companyId, req.actor.userId, "users:manage_permissions")) {
+        && !await access.canUser(agent.companyId, req.actor, "users:manage_permissions")) {
         throw forbidden("Missing permission: users:manage_permissions");
       }
       if (enabled) {

@@ -135,7 +135,7 @@ export function activityRoutes(db: Db) {
     if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) return true;
     return Boolean(
       req.actor.userId
-      && await access.canUser(companyId, req.actor.userId, "audit:view_agent_actions"),
+      && await access.canUser(companyId, req.actor, "audit:view_agent_actions"),
     );
   }
 
