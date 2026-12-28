@@ -28,7 +28,8 @@
 WITH "target" AS (
   SELECT "id", "company_id", "role", "permissions"
   FROM "agents"
-  WHERE lower(btrim(COALESCE("role", ''))) NOT IN ('ceo', 'cto')
+  -- Trim the ASCII whitespace that the server's role match trims, not only spaces.
+  WHERE lower(btrim(COALESCE("role", ''), E' \t\n\x0B\f\r')) NOT IN ('ceo', 'cto')
     AND COALESCE("permissions"->'canCreateSkills', 'null'::jsonb) IS DISTINCT FROM 'false'::jsonb
   FOR NO KEY UPDATE
 ),
