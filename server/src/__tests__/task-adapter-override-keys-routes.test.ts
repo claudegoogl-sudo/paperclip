@@ -32,6 +32,8 @@ const otherKeys: Array<[string, unknown]> = [
   ["paperclipApiUrl", `http://${marker}.invalid`],
   ["instructionsFilePath", `/tmp/${marker}.md`],
   ["chrome", true],
+  ["fastMode", true],
+  ["engine", "cli"],
 ];
 const overridesWith = (key: string, value: unknown) => ({ adapterConfig: { model: "task-model", [key]: value } });
 
@@ -139,8 +141,8 @@ describePostgres("task adapter override keys use an allow-list: issue routes", (
     expect(empty.status, JSON.stringify(empty.body)).toBe(201);
   });
 
-  it("accepts model, effort and chrome from a board user", async () => {
-    const assigneeAdapterOverrides = { adapterConfig: { model: "task-model", effort: "high", chrome: true } };
+  it("accepts model, effort, chrome and fastMode from a board user", async () => {
+    const assigneeAdapterOverrides = { adapterConfig: { model: "task-model", effort: "high", chrome: true, fastMode: true } };
     const created = await request(app).post(`/api/companies/${companyId}/issues`)
       .send({ title: "Board task", assigneeAgentId: targetId, assigneeAdapterOverrides });
     expect(created.status, JSON.stringify(created.body)).toBe(201);

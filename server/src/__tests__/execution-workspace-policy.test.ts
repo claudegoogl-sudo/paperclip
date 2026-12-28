@@ -30,14 +30,14 @@ describe("execution workspace policy helpers", () => {
   it("keeps only allow-listed task override keys and boolean chrome from stored rows", () => {
     const allowed = {
       model: "m", thinking: "high", effort: "high", modelReasoningEffort: "high", reasoningEffort: "high", variant: "high",
-      chrome: true,
+      chrome: true, fastMode: true,
     };
     expect(parseIssueAssigneeAdapterOverrides({
-      adapterConfig: { ...allowed, command: "c", env: { A: "b" }, workspaceStrategy: { type: "project_primary" }, fastMode: true },
+      adapterConfig: { ...allowed, command: "c", env: { A: "b" }, workspaceStrategy: { type: "project_primary" } },
     })).toEqual({ adapterConfig: allowed, useProjectWorkspace: null });
     expect(parseIssueAssigneeAdapterOverrides({ adapterConfig: { command: "c" } })).toBeNull();
     expect(parseIssueAssigneeAdapterOverrides({
-      adapterConfig: { model: "--flag", effort: 3, chrome: "yes" },
+      adapterConfig: { model: "--flag", effort: 3, chrome: "yes", fastMode: "true" },
       useProjectWorkspace: false,
     })).toEqual({ adapterConfig: null, useProjectWorkspace: false });
   });

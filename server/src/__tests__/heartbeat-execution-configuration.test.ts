@@ -829,13 +829,13 @@ describePostgres("heartbeat execution configuration through adapter dispatch", (
     const warn = vi.spyOn(logger, "warn");
     try {
       await db.update(issues).set({ assigneeAdapterOverrides: { adapterConfig: {
-        model: "issue-model", effort: "high", chrome: true,
+        model: "issue-model", effort: "high", chrome: true, fastMode: true,
         command: "task-command", extraArgs: ["--task-flag"], env: { TASK_ONLY: "task-env" }, cwd: taskDirectory,
         paperclipApiUrl: "http://task.invalid", instructionsFilePath: path.join(taskDirectory, "task.md"),
       } } }).where(eq(issues.id, f.issueId));
       const { finished, input } = await execute(f);
       expect(finished.status, finished.error ?? undefined).toBe("succeeded");
-      expect(input?.config).toMatchObject({ model: "issue-model", effort: "high", chrome: true });
+      expect(input?.config).toMatchObject({ model: "issue-model", effort: "high", chrome: true, fastMode: true });
       for (const key of ["command", "extraArgs", "paperclipApiUrl", "instructionsFilePath"]) {
         expect(input?.config, key).not.toHaveProperty(key);
       }

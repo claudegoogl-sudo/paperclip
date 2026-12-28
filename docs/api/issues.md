@@ -149,7 +149,7 @@ Task adapter override keys use an allow-list:
 | `adapterConfig` key | Agent or plugin can set it | Applied to a run |
 |---|---|---|
 | `model`, `thinking`, `effort`, `modelReasoningEffort`, `reasoningEffort`, `variant` | Yes | Yes |
-| `chrome` (boolean) | No (`403`) | Yes, when a board user set it |
+| `chrome`, `fastMode` (boolean) | No (`403`) | Yes, when the value is a boolean |
 | Any other key | No (`403`) | No, also when a board user set it |
 
 The values of the first row are strings of at most 200 characters, with no control characters and no leading `-`. Another value returns `400` for an agent or plugin and is not applied to a run. `useProjectWorkspace` and `null` are allowed.

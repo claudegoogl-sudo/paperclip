@@ -84,10 +84,12 @@ export function assertTaskAdapterOverridesAllowed(overrides: unknown): void {
   }
 }
 
+/** Boolean switches that the board UI writes. Applied to a run, but agents and plugins cannot set them. */
+const BOARD_UI_SWITCH_KEYS: ReadonlySet<string> = new Set(["chrome", "fastMode"]);
+
 /**
  * Run-time filter for every stored row, also rows written by board users: the
- * keys above plus boolean `chrome` (written by the board UI). Dropped keys are
- * logged by name.
+ * keys above plus the boolean board switches. Dropped keys are logged by name.
  */
 export function filterTaskAdapterConfigForRun(
   adapterConfig: Record<string, unknown>,
@@ -96,7 +98,7 @@ export function filterTaskAdapterConfigForRun(
   const kept: Record<string, unknown> = {};
   const dropped: string[] = [];
   for (const [key, value] of Object.entries(adapterConfig)) {
-    const allowed = key === "chrome"
+    const allowed = BOARD_UI_SWITCH_KEYS.has(key)
       ? typeof value === "boolean"
       : TASK_ADAPTER_OVERRIDE_KEYS.has(key) && isOverrideValue(value);
     if (allowed) kept[key] = value;
