@@ -1369,6 +1369,7 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
               originKind: "chat_channel",
               originId: `email:${current.id}:${message.thread_id}`,
               idempotencyKey: `email:${current.id}:${message.thread_id}`,
+              reuseAccess: "internal",
             },
             tx,
           );
@@ -1601,6 +1602,7 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
             originKind: "chat_channel",
             originId: `email-send:${input.idempotencyKey}`,
             idempotencyKey: `email-send:${input.idempotencyKey}`,
+            reuseAccess: "internal",
           },
           tx,
         );

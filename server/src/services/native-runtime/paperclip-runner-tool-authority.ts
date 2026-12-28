@@ -2509,6 +2509,8 @@ export class PaperclipRunnerToolAuthority {
         actorAgentId: this.binding.agentId,
         actorRunId: this.binding.runId,
         idempotencyKey: durableIdempotencyKey,
+        // Server-namespaced by the bound task, and the fingerprint below must match.
+        reuseAccess: "internal" as const,
         onDeduplicated: () => { deduplicated = true; },
       };
       const child = parentIssueId

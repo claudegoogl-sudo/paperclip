@@ -1228,10 +1228,11 @@ export function buildHostServices(
   });
   const pluginCanReadIssue = async (
     issue: Parameters<typeof toIssuePrivacyRow>[0] | null | undefined,
+    dbOrTx: Db = db,
   ): Promise<boolean> => {
     if (!issue) return false;
     if (issuePrivacyMode() !== "enforce") return true;
-    return canActorReadIssuePrivacy(db, pluginIssuePrivacyActor, toIssuePrivacyRow(issue));
+    return canActorReadIssuePrivacy(dbOrTx, pluginIssuePrivacyActor, toIssuePrivacyRow(issue));
   };
   const pluginReadableIssueIds = async (
     issueList: Array<Parameters<typeof toIssuePrivacyRow>[0]>,
@@ -2900,6 +2901,7 @@ export function buildHostServices(
             await requirePluginReadableIssue(sourceRun.issueId, companyId);
           }
         }
+        let reuseReason: "idempotency_key" | "recent_open_title" | null = null;
         const issue = (await issues.create(companyId, {
           ...(issueInput as any),
           originKind: normalizedOriginKind,
@@ -2909,7 +2911,26 @@ export function buildHostServices(
           createdByUserId: actorUserId ?? null,
           actorResponsibleUserId: actorUserId ?? null,
           trustExplicitResponsibleUserId: true,
+          // After the spread: the worker must not choose its own reuse access.
+          reuseAccess: pluginCanReadIssue,
+          onDeduplicated: (reason: "idempotency_key" | "recent_open_title") => {
+            reuseReason = reason;
+          },
         })) as Issue;
+        if (reuseReason) {
+          await logPluginActivity({
+            companyId,
+            action: "issue.create_reused",
+            entityType: "issue",
+            entityId: issue.id,
+            actor: { actorAgentId, actorUserId, actorRunId },
+            details: { identifier: issue.identifier, reason: reuseReason },
+          });
+          return pluginRedactRelationSummary(companyId, issue as Issue & {
+            blockedBy: IssueRelationIssueSummary[];
+            blocks: IssueRelationIssueSummary[];
+          });
+        }
         await logPluginActivity({
           companyId,
           action: "issue.created",
