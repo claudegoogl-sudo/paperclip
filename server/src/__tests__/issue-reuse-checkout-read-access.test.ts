@@ -419,6 +419,20 @@ describeEmbeddedPostgres("issue read access on reuse and checkout paths", () => 
     expect(res.body.id).not.toBe(hidden.id);
   });
 
+  it("finds a readable title match behind many unreadable ones", async () => {
+    const f = await fixture();
+    for (let index = 0; index < 45; index += 1) await f.privateIssue();
+    const open = await f.svc.create(f.companyId, { title: "Quarterly review", createdByUserId: f.owner });
+
+    const res = await request(appFor(await f.agentActor(f.unrelated.id)))
+      .post(`/api/companies/${f.companyId}/issues`)
+      .send({ title: "Quarterly review", parentId: null });
+
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(open.id);
+    expect(JSON.stringify(res.body)).not.toContain(CANARY);
+  });
+
   it("applies the plugin read check to plugin reuse and ignores a worker-chosen access", async () => {
     const f = await fixture();
     const hidden = await f.privateIssue({ idempotencyKey: "plugin-1", reuseAccess: "internal" });

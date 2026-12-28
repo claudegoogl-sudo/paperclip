@@ -2057,6 +2057,8 @@ type IssueLastActivityStat = {
   latestLogAt: Date | null;
 };
 
+const TITLE_MATCH_BATCH_SIZE = 20;
+
 async function mayReuseIssue(
   reuseAccess: IssueReuseAccess | undefined,
   candidate: typeof issues.$inferSelect,
@@ -11047,34 +11049,36 @@ export function issueService(db: Db) {
           }
         }
         if (!existingIssue && deduplicateByTitle && reuseAccess) {
-          const titleMatches = await tx
-            .select()
-            .from(issues)
-            .where(
-              and(
-                eq(issues.companyId, companyId),
-                issueData.parentId
-                  ? eq(issues.parentId, issueData.parentId)
-                  : isNull(issues.parentId),
-                ...(parentAdjustment?.applied && requestedParentId
-                  ? [eq(issues.privacyParentIssueId, requestedParentId)]
-                  : []),
-                isNull(issues.hiddenAt),
-                notInArray(issues.status, ["done", "cancelled"]),
-                gte(
-                  issues.createdAt,
-                  new Date(Date.now() - 48 * 60 * 60 * 1000),
-                ),
-                sql`lower(regexp_replace(btrim(${issues.title}), '\\s+', ' ', 'g')) = ${normalizedTitle}`,
-              ),
-            )
-            .orderBy(asc(issues.createdAt), asc(issues.id));
-          // A match the actor cannot read is no match: skip it silently.
-          for (const candidate of titleMatches) {
-            if (!(await mayReuseIssue(reuseAccess, candidate, tx))) continue;
-            existingIssue = candidate;
-            deduplicationReason = "recent_open_title";
-            break;
+          const titleMatch = and(
+            eq(issues.companyId, companyId),
+            issueData.parentId
+              ? eq(issues.parentId, issueData.parentId)
+              : isNull(issues.parentId),
+            ...(parentAdjustment?.applied && requestedParentId
+              ? [eq(issues.privacyParentIssueId, requestedParentId)]
+              : []),
+            isNull(issues.hiddenAt),
+            notInArray(issues.status, ["done", "cancelled"]),
+            gte(issues.createdAt, new Date(Date.now() - 48 * 60 * 60 * 1000)),
+            sql`lower(regexp_replace(btrim(${issues.title}), '\\s+', ' ', 'g')) = ${normalizedTitle}`,
+          );
+          // Read in small batches: the first match is usually the one to reuse.
+          for (let offset = 0; !existingIssue; offset += TITLE_MATCH_BATCH_SIZE) {
+            const batch = await tx
+              .select()
+              .from(issues)
+              .where(titleMatch)
+              .orderBy(asc(issues.createdAt), asc(issues.id))
+              .limit(TITLE_MATCH_BATCH_SIZE)
+              .offset(offset);
+            // A match the actor cannot read is no match: skip it silently.
+            for (const candidate of batch) {
+              if (!(await mayReuseIssue(reuseAccess, candidate, tx))) continue;
+              existingIssue = candidate;
+              deduplicationReason = "recent_open_title";
+              break;
+            }
+            if (batch.length < TITLE_MATCH_BATCH_SIZE) break;
           }
         }
         if (existingIssue) {
