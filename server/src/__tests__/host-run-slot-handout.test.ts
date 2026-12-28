@@ -305,6 +305,26 @@ describeEmbeddedPostgres("ranked hand-out of free host run slots", { timeout: 12
     const heartbeat = await buildHeartbeat(1);
     const companyId = await seedCompany();
     const free = await occupySlot(companyId);
+    // Ranks first (person work, ready), and its claim is refused: its daily run cap is used up.
+    const capped = await seedAgent(companyId);
+    await db.update(agents).set({ runtimeConfig: { heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 5,
+      maxDailyRuns: 1 } } }).where(eq(agents.id, capped.agentId));
+    await db.insert(heartbeatRuns).values({ id: randomUUID(), companyId, agentId: capped.agentId, status: "succeeded",
+      contextSnapshot: {}, startedAt: new Date(), finishedAt: new Date() });
+    const cappedRun = await queueRun(capped, { byPerson: true, minutesOld: 30 });
+    const nextRun = await queueRun(await seedAgent(companyId), { minutesOld: 1 });
+
+    await free();
+    await heartbeat.resumeQueuedRunsAfterDrain();
+
+    await vi.waitFor(async () => expect(await statusOf(nextRun)).toBe("running"), WAIT);
+    expect(await statusOf(cappedRun)).toBe("cancelled");
+  });
+
+  it("AC5: a blocked dependency does not take the slot", async () => {
+    const heartbeat = await buildHeartbeat(1);
+    const companyId = await seedCompany();
+    const free = await occupySlot(companyId);
     const blockedAgent = await seedAgent(companyId);
     const blockerId = await seedIssue(await seedAgent(companyId));
     const blockedId = await seedIssue(blockedAgent, { byPerson: true });

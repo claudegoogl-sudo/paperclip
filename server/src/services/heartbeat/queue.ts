@@ -2402,11 +2402,12 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   // Every run still passes the ordinary per-agent claim and dispatch gates.
   // The free slots are host-wide, so they are ranked across all companies even
   // when the caller saw work of one company only.
-  async function resumeQueuedRunsAfterDrain(_scope?: { companyId: string }) {
+  // A periodic pass keeps the claim backoff of refused runs; an event retries them at once.
+  async function resumeQueuedRunsAfterDrain(scope?: { companyId?: string; periodic?: boolean }) {
     const refreshing = refreshRunAdmission();
     if (refreshing) await refreshing;
     if (isRunAdmissionClosed() || (await getSchedulingSuppression()).suppressed) return;
-    await runSlotHandOut.handOut({ attachSetupRequest: true, retryRefused: true });
+    await runSlotHandOut.handOut({ attachSetupRequest: true, retryRefused: !scope?.periodic });
   }
 
   // Startup fast path: start queued turns that never executed, on agents with

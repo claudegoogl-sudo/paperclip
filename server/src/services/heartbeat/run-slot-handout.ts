@@ -41,7 +41,7 @@ type HeartbeatRun = typeof heartbeatRuns.$inferSelect;
 export type RunSlotRequest = { attachSetupRequest: boolean; retryRefused: boolean };
 
 type HandOutRequest = RunSlotRequest & {
-  /** Agents whose caller asked for the hand-out; only their errors and deferrals reach the caller. */
+  /** Agents whose caller asked for the hand-out; a refusal for lack of a slot is recorded for them. */
   requested: ReadonlySet<string>;
   /** Restricts the hand-out to these agents (startup dispatch). */
   only: ReadonlySet<string> | null;
@@ -101,7 +101,10 @@ export const outsideDispatchPass = <T>(fn: () => T): T => insideDispatchPass.exi
 // Hand-outs run one at a time in this process, across service instances. The key shares the
 // per-agent coalescing: a request made during a hand-out joins the one follow-up hand-out.
 const HAND_OUT_KEY = "host:run-slot-hand-out";
-const claimListeners = new Set<HeartbeatRun[]>();
+// What happened while a caller waited. A request that joins the follow-up hand-out still sees
+// what the running one did for its agent.
+type Outcome = { claimed: HeartbeatRun[]; errors: Map<string, unknown> };
+const waitingCallers = new Set<Outcome>();
 // A hand-out starts other agents' runs, so it runs through an instance that can execute any of
 // them (one built with the plugin worker manager), whichever instance asked for it.
 type HandOutPass = (request: HandOutRequest, signal: AbortSignal) => Promise<void>;
@@ -215,11 +218,19 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
 
   async function runHandOut(request: HandOutRequest, signal: AbortSignal) {
     if (!await deps.isOpen() || await deps.isBlocked()) return;
-    let failure: { err: unknown } | null = null;
-    // One agent's failure must not stop the hand-out, nor fail a caller that asked for another.
+    // One agent's failure does not stop the hand-out; each caller decides whether it is its own.
     const onError = (agentId: string, err: unknown) => {
-      if (request.requested.size === 0 || request.requested.has(agentId)) failure ??= { err };
+      for (const caller of waitingCallers) caller.errors.set(agentId, err);
       logger.warn({ err, agentId }, "an agent was left out of the run slot hand-out after an error");
+    };
+    const deferred = new Set<string>();
+    const recordDeferrals = (agents: Array<{ agentId: string; companyId: string }>, details: Record<string, unknown>) => {
+      for (const { agentId, companyId } of agents) {
+        // A periodic pass has no requester and stays silent while the host is full.
+        if (!request.requested.has(agentId) || deferred.has(agentId)) continue;
+        deferred.add(agentId);
+        deps.recordDeferral(agentId, { companyId, path: "hand_out", ...details });
+      }
     };
     const offer = async (agentId: string, maxClaims?: number) => {
       try {
@@ -242,18 +253,19 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
       if (waiting.length === 0) break;
       const slots = await deps.probeSlots();
       if (slots.free <= 0) {
-        // A periodic pass has no requester and stays silent while the host is full.
-        for (const { agent } of waiting) {
-          if (round === 0 && request.requested.has(agent.id)) {
-            deps.recordDeferral(agent.id, { companyId: agent.companyId, path: "hand_out", ...slots.details });
-          }
+        if (round === 0) {
+          recordDeferrals(waiting.map(({ agent }) => ({ agentId: agent.id, companyId: agent.companyId })), slots.details);
         }
         break;
       }
       let remaining = await rankWaiting(waiting, cutoff, onError);
       let claimedInRound = false;
       while (remaining.length && !signal.aborted) {
-        if ((await deps.probeSlots()).free <= 0) break;
+        const left = await deps.probeSlots();
+        if (left.free <= 0) {
+          if (round === 0) recordDeferrals(remaining, left.details);
+          break;
+        }
         const sinceAged = handOutsSinceAgedByDb.get(db) ?? 0;
         const { candidate, agedShare } = pickRunSlotCandidate(remaining, sinceAged);
         const agedSince = remaining.flatMap(entry => entry.agedSince ?? []);
@@ -261,7 +273,7 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
         const claimed = await offer(candidate.agentId, 1);
         if (claimed.length === 0) continue;
         claimedInRound = true;
-        for (const listener of claimListeners) listener.push(...claimed);
+        for (const caller of waitingCallers) caller.claimed.push(...claimed);
         const served = agedShare || agedSince.length === 0
           || claimed.some(run => run.createdAt.getTime() <= Math.min(...agedSince));
         handOutsSinceAgedByDb.set(db, served ? 0 : sinceAged + 1);
@@ -274,15 +286,13 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
       }
       if (!claimedInRound) break;
     }
-    if (failure) throw (failure as { err: unknown }).err;
   }
 
   if (deps.configured) configuredPassByDb.set(db, runHandOut);
 
-  /** Gives out the free slots in rank order. Returns the runs claimed while the caller waited. */
-  async function handOut(request: Partial<HandOutRequest> = {}) {
-    const claimed: HeartbeatRun[] = [];
-    claimListeners.add(claimed);
+  async function requestHandOut(request: Partial<HandOutRequest>) {
+    const outcome: Outcome = { claimed: [], errors: new Map() };
+    waitingCallers.add(outcome);
     try {
       await dispatchForAgent<HandOutRequest, void>(HAND_OUT_KEY, {
         request: { attachSetupRequest: false, retryRefused: false, requested: new Set(), only: null, ...request },
@@ -296,10 +306,20 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
         run: async (merged, signal) => ({ value: await (configuredPassByDb.get(db) ?? runHandOut)(merged, signal) }),
         track: deps.track,
       });
-      return claimed;
+      return outcome;
     } finally {
-      claimListeners.delete(claimed);
+      waitingCallers.delete(outcome);
     }
+  }
+
+  /**
+   * Gives out the free slots in rank order, for a caller that is not one agent. Returns the runs
+   * claimed while it waited; an agent's error is rethrown, so the caller retries.
+   */
+  async function handOut(request: Partial<HandOutRequest> = {}) {
+    const { claimed, errors } = await requestHandOut(request);
+    if (errors.size > 0) throw errors.values().next().value;
+    return claimed;
   }
 
   /**
@@ -309,12 +329,14 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
   async function startForAgent(agentId: string, request: RunSlotRequest): Promise<HeartbeatRun[]> {
     if (!await deps.isOpen()) return [];
     if (startupQueuedRunPassOutstanding() || !await anotherAgentWaits(agentId)) return deps.dispatch(agentId, request);
-    const pending = handOut({ ...request, requested: new Set([agentId]) });
+    const pending = requestHandOut({ ...request, requested: new Set([agentId]) });
     if (insideDispatchPass.getStore()) {
       void pending.catch(err => logger.warn({ err, agentId }, "run slot hand-out failed"));
       return [];
     }
-    return (await pending).filter(run => run.agentId === agentId);
+    const { claimed, errors } = await pending;
+    if (errors.has(agentId)) throw errors.get(agentId);
+    return claimed.filter(run => run.agentId === agentId);
   }
 
   return {

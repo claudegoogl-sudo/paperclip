@@ -347,6 +347,7 @@ rank applies when a run ends or is cancelled or reaped, at boot, and when an
 instance admission hold or a usage-limit park is cleared. Each hand-out logs
 `host run slot handed out` with the run, the agent, its waiting time and the
 rank facts. A queued run that no event starts is offered again every 45 seconds.
+This periodic offer keeps the claim backoff of a run that was refused before.
 
 When the ceiling is the scarce resource, a single agent may claim at most
 `ceil / (agents with queued work)` runs per dispatch pass, so one busy agent

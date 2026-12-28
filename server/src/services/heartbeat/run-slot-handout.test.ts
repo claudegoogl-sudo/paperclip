@@ -28,7 +28,10 @@ describe("run slot rank", () => {
 function stubDb(agentIds: string[]) {
   return {
     selectDistinct: () => ({ from: () => ({ innerJoin: () => ({ where: async () => agentIds.map(agentId => ({ agentId })) }) }) }),
-    select: () => ({ from: () => ({ where: () => ({ groupBy: async () => [] }) }) }),
+    select: () => ({ from: () => ({
+      innerJoin: () => ({ where: () => ({ limit: async () => [{ id: "queued" }] }) }),
+      where: () => ({ groupBy: async () => [] }),
+    }) }),
   } as unknown as Db;
 }
 
@@ -71,11 +74,14 @@ describe("run slot hand-out", () => {
     });
     const deps = handOutDeps({ getAgent });
 
+    // A caller that asked for the healthy agent is not failed by the broken one.
     await expect(createRunSlotHandOut(stubDb(["broken", "healthy"]), deps)
-      .handOut({ attachSetupRequest: true, requested: new Set(["healthy"]) })).resolves.toEqual([]);
+      .startForAgent("healthy", { attachSetupRequest: true, retryRefused: false })).resolves.toEqual([]);
     expect(deps.dispatch).toHaveBeenCalledExactlyOnceWith("healthy", expect.anything());
 
-    // A periodic pass has no requester: the error reaches it, so it is retried.
+    // The broken agent's own caller and a pass without one get the error, so they retry.
+    await expect(createRunSlotHandOut(stubDb(["broken"]), handOutDeps({ getAgent }))
+      .startForAgent("broken", { attachSetupRequest: false, retryRefused: false })).rejects.toThrow("broken agent");
     await expect(createRunSlotHandOut(stubDb(["broken"]), handOutDeps({ getAgent })).handOut())
       .rejects.toThrow("broken agent");
   });
