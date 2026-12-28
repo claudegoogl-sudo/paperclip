@@ -193,6 +193,7 @@ import {
 } from "@paperclipai/shared";
 import { conflict, forbidden, HttpError, notFound, unprocessable } from "../errors.js";
 import { isForeignKeyViolation, isUniqueViolation } from "../db-errors.js";
+import { assertCheckoutRunOfAgent, findRunOfAgent } from "./issue-lock-run.js";
 import { logger } from "../middleware/logger.js";
 import { parseObject } from "../adapters/utils.js";
 import {
@@ -7995,33 +7996,6 @@ export function issueService(db: Db) {
     return heartbeatRunIsTerminalOrMissing(dbOrTx, runId);
   }
 
-  // A run can become the lock holder of an issue only for the agent and company
-  // it belongs to. A run never changes either, so this needs no row lock.
-  // Returns null for any other run.
-  async function findActorRun(
-    dbOrTx: Pick<Db, "select">,
-    actor: { issueId: string; companyId: string; agentId: string; runId: string },
-  ) {
-    const run = await dbOrTx
-      .select({ status: heartbeatRuns.status })
-      .from(heartbeatRuns)
-      .where(
-        and(
-          eq(heartbeatRuns.id, actor.runId),
-          eq(heartbeatRuns.agentId, actor.agentId),
-          eq(heartbeatRuns.companyId, actor.companyId),
-        ),
-      )
-      .then((rows) => rows[0] ?? null);
-    if (!run) {
-      logger.warn(
-        { issueId: actor.issueId, companyId: actor.companyId, agentId: actor.agentId, runId: actor.runId },
-        "refused issue lock for a run that does not belong to the agent",
-      );
-    }
-    return run;
-  }
-
   async function adoptStaleCheckoutRun(input: {
     issueId: string;
     actorAgentId: string;
@@ -8068,7 +8042,7 @@ export function issueService(db: Db) {
           .from(heartbeatRuns)
           .where(eq(heartbeatRuns.id, input.expectedCheckoutRunId))
           .then((rows) => rows[0] ?? null),
-        findActorRun(tx, {
+        findRunOfAgent(tx, {
           issueId: input.issueId,
           companyId: lockedIssue.companyId,
           agentId: input.actorAgentId,
@@ -8172,7 +8146,7 @@ export function issueService(db: Db) {
       await tx.execute(
         sql`select ${heartbeatRuns.id} from ${heartbeatRuns} where ${heartbeatRuns.id} = ${input.actorRunId} for update`,
       );
-      const actorRun = await findActorRun(tx, {
+      const actorRun = await findRunOfAgent(tx, {
         issueId: input.issueId,
         companyId: lockedIssue.companyId,
         agentId: input.actorAgentId,
@@ -13299,20 +13273,12 @@ export function issueService(db: Db) {
       }
 
       // Refuse a foreign run before the first write below.
-      if (
-        checkoutRunId &&
-        !(await findActorRun(db, {
+      if (checkoutRunId) {
+        await assertCheckoutRunOfAgent(db, {
           issueId: id,
           companyId: issueCompany.companyId,
           agentId,
           runId: checkoutRunId,
-        }))
-      ) {
-        throw forbidden("Checkout run does not belong to this agent", {
-          code: "checkout_run_not_owned",
-          issueId: id,
-          agentId,
-          checkoutRunId,
         });
       }
 

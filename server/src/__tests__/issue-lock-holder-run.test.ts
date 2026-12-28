@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { activityLog, agents, companies, createDb, heartbeatRuns, issues } from "@paperclipai/db";
+import { activityLog, agents, companies, createDb, executionWorkspaces, heartbeatRuns, issues } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { errorHandler } from "../middleware/index.js";
 import { issueRoutes } from "../routes/issues.js";
@@ -209,6 +209,29 @@ describeEmbeddedPostgres("issue lock holder is a run of the acting agent", () =>
       expect(res.status, JSON.stringify(res.body)).toBe(403);
       expect(res.body.details).toMatchObject({ code: "checkout_run_not_owned" });
       expect(await readIssue(issueId)).toEqual(before);
+    });
+
+    it("is refused by POST /checkout before a closed workspace is reopened", async () => {
+      const seeded = await seed();
+      const workspaceId = randomUUID();
+      await db.insert(executionWorkspaces).values({
+        id: workspaceId, companyId: seeded.companyId, mode: "isolated_workspace",
+        strategyType: "git_worktree", name: "Closed", status: "archived", closedAt: new Date(),
+      });
+      const issueId = await seedIssue(seeded.companyId, {
+        assigneeAgentId: seeded.agentId, executionWorkspaceId: workspaceId,
+      });
+      const readWorkspace = async () =>
+        (await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, workspaceId)))[0]!;
+      const before = { issue: await readIssue(issueId), workspace: await readWorkspace() };
+
+      const res = await request(appFor(seeded.companyId, seeded.agentId, seeded[foreign]))
+        .post(`/api/issues/${issueId}/checkout`)
+        .send({ agentId: seeded.agentId, expectedStatuses: ["todo"] });
+
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.details).toMatchObject({ code: "checkout_run_not_owned" });
+      expect({ issue: await readIssue(issueId), workspace: await readWorkspace() }).toEqual(before);
     });
 
     it("is refused by PATCH on an issue in progress", async () => {
