@@ -1,0 +1,303 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { and, eq, gte, inArray, sql } from "drizzle-orm";
+import { agents, companies, heartbeatRuns, issues, type Db } from "@paperclipai/db";
+import { parseObject } from "../../adapters/utils.js";
+import { logger } from "../../middleware/logger.js";
+import { dispatchForAgent } from "../agent-start-lock.js";
+import { shouldCancelRunsForNonInvokableAgent, type AgentInvokability } from "../agent-invokability.js";
+import {
+  OLDEST_DISPATCH_SHARE,
+  hasQueuedRunAged,
+  isPersonRequestedRun,
+  type QueuedRunDispatchFacts,
+} from "./queued-run-dispatch-order.js";
+import { queuedRunDispatchFacts, type QueuedRunDispatchRun } from "./queued-run-line.js";
+
+/**
+ * Fork: the ranked hand-out of free host run slots.
+ *
+ * The host-wide ceiling leaves agents waiting with queued runs. Without this, the agent whose
+ * run just ended (or that was woken last) took the free slot back. Every dispatch request made
+ * while another agent has queued work goes through here, and the slots are given out in this
+ * order, read from the database so that every service instance sees the same waiting agents:
+ *
+ *  1. agents with a run a person waits on;
+ *  2. then agents running nothing, then the agent whose run just ended, then busy agents;
+ *  3. then the oldest queued run;
+ *  4. but at least 1 of 4 hand-outs goes to the agent with the oldest run that has waited
+ *     past the aging bound.
+ *
+ * One agent gets at most one slot per round. An agent that claims nothing is passed over. Which
+ * of its runs starts stays the choice of the agent's own dispatch pass.
+ */
+
+type AgentRow = typeof agents.$inferSelect;
+type HeartbeatRun = typeof heartbeatRuns.$inferSelect;
+
+export type RunSlotRequest = { attachSetupRequest: boolean; retryRefused: boolean };
+
+type HandOutRequest = RunSlotRequest & {
+  /** Agents whose caller asked for the hand-out; only their errors and deferrals reach the caller. */
+  requested: ReadonlySet<string>;
+  /** Restricts the hand-out to these agents (startup dispatch). */
+  only: ReadonlySet<string> | null;
+};
+
+export type RunSlotCandidate = {
+  agentId: string;
+  companyId: string;
+  personWaiting: boolean;
+  /** 0: runs nothing; 1: its run just ended; 2: already runs something; 3: nothing ready. */
+  tier: 0 | 1 | 2 | 3;
+  oldestQueuedAt: number;
+  /** Creation time of its oldest ready run that waited past the aging bound, or null. */
+  agedSince: number | null;
+};
+
+export function rankRunSlotCandidates(candidates: readonly RunSlotCandidate[]) {
+  return [...candidates].sort((left, right) =>
+    Number(right.personWaiting) - Number(left.personWaiting)
+    || left.tier - right.tier
+    || left.oldestQueuedAt - right.oldestQueuedAt);
+}
+
+/** The next agent to offer a slot to. `agedShare`: it is picked for its old run, not its rank. */
+export function pickRunSlotCandidate(ranked: readonly RunSlotCandidate[], handOutsSinceAged: number) {
+  if (handOutsSinceAged >= OLDEST_DISPATCH_SHARE - 1) {
+    let oldest: RunSlotCandidate | null = null;
+    for (const candidate of ranked) {
+      if (candidate.agedSince !== null && (!oldest || candidate.agedSince < oldest.agedSince!)) oldest = candidate;
+    }
+    if (oldest) return { candidate: oldest, agedShare: true };
+  }
+  return { candidate: ranked[0]!, agedShare: false };
+}
+
+export function runSlotCandidate(agent: Pick<AgentRow, "id" | "companyId">, facts: readonly QueuedRunDispatchFacts[],
+  input: { runningCount: number; justEnded: boolean; now: Date }): RunSlotCandidate {
+  const ready = facts.filter(run => run.readinessRank < 3);
+  const oldest = (runs: readonly QueuedRunDispatchFacts[]) => Math.min(...runs.map(run => run.createdAt.getTime()));
+  const aged = ready.filter(run => hasQueuedRunAged(run, input.now));
+  return {
+    agentId: agent.id,
+    companyId: agent.companyId,
+    personWaiting: ready.some(run => isPersonRequestedRun(run) || run.personTask),
+    tier: ready.length === 0 ? 3 : input.justEnded ? 1 : input.runningCount === 0 ? 0 : 2,
+    oldestQueuedAt: oldest(ready.length ? ready : facts),
+    agedSince: aged.length ? oldest(aged) : null,
+  };
+}
+
+// Set while a dispatch pass runs, its post-pass effects included. A hand-out awaits dispatch
+// passes, so a request made from inside one must not wait for the hand-out.
+const insideDispatchPass = new AsyncLocalStorage<true>();
+export const runInDispatchPass = <T>(fn: () => T): T => insideDispatchPass.run(true, fn);
+export const outsideDispatchPass = <T>(fn: () => T): T => insideDispatchPass.exit(fn);
+
+// Hand-outs run one at a time in this process, across service instances. The key shares the
+// per-agent coalescing: a request made during a hand-out joins the one follow-up hand-out.
+const HAND_OUT_KEY = "host:run-slot-hand-out";
+const claimListeners = new Set<HeartbeatRun[]>();
+const handOutsSinceAgedByDb = new WeakMap<Db, number>();
+
+export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, deps: {
+  /** False while this server starts no runs (shutdown, task drain). */
+  isOpen: () => Promise<boolean>;
+  /** A usage-limit park or an instance admission hold: nothing starts. */
+  isBlocked: () => Promise<boolean>;
+  dispatch: (agentId: string, request: RunSlotRequest & { maxClaims?: number }) => Promise<HeartbeatRun[]>;
+  probeSlots: () => Promise<{ free: number; details: Record<string, unknown> }>;
+  recordDeferral: (agentId: string, details: Record<string, unknown>) => void;
+  getAgent: (agentId: string) => Promise<AgentRow | null>;
+  getAgentInvokability: (agent: AgentRow) => Promise<AgentInvokability>;
+  maxConcurrentRuns: (agent: AgentRow) => number;
+  getCutoff: () => Promise<Date | null>;
+  listQueuedRuns: (agentId: string, cutoff: Date | null) => Promise<R[]>;
+  listDependencyReadiness: (companyId: string, runs: R[]) => Promise<Map<string, { isDependencyReady: boolean }>>;
+  track: (promise: Promise<unknown>) => void;
+}) {
+  const queuedIn = (cutoff: Date | null) => and(
+    eq(heartbeatRuns.status, "queued"),
+    eq(companies.status, "active"),
+    cutoff ? gte(heartbeatRuns.createdAt, cutoff) : undefined,
+  );
+
+  async function anotherAgentWaits(agentId: string) {
+    const rows = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
+      .innerJoin(companies, eq(companies.id, heartbeatRuns.companyId))
+      .where(and(queuedIn(await deps.getCutoff()), sql`${heartbeatRuns.agentId} <> ${agentId}`))
+      .limit(1);
+    return rows.length > 0;
+  }
+
+  async function lastEndedAgentId() {
+    const rows = await db.execute<{ agent_id: string }>(sql`
+      select latest.agent_id from ${companies} c
+      cross join lateral (
+        select r.agent_id, r.finished_at from ${heartbeatRuns} r
+        where r.company_id = c.id and r.finished_at is not null and r.started_at is not null
+        order by r.finished_at desc nulls last limit 1
+      ) latest
+      where c.status = 'active'
+      order by latest.finished_at desc limit 1`);
+    return [...rows][0]?.agent_id ?? null;
+  }
+
+  /** Agents with queued runs: the ones that can be offered a slot, and the non-invokable ones. */
+  async function waitingAgents(only: ReadonlySet<string> | null, cutoff: Date | null) {
+    const rows = await db.selectDistinct({ agentId: heartbeatRuns.agentId }).from(heartbeatRuns)
+      .innerJoin(companies, eq(companies.id, heartbeatRuns.companyId))
+      .where(queuedIn(cutoff));
+    const running = await db.select({ agentId: heartbeatRuns.agentId, count: sql<number>`count(*)` })
+      .from(heartbeatRuns).where(eq(heartbeatRuns.status, "running")).groupBy(heartbeatRuns.agentId);
+    const runningByAgent = new Map(running.map(row => [row.agentId, Number(row.count)]));
+    const waiting: Array<{ agent: AgentRow; runningCount: number }> = [];
+    const blocked: Array<{ agentId: string; cancel: boolean }> = [];
+    for (const { agentId } of rows) {
+      if (only && !only.has(agentId)) continue;
+      const agent = await deps.getAgent(agentId);
+      if (!agent) continue;
+      const invokability = await deps.getAgentInvokability(agent);
+      if (!invokability.invokable) {
+        blocked.push({ agentId, cancel: shouldCancelRunsForNonInvokableAgent(invokability) });
+        continue;
+      }
+      const runningCount = runningByAgent.get(agentId) ?? 0;
+      if (runningCount < deps.maxConcurrentRuns(agent)) waiting.push({ agent, runningCount });
+    }
+    return { waiting, blocked };
+  }
+
+  async function rankWaiting(waiting: Array<{ agent: AgentRow; runningCount: number }>, cutoff: Date | null) {
+    const endedAgentId = await lastEndedAgentId();
+    const now = new Date();
+    const candidates: RunSlotCandidate[] = [];
+    for (const { agent, runningCount } of waiting) {
+      const queuedRuns = await deps.listQueuedRuns(agent.id, cutoff);
+      if (queuedRuns.length === 0) continue;
+      const dependencyReadiness = await deps.listDependencyReadiness(agent.companyId, queuedRuns);
+      const issueIds = [...new Set(queuedRuns.flatMap(run => {
+        const issueId = parseObject(run.contextSnapshot).issueId;
+        return typeof issueId === "string" && issueId ? [issueId] : [];
+      }))];
+      const issueRows = issueIds.length
+        ? await db.select({ id: issues.id, status: issues.status, priority: issues.priority,
+          createdByUserId: issues.createdByUserId }).from(issues)
+          .where(and(eq(issues.companyId, agent.companyId), inArray(issues.id, issueIds)))
+        : [];
+      const { facts } = await queuedRunDispatchFacts(db, { agent, queuedRuns, dependencyReadiness,
+        issueById: new Map(issueRows.map(row => [row.id, row])), now, checkPersonOrigin: true });
+      candidates.push(runSlotCandidate(agent, facts, { runningCount, justEnded: agent.id === endedAgentId, now }));
+    }
+    return rankRunSlotCandidates(candidates);
+  }
+
+  async function runHandOut(request: HandOutRequest, signal: AbortSignal) {
+    if (!await deps.isOpen() || await deps.isBlocked()) return;
+    let failure: { err: unknown } | null = null;
+    // Another agent's failed pass must not stop the hand-out, nor fail an unrelated caller.
+    const offer = async (agentId: string, maxClaims?: number) => {
+      try {
+        return await deps.dispatch(agentId, { attachSetupRequest: request.attachSetupRequest,
+          retryRefused: request.retryRefused, maxClaims });
+      } catch (err) {
+        if (request.requested.size === 0 || request.requested.has(agentId)) failure ??= { err };
+        logger.warn({ err, agentId }, "dispatch of an agent failed during the run slot hand-out");
+        return [];
+      }
+    };
+    for (let round = 0; !signal.aborted; round += 1) {
+      const cutoff = await deps.getCutoff();
+      const { waiting, blocked } = await waitingAgents(request.only, cutoff);
+      // Their pass claims nothing: it attaches the setup request and cancels runs that can never start.
+      if (round === 0) {
+        for (const { agentId, cancel } of blocked) {
+          if (cancel || request.attachSetupRequest) await offer(agentId);
+        }
+      }
+      if (waiting.length === 0) break;
+      const slots = await deps.probeSlots();
+      if (slots.free <= 0) {
+        // A periodic pass has no requester and stays silent while the host is full.
+        for (const { agent } of waiting) {
+          if (round === 0 && request.requested.has(agent.id)) {
+            deps.recordDeferral(agent.id, { companyId: agent.companyId, path: "hand_out", ...slots.details });
+          }
+        }
+        break;
+      }
+      let remaining = await rankWaiting(waiting, cutoff);
+      let claimedInRound = false;
+      while (remaining.length && !signal.aborted) {
+        if ((await deps.probeSlots()).free <= 0) break;
+        const sinceAged = handOutsSinceAgedByDb.get(db) ?? 0;
+        const { candidate, agedShare } = pickRunSlotCandidate(remaining, sinceAged);
+        const agedSince = remaining.flatMap(entry => entry.agedSince ?? []);
+        remaining = remaining.filter(entry => entry !== candidate);
+        const claimed = await offer(candidate.agentId, 1);
+        if (claimed.length === 0) continue;
+        claimedInRound = true;
+        for (const listener of claimListeners) listener.push(...claimed);
+        const served = agedShare || agedSince.length === 0
+          || claimed.some(run => run.createdAt.getTime() <= Math.min(...agedSince));
+        handOutsSinceAgedByDb.set(db, served ? 0 : sinceAged + 1);
+        for (const run of claimed) {
+          logger.info({ runId: run.id, agentId: run.agentId, companyId: run.companyId,
+            queuedForMs: Date.now() - run.createdAt.getTime(), agedShare, personWaiting: candidate.personWaiting,
+            tier: candidate.tier, otherWaitingAgents: remaining.length },
+          "host run slot handed out");
+        }
+      }
+      if (!claimedInRound) break;
+    }
+    if (failure) throw (failure as { err: unknown }).err;
+  }
+
+  /** Gives out the free slots in rank order. Returns the runs claimed while the caller waited. */
+  async function handOut(request: Partial<HandOutRequest> = {}) {
+    const claimed: HeartbeatRun[] = [];
+    claimListeners.add(claimed);
+    try {
+      await dispatchForAgent<HandOutRequest, void>(HAND_OUT_KEY, {
+        request: { attachSetupRequest: false, retryRefused: false, requested: new Set(), only: null, ...request },
+        idle: undefined,
+        merge: (current, next) => ({
+          attachSetupRequest: current.attachSetupRequest || next.attachSetupRequest,
+          retryRefused: current.retryRefused || next.retryRefused,
+          requested: new Set([...current.requested, ...next.requested]),
+          only: current.only && next.only ? new Set([...current.only, ...next.only]) : null,
+        }),
+        run: async (merged, signal) => ({ value: await runHandOut(merged, signal) }),
+        track: deps.track,
+      });
+      return claimed;
+    } finally {
+      claimListeners.delete(claimed);
+    }
+  }
+
+  /**
+   * A dispatch request for one agent. With no other agent waiting it is that agent's own pass;
+   * otherwise the free slots go out in rank order and only this agent's claims are returned.
+   */
+  async function startForAgent(agentId: string, request: RunSlotRequest): Promise<HeartbeatRun[]> {
+    if (!await deps.isOpen()) return [];
+    if (!await anotherAgentWaits(agentId)) return deps.dispatch(agentId, request);
+    const pending = handOut({ ...request, requested: new Set([agentId]) });
+    if (insideDispatchPass.getStore()) {
+      void pending.catch(err => logger.warn({ err, agentId }, "run slot hand-out failed"));
+      return [];
+    }
+    return (await pending).filter(run => run.agentId === agentId);
+  }
+
+  return {
+    handOut,
+    startForAgent(agentId: string, request: RunSlotRequest) {
+      const pending = startForAgent(agentId, request);
+      // Tracked from the request on, so a drain waits for it before the dispatch pass exists.
+      deps.track(pending.then(() => undefined, () => undefined));
+      return pending;
+    },
+  };
+}

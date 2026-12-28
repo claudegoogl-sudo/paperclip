@@ -323,10 +323,30 @@ before every dispatch, across all agents and all companies:
 The resolved value is logged once at startup as `resolved host-wide concurrent
 run ceiling`, with `source` (`env` or `default`) and the detected `vcpuCount`.
 
-Runs refused by the ceiling **stay queued** — they are never cancelled or failed —
-and are re-offered a slot as soon as a running run finishes. Each refusal logs
-`heartbeat dispatch deferred by host concurrent-run ceiling` at `warn` with the
-current host count and ceiling, so throttling is distinguishable from idleness.
+Runs refused by the ceiling **stay queued** — they are never cancelled or failed.
+A refused dispatch request logs `heartbeat dispatch deferred by host
+concurrent-run ceiling` at `warn` with the current host count and ceiling, so
+throttling is distinguishable from idleness. The periodic check is silent while
+no slot is free.
+
+### Who gets a free slot
+
+While another agent has queued work, free slots are handed out in rank order,
+not to the agent whose run just ended. The rank is:
+
+1. Agents with a run that a person waits on.
+2. Then agents that run nothing, then the agent whose run just ended, then
+   agents that already run something.
+3. Then the oldest queued run.
+4. At least 1 of 4 hand-outs goes to the agent with the oldest run that has
+   waited more than 60 minutes.
+
+One agent gets at most one slot per round. An agent that cannot claim is passed
+over. The agent's own dispatch order picks which of its runs starts. The same
+rank applies when a run ends or is cancelled or reaped, at boot, and when an
+instance admission hold or a usage-limit park is cleared. Each hand-out logs
+`host run slot handed out` with the run, the agent, its waiting time and the
+rank facts. A queued run that no event starts is offered again every 45 seconds.
 
 When the ceiling is the scarce resource, a single agent may claim at most
 `ceil / (agents with queued work)` runs per dispatch pass, so one busy agent
