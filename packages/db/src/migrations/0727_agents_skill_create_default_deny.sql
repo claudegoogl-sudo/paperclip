@@ -30,7 +30,7 @@ WITH "target" AS (
   FROM "agents"
   WHERE lower(btrim(COALESCE("role", ''))) NOT IN ('ceo', 'cto')
     AND COALESCE("permissions"->'canCreateSkills', 'null'::jsonb) IS DISTINCT FROM 'false'::jsonb
-  FOR UPDATE
+  FOR NO KEY UPDATE
 ),
 "audited" AS (
   INSERT INTO "activity_log" ("company_id", "actor_type", "actor_id", "action", "entity_type", "entity_id", "agent_id", "details")
