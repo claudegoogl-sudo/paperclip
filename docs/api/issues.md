@@ -145,7 +145,7 @@ Structured coordination fields on `POST /api/companies/{companyId}/issues` and `
 
 In a reused issue, a `blockedBy` or `blocks` entry that the caller cannot read contains only `id`, `identifier` and `locked: true`. The activity log records each reuse as `issue.create_reused`.
 
-`POST /api/issues/{issueId}/children`, `POST /api/issues/{issueId}/checkout` and `GET /api/issues/{issueId}/accepted-plan-decompositions` also need read access to the issue in the path. Without it, the response is `404`.
+`POST /api/issues/{issueId}/children`, `POST /api/issues/{issueId}/checkout` and `GET /api/issues/{issueId}/accepted-plan-decompositions` also need read access to the issue in the path. Without it, the response is `404`. This also applies to task-bridge keys: a key can read only an issue that it created or that is assigned to its agent, so it can create a child only under such a parent.
 
 ## Update Issue
 

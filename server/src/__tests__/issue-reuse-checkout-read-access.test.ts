@@ -231,7 +231,7 @@ describeEmbeddedPostgres("issue read access on reuse and checkout paths", () => 
     const f = await fixture();
     const input = {
       title: "Chat", assigneeAgentId: f.insider.id, conversationAgentId: f.insider.id,
-      conversationUserId: f.owner, conversationState: "waiting", status: "in_review",
+      conversationUserId: f.owner, conversationState: "waiting" as const, status: "in_review",
       createdByUserId: f.owner,
     };
     const first = await f.svc.create(f.companyId, input);
@@ -292,24 +292,43 @@ describeEmbeddedPostgres("issue read access on reuse and checkout paths", () => 
     expect(await db.select().from(issues).where(eq(issues.parentId, hidden.id))).toHaveLength(0);
   });
 
-  it("needs parent read access from a task-bridge key, also inside its create boundary", async () => {
-    const f = await fixture();
-    const foreign = await f.privateIssue();
-    const own = await f.privateIssue({ title: "Bridge parent", assigneeAgentId: f.unrelated.id });
-    const actor = {
+  async function bridgeKey(f: Awaited<ReturnType<typeof fixture>>, parentIssueIds: string[], keyId: string) {
+    return appFor({
       ...(await f.agentActor(f.unrelated.id)),
       source: "agent_key",
-      keyId: randomUUID(),
-      keyScope: { kind: "task_bridge", parentIssueIds: [foreign.id, own.id] },
-    } as Express.Request["actor"];
-    const app = appFor(actor);
+      keyId,
+      keyScope: { kind: "task_bridge", parentIssueIds },
+    } as Express.Request["actor"]);
+  }
 
-    const refused = await request(app).post(`/api/issues/${foreign.id}/children`).send({ title: "New child" });
-    const allowed = await request(app).post(`/api/issues/${own.id}/children`).send({ title: "New child" });
+  it("does not let a task-bridge key create under an unreadable parent inside its boundary", async () => {
+    const f = await fixture();
+    const foreign = await f.privateIssue();
+    const app = await bridgeKey(f, [foreign.id], randomUUID());
 
-    expect(refused.status).toBe(404);
-    expect(refused.body).toEqual({ error: "Parent issue not found" });
-    expect(allowed.status).toBe(201);
+    const res = await request(app).post(`/api/issues/${foreign.id}/children`).send({ title: "New child" });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Parent issue not found" });
+    expect(await db.select().from(issues).where(eq(issues.parentId, foreign.id))).toHaveLength(0);
+  });
+
+  it("lets a task-bridge key create under a parent that it created or is assigned to", async () => {
+    const f = await fixture();
+    const keyId = randomUUID();
+    const created = await f.privateIssue({
+      title: "Bridge-created parent", createdByUserId: null, createdByAgentId: f.unrelated.id,
+      originKind: "task_bridge", originId: keyId, trustExplicitResponsibleUserId: true,
+    });
+    const assigned = await f.privateIssue({ title: "Bridge-assigned parent", assigneeAgentId: f.unrelated.id });
+    const app = await bridgeKey(f, [created.id, assigned.id], keyId);
+
+    for (const parent of [created, assigned]) {
+      const res = await request(app).post(`/api/issues/${parent.id}/children`).send({ title: "New child" });
+
+      expect(res.status).toBe(201);
+      expect(res.body.parentId).toBe(parent.id);
+    }
   });
 
   async function seedDecomposition(companyId: string, sourceIssueId: string, childIssueIds: string[]) {
