@@ -7995,6 +7995,33 @@ export function issueService(db: Db) {
     return heartbeatRunIsTerminalOrMissing(dbOrTx, runId);
   }
 
+  // A run can become the lock holder of an issue only for the agent and company
+  // it belongs to. A run never changes either, so this needs no row lock.
+  // Returns null for any other run.
+  async function findActorRun(
+    dbOrTx: Pick<Db, "select">,
+    actor: { issueId: string; companyId: string; agentId: string; runId: string },
+  ) {
+    const run = await dbOrTx
+      .select({ status: heartbeatRuns.status })
+      .from(heartbeatRuns)
+      .where(
+        and(
+          eq(heartbeatRuns.id, actor.runId),
+          eq(heartbeatRuns.agentId, actor.agentId),
+          eq(heartbeatRuns.companyId, actor.companyId),
+        ),
+      )
+      .then((rows) => rows[0] ?? null);
+    if (!run) {
+      logger.warn(
+        { issueId: actor.issueId, companyId: actor.companyId, agentId: actor.agentId, runId: actor.runId },
+        "refused issue lock for a run that does not belong to the agent",
+      );
+    }
+    return run;
+  }
+
   async function adoptStaleCheckoutRun(input: {
     issueId: string;
     actorAgentId: string;
@@ -8041,11 +8068,12 @@ export function issueService(db: Db) {
           .from(heartbeatRuns)
           .where(eq(heartbeatRuns.id, input.expectedCheckoutRunId))
           .then((rows) => rows[0] ?? null),
-        tx
-          .select({ status: heartbeatRuns.status })
-          .from(heartbeatRuns)
-          .where(eq(heartbeatRuns.id, input.actorRunId))
-          .then((rows) => rows[0] ?? null),
+        findActorRun(tx, {
+          issueId: input.issueId,
+          companyId: lockedIssue.companyId,
+          agentId: input.actorAgentId,
+          runId: input.actorRunId,
+        }),
       ]);
       const stale =
         !existingRun || TERMINAL_HEARTBEAT_RUN_STATUSES.has(existingRun.status);
@@ -8122,6 +8150,7 @@ export function issueService(db: Db) {
       const lockedIssue = await tx
         .select({
           id: issues.id,
+          companyId: issues.companyId,
           status: issues.status,
           assigneeAgentId: issues.assigneeAgentId,
           checkoutRunId: issues.checkoutRunId,
@@ -8143,11 +8172,12 @@ export function issueService(db: Db) {
       await tx.execute(
         sql`select ${heartbeatRuns.id} from ${heartbeatRuns} where ${heartbeatRuns.id} = ${input.actorRunId} for update`,
       );
-      const actorRun = await tx
-        .select({ status: heartbeatRuns.status, companyId: heartbeatRuns.companyId })
-        .from(heartbeatRuns)
-        .where(eq(heartbeatRuns.id, input.actorRunId))
-        .then((rows) => rows[0] ?? null);
+      const actorRun = await findActorRun(tx, {
+        issueId: input.issueId,
+        companyId: lockedIssue.companyId,
+        agentId: input.actorAgentId,
+        runId: input.actorRunId,
+      });
       if (!actorRun || TERMINAL_HEARTBEAT_RUN_STATUSES.has(actorRun.status))
         return null;
 
@@ -8173,7 +8203,7 @@ export function issueService(db: Db) {
         yieldedRun = holderRun;
       }
 
-      await notifyStatusCardIssueChange(tx, actorRun.companyId);
+      await notifyStatusCardIssueChange(tx, lockedIssue.companyId);
       const now = new Date();
       const adopted = await tx
         .update(issues)
@@ -13265,6 +13295,24 @@ export function issueService(db: Db) {
             "Fail Securely",
             "Secure Defaults",
           ],
+        });
+      }
+
+      // Refuse a foreign run before the first write below.
+      if (
+        checkoutRunId &&
+        !(await findActorRun(db, {
+          issueId: id,
+          companyId: issueCompany.companyId,
+          agentId,
+          runId: checkoutRunId,
+        }))
+      ) {
+        throw forbidden("Checkout run does not belong to this agent", {
+          code: "checkout_run_not_owned",
+          issueId: id,
+          agentId,
+          checkoutRunId,
         });
       }
 

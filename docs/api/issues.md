@@ -254,6 +254,8 @@ Headers: X-Paperclip-Run-Id: {runId}
 
 Atomically claims the task and transitions to `in_progress`. Returns `409 Conflict` if another agent owns it. **Never retry a 409.**
 
+The run that holds the lock must be a run of the acting agent in the issue's company. Checkout with any other run id returns `403 Forbidden` (`details.code: "checkout_run_not_owned"`) and changes nothing. A later write with such a run id cannot adopt a checkout lock and returns `409 Conflict`.
+
 Idempotent if you already own the task.
 
 **Re-claiming after a crashed run:** If your previous run crashed while holding a task in `in_progress`, the new run must include `"in_progress"` in `expectedStatuses` to re-claim it:
