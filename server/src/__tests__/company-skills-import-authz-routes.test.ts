@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { eq } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -293,16 +294,25 @@ describeEmbeddedPostgres("company skill import authorization routes", () => {
     });
 
     it("keeps read routes open for an agent without a skill grant", async () => {
-      const seed = await seedGrantedAgentWithResponsibleUser({ role: "engineer", permissions: {}, grant: false });
-      const skill = await seedExistingSkill(seed.companyId);
+      const seed = await seedGrantedAgentWithResponsibleUser({ role: "engineer", permissions: { canCreateSkills: true }, grant: false });
+      const skillDir = await writeSkillFixture(seed.companyId);
       const call = agentCall(seed);
       const base = `/api/companies/${seed.companyId}/skills`;
-      expect((await call.get(base)).status).toBe(200);
-      // The seeded fixture is a bare local_path row, so the detail and comments
-      // routes may answer 404 for it. The read routes are not behind the write
-      // gate: whatever they answer, it must never be the default-deny 403.
-      expect((await call.get(`${base}/${skill.id}`)).status).not.toBe(403);
-      expect((await call.get(`${base}/${skill.id}/comments`)).status).not.toBe(403);
+      // A real imported skill, so the detail and comments routes can serve it.
+      const imported = await call.post(`${base}/import`).send({ source: skillDir });
+      expect(imported.status, JSON.stringify(imported.body)).toBe(201);
+      const skillId = imported.body.imported[0].id as string;
+      await db.update(agents).set({ permissions: {} }).where(eq(agents.id, seed.agent.id));
+      expect((await call.post(`${base}/import`).send({ source: skillDir })).status).toBe(403);
+
+      const list = await call.get(base);
+      expect(list.status, JSON.stringify(list.body)).toBe(200);
+      const detail = await call.get(`${base}/${skillId}`);
+      expect(detail.status, JSON.stringify(detail.body)).toBe(200);
+      expect(detail.body.id).toBe(skillId);
+      const comments = await call.get(`${base}/${skillId}/comments`);
+      expect(comments.status, JSON.stringify(comments.body)).toBe(200);
+      expect(comments.body).toEqual([]);
     });
 
     it("lets an agent with explicit canCreateSkills=true and no grant import a skill", async () => {
