@@ -5405,12 +5405,6 @@ export function agentRoutes(
       await assertBoardCanManageAgentsForCompany(req, existing.companyId);
     }
 
-    // Read before the write: the grant removal below acts only on a true to false
-    // change. The control sends the field with every save, and a grant holder can
-    // have a stored false (set by the upgrade), so an unrelated save keeps it.
-    const turnsSkillWriteOff = req.body.canCreateSkills === false
-      && normalizeAgentPermissions(existing.permissions, { role: existing.role }).canCreateSkills;
-
     // Saving a CEO's hiring as off here is the board's restriction, since this
     // control shows the effective value; record who and when, so it is told
     // apart from a false saved by other writes. Keep an earlier record.
@@ -5434,11 +5428,6 @@ export function agentRoutes(
     // explicit agents:create grant that would otherwise still allow hiring.
     if (req.body.canCreateAgents === false) {
       await access.setPrincipalPermission(agent.companyId, "agent", agent.id, "agents:create", false, null);
-    }
-    // Turning skill writes off also removes a skills:create grant, which would
-    // otherwise still allow them.
-    if (turnsSkillWriteOff) {
-      await access.setPrincipalPermission(agent.companyId, "agent", agent.id, "skills:create", false, null);
     }
     await access.setPrincipalPermission(
       agent.companyId,

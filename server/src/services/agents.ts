@@ -4,7 +4,7 @@ import { type BudgetServiceHooks } from "./budgets.js";
 
 import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { agents, agentConfigRevisions, agentApiKeys, heartbeatRuns } from "@paperclipai/db";
+import { agents, agentConfigRevisions, agentApiKeys, heartbeatRuns, principalPermissionGrants } from "@paperclipai/db";
 import { computeAgentKeyExpiresAt, isUuidLike, normalizeAgentApiKeyScope, normalizeAgentUrlKey, type AgentApiKeyScope } from "@paperclipai/shared";
 
 import { conflict, notFound, unprocessable } from "../errors.js";
@@ -62,6 +62,18 @@ export function agentService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
         if (!current) return null;
         if (current.status === "pending_approval") throw conflict("Pending approval agent permissions cannot be changed before board approval");
         const protectedPermissions = preserveAgentInteractionPermissions(current.permissions, permissions);
+        // Turning skill writes off also removes a skills:create grant, which
+        // would otherwise still allow them. Decided on the locked row and in the
+        // same transaction, so a failed removal leaves the setting on and a
+        // retry completes it. Only a true to false change counts: a grant holder
+        // can have a stored false (set by the upgrade), and the control sends
+        // the field with every save.
+        if (permissions.canCreateSkills === false
+          && normalizeAgentPermissions(current.permissions, { role: current.role }).canCreateSkills) {
+          await tx.delete(principalPermissionGrants).where(and(
+            eq(principalPermissionGrants.companyId, current.companyId), eq(principalPermissionGrants.principalType, "agent"),
+            eq(principalPermissionGrants.principalId, id), eq(principalPermissionGrants.permissionKey, "skills:create")));
+        }
         await notifyAttentionRetentionWork(tx, { companyId: current.companyId });
         return tx
         .update(agents)

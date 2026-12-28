@@ -2271,31 +2271,6 @@ describe("agent permission routes", () => {
     expect(res.body.permissions.canCreateSkills).toBe(false);
   });
 
-  it.each([
-    { name: "removes the skills:create grant when skill writes are turned off", stored: true, sent: { canCreateSkills: false }, removed: true },
-    { name: "keeps the grant on a save that leaves a stored false as it is", stored: false, sent: { canCreateSkills: false }, removed: false },
-    { name: "keeps the grant when the request omits canCreateSkills", stored: true, sent: {}, removed: false },
-  ])("$name", async ({ stored, sent, removed }) => {
-    const worker = { ...baseAgent, permissions: { canCreateAgents: false, canCreateSkills: stored } };
-    mockAgentService.getById.mockResolvedValue(worker);
-    mockAgentService.updatePermissions.mockResolvedValue(worker);
-    const app = await createApp({
-      type: "board",
-      userId: "board-user",
-      source: "local_implicit",
-      isInstanceAdmin: true,
-      companyIds: [companyId],
-    });
-
-    const res = await requestApp(app, (baseUrl) => request(baseUrl)
-      .patch(`/api/agents/${agentId}/permissions`)
-      .send({ canCreateAgents: false, canAssignTasks: true, ...sent }));
-
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
-    const skillGrantWrites = mockAccessService.setPrincipalPermission.mock.calls.filter((call) => call[3] === "skills:create");
-    expect(skillGrantWrites).toEqual(removed ? [[companyId, "agent", agentId, "skills:create", false, null]] : []);
-  });
-
   it("does not let a CEO denied hiring restore it for itself or grant it to another agent", async () => {
     const ceo = { ...baseAgent, id: "ceo-agent", role: "ceo", permissions: { canCreateAgents: false, canCreateSkills: true,
       ceoHiringDeniedBy: { actorType: "user", actorId: "board-user", at: "2026-11-08T00:00:00.000Z" } } };
