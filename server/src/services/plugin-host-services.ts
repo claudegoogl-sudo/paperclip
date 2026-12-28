@@ -19,6 +19,7 @@ import {
   invites,
   issues as issuesTable,
   pluginLogs,
+  pluginManagedResources,
   principalPermissionGrants,
   projects as projectsTable,
 } from "@paperclipai/db";
