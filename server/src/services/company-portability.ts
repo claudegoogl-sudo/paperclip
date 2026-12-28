@@ -123,7 +123,7 @@ import {
 } from "./native-runtime/provider-profile.js";
 import { managedAgentProfileService } from "./managed-agent-profiles.js";
 import { CEO_HIRING_DENIAL_KEY, ceoHiringDenial } from "../lib/agent-permissions.js";
-import { agentHoldsSkillWrite } from "./skill-write-authority.js";
+import { agentHoldsSkillWrite, skillWriteHandOverDenied } from "./skill-write-authority.js";
 import { remoteAgentProfileService } from "./remote-agent-profiles.js";
 
 const EXPORT_READ_CONCURRENCY = 8;
@@ -5336,6 +5336,11 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
     }
     if (options?.assertCanCreateAgents && plan.preview.plan.agentPlans.some((entry) => entry.action === "create")) {
       await options.assertCanCreateAgents();
+    }
+    // Packaged skills are company-skill writes too. Refuse before any write.
+    if (!actorMayGrantSkillWrite && (plan.include.skills || plan.include.agents)
+      && Object.keys(pickTextFiles(plan.source.files)).some((filePath) => path.posix.basename(filePath).toLowerCase() === "skill.md")) {
+      throw skillWriteHandOverDenied("This package writes company skills, and the importing agent cannot write them.");
     }
     if (
       mode === "agent_safe"

@@ -19,10 +19,10 @@ export async function agentHoldsSkillWrite(db: Db, companyId: string, agentId: s
   return Boolean(grant);
 }
 
-export function skillWriteHandOverDenied() {
+export function skillWriteHandOverDenied(reason = "Only an actor that can write company skills may turn this on for an agent.") {
   return forbidden("Missing permission: skills:create", {
     code: "skill_permission_missing",
     permission: "skills:create",
-    reason: "Only an actor that can write company skills may turn this on for an agent.",
+    reason,
   });
 }

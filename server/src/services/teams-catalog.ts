@@ -30,6 +30,7 @@ import { companyPortabilityService } from "./company-portability.js";
 import { companySkillService } from "./company-skills.js";
 import { logActivity } from "./activity-log.js";
 import { normalizePortablePath } from "./portable-path.js";
+import { agentHoldsSkillWrite, skillWriteHandOverDenied } from "./skill-write-authority.js";
 
 type CatalogManifestFile = CatalogManifest;
 
@@ -914,6 +915,14 @@ export function teamsCatalogService(db: Db) {
       throw unprocessable(`Catalog team source preparation failed: ${prepared.errors.join("; ")}`);
     }
 
+    // An agent's install writes company skills too. Refuse before any write.
+    const installingAgentId = options.actor?.actorType === "agent" ? options.actor.agentId : null;
+    if (installingAgentId
+      && prepared.skillPreparations.some((skill) => skill.action === "catalog_install_required" || skill.action === "external_import_required")
+      && !(await agentHoldsSkillWrite(db, companyId, installingAgentId))) {
+      throw skillWriteHandOverDenied("This team installs company skills, and the installing agent cannot write them.");
+    }
+
     const defaultAdapterType = defaultSafeCatalogAdapterType();
     const importInput: CompanyPortabilityImport = {
       ...buildPortabilityInput(companyId, prepared.source, options),
@@ -949,9 +958,7 @@ export function teamsCatalogService(db: Db) {
       {
         mode: "agent_safe",
         sourceCompanyId: companyId,
-        ...(options.actor?.actorType === "agent" && options.actor.agentId
-          ? { skillWriteActor: { agentId: options.actor.agentId, companyId } }
-          : {}),
+        ...(installingAgentId ? { skillWriteActor: { agentId: installingAgentId, companyId } } : {}),
       },
     );
     warnings.push(...await prepareSkillInstalls(companyId, prepared));

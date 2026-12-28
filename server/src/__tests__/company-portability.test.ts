@@ -2194,6 +2194,28 @@ describe("company portability", () => {
     expect(result.warnings).toContain("Did not grant skills:create to Coder: the importing agent cannot write company skills.");
   });
 
+  it("refuses a packaged skill from a requesting agent that cannot write skills, before any write", async () => {
+    const portability = companyPortabilityService({} as any);
+    agentSvc.list.mockResolvedValue([]);
+    mockAgentHoldsSkillWrite.mockResolvedValue(false);
+    companySkillSvc.importPackageFiles.mockClear();
+    agentSvc.create.mockClear();
+
+    await expect(portability.importBundle({
+      source: { type: "inline", files: {
+        "COMPANY.md": ["---", "name: Import", "---", ""].join("\n"),
+        "skills/helper/SKILL.md": ["---", "name: helper", "---", "", "# Helper", ""].join("\n"),
+      } },
+      include: { company: false, agents: false, projects: false, issues: false, skills: true },
+      target: { mode: "existing_company", companyId: "company-1" },
+      collisionStrategy: "rename",
+    }, "user-1", { mode: "agent_safe", sourceCompanyId: "company-1", skillWriteActor: { agentId: "installer", companyId: "company-1" } }))
+      .rejects.toMatchObject({ status: 403, message: "Missing permission: skills:create" });
+
+    expect(companySkillSvc.importPackageFiles).not.toHaveBeenCalled();
+    expect(agentSvc.create).not.toHaveBeenCalled();
+  });
+
   it("removes import secrets created before a later import failure", async () => {
     const portability = companyPortabilityService({} as any);
     agentSvc.list.mockResolvedValue([]);
