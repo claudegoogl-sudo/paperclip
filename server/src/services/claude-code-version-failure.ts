@@ -150,6 +150,7 @@ export async function claudeCodeRetryBlocks(db: Db, companyId: string, candidate
       agentConfig: parseObject(row.adapterConfig),
       adapterConfigOverrides: parseIssueAssigneeAdapterOverrides(
         failure.pendingOverrides === undefined ? row.overrides : failure.pendingOverrides,
+        row.issueId,
       )?.adapterConfig,
       projectPolicy: null, issueSettings: null, mode: "agent_default", legacyUseProjectWorkspace: null,
     });

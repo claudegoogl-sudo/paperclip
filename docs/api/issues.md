@@ -136,6 +136,26 @@ Structured coordination fields on `POST /api/companies/{companyId}/issues` and `
 - `resultSchemaRef`: optional `<name>@<positive-integer>` schema reference (for example `test-report@1`); validated against built-in and company schemas.
 - `schemaBlocks`: optional array of `{ schema, version, data }` blocks (at most 32), combined and deduplicated with any fenced ```` ```json schema=<name>@<version> ```` blocks in `description` and validated against registered JSON Schemas.
 
+### Task adapter settings
+
+`assigneeAdapterOverrides` changes the model and effort of the assignee's runs for one task:
+
+```json
+{ "assigneeAdapterOverrides": { "adapterConfig": { "model": "claude-sonnet-5-5", "effort": "high" } } }
+```
+
+Task adapter override keys use an allow-list:
+
+| `adapterConfig` key | Agent or plugin can set it | Applied to a run |
+|---|---|---|
+| `model`, `thinking`, `effort`, `modelReasoningEffort`, `reasoningEffort`, `variant` | Yes | Yes |
+| `chrome` (boolean) | No (`403`) | Yes, when a board user set it |
+| Any other key | No (`403`) | No, also when a board user set it |
+
+The values of the first row are strings of at most 200 characters, with no control characters and no leading `-`. Another value returns `400` for an agent or plugin and is not applied to a run. `useProjectWorkspace` and `null` are allowed.
+
+This applies to every write: create, child create, accepted-plan decompositions, update and plugin writes. A refused request stores nothing. The error names the keys, not the values. Set all other adapter settings on the agent. A run that skips a stored key writes a server warning with the issue id and the key names.
+
 ## Update Issue
 
 ```
