@@ -321,6 +321,17 @@ describe("teamsCatalogService", () => {
     );
   });
 
+  it("names the installing agent for the skill-write hand-over rule, and nobody for a board install", async () => {
+    const svc = teamsCatalogService(testDb as any);
+
+    await svc.installCatalogTeam("company-1", "core-exec-team", { actor: { actorType: "agent", actorId: "agent-9", agentId: "agent-9" } });
+    expect(mockCompanyPortabilityService.importBundle.mock.calls.at(-1)![2])
+      .toMatchObject({ skillWriteActor: { agentId: "agent-9", companyId: "company-1" } });
+
+    await svc.installCatalogTeam("company-1", "core-exec-team", { actor: { actorType: "user", actorId: "board-user" } });
+    expect(mockCompanyPortabilityService.importBundle.mock.calls.at(-1)![2]).not.toHaveProperty("skillWriteActor");
+  });
+
   it("injects safe claude_local adapter defaults for every bundled agent when no overrides are supplied", async () => {
     const svc = teamsCatalogService(testDb as any);
 

@@ -94,6 +94,8 @@ export type AgentHireRecord = Pick<typeof agents.$inferSelect, "id" | "companyId
 export interface CreateAgentOptions {
   createdByAgentId?: string | null;
   createdByAgentCompanyId?: string;
+  /** The requesting agent of a hire that is not attributed to one (catalog team install). Used only for the skill-write hand-over rule. */
+  skillWriteActor?: { agentId: string; companyId: string };
   interactionTexts?: readonly string[];
   initialBudgetPolicyUserId?: string;
   setupOnly?: boolean;

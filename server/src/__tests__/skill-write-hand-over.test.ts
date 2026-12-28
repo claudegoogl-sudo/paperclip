@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { activityLog, agentConfigRevisions, agents, approvals, budgetPolicies, companies, companyMemberships, createDb, principalPermissionGrants } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { createAgentLifecycle } from "../services/agent-lifecycle.js";
@@ -113,6 +113,70 @@ describeEmbeddedPostgres("skill-write authority is passed on only by an actor th
 
     await service.update(actor.id, patch as never);
     expect(await storedSkillSetting(actor.id)).toBe(true);
+  });
+
+  it("applies the hand-over rule to a hire that only names a skill-write actor (catalog team install)", async () => {
+    const companyId = await seedCompany();
+    const installer = await seedAgent(companyId);
+
+    const cto = await createAgentLifecycle(db).requestHire(companyId, hireInput({ role: "cto", permissions: {} }),
+      { skillWriteActor: { agentId: installer.id, companyId } });
+
+    expect(await storedSkillSetting(cto.id)).toBe(false);
+  });
+
+  it("does not let an agent's role-only update turn skill writes on through the role default", async () => {
+    const companyId = await seedCompany();
+    const service = agentService(db);
+    const promoteAs = async (writer: (targetId: string) => string | null, grant = false) => {
+      const target = await seedAgent(companyId, {}, grant);
+      const writerId = writer(target.id);
+      await service.update(target.id, { role: "cto" },
+        writerId ? { recordRevision: { createdByAgentId: writerId, source: "patch" } } : undefined);
+      return storedSkillSetting(target.id);
+    };
+
+    expect(await promoteAs((id) => id)).toBe(false);
+    expect(await promoteAs((id) => id, true)).toBeUndefined();
+    expect(await promoteAs(() => null)).toBeUndefined();
+  });
+
+  const skillGrants = (agentId: string) => db.select().from(principalPermissionGrants)
+    .where(eq(principalPermissionGrants.principalId, agentId));
+
+  it("removes the skills:create grant only when skill writes change from on to off", async () => {
+    const companyId = await seedCompany();
+    const service = agentService(db);
+    const cases = [
+      { stored: true, patch: { canCreateSkills: false }, kept: 0 },
+      { stored: false, patch: { canCreateSkills: false }, kept: 1 },
+      { stored: true, patch: {}, kept: 1 },
+    ];
+    for (const { stored, patch, kept } of cases) {
+      const agent = await seedAgent(companyId, { canCreateSkills: stored }, true);
+      await service.updatePermissions(agent.id, { canCreateAgents: false, ...patch });
+      expect(await skillGrants(agent.id), JSON.stringify({ stored, patch })).toHaveLength(kept);
+    }
+  });
+
+  it("keeps the setting on when the grant cannot be removed, so a retry completes the removal", async () => {
+    const companyId = await seedCompany();
+    const service = agentService(db);
+    const agent = await seedAgent(companyId, { canCreateSkills: true }, true);
+    const turnOff = () => service.updatePermissions(agent.id, { canCreateAgents: false, canCreateSkills: false });
+    await db.execute(sql`CREATE FUNCTION block_grant_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'blocked by test'; END $$`);
+    await db.execute(sql`CREATE TRIGGER block_grant_delete BEFORE DELETE ON principal_permission_grants FOR EACH ROW EXECUTE FUNCTION block_grant_delete()`);
+    try {
+      await expect(turnOff()).rejects.toThrow();
+      expect(await storedSkillSetting(agent.id)).toBe(true);
+    } finally {
+      await db.execute(sql`DROP TRIGGER block_grant_delete ON principal_permission_grants`);
+      await db.execute(sql`DROP FUNCTION block_grant_delete()`);
+    }
+
+    await turnOff();
+    expect(await storedSkillSetting(agent.id)).toBe(false);
+    expect(await skillGrants(agent.id)).toHaveLength(0);
   });
 
   it("does not let a resubmitted hire payload turn skill writes on at activation", async () => {

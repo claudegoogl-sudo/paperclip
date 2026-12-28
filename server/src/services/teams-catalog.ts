@@ -949,6 +949,9 @@ export function teamsCatalogService(db: Db) {
       {
         mode: "agent_safe",
         sourceCompanyId: companyId,
+        ...(options.actor?.actorType === "agent" && options.actor.agentId
+          ? { skillWriteActor: { agentId: options.actor.agentId, companyId } }
+          : {}),
       },
     );
     warnings.push(...await prepareSkillInstalls(companyId, prepared));
