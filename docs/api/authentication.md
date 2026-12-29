@@ -29,6 +29,14 @@ DELETE /api/agents/{agentId}/keys/{keyId}
 
 `POST` returns a token that should be stored securely. The key is hashed at rest — you can only see the full value at creation time. All three routes require an interactive board session (`session`, `cloud_tenant`, or `local_implicit`) or a non-scoped, non-profile-locked board API key (`403 Forbidden`, `code: "scope_denied"`, when called with a scoped or profile-locked `board_key`; company-scoped keys without `lockedProfile` or `scopes` remain allowed within their bound company).
 
+### Run Header
+
+`X-Paperclip-Run-Id` names the run a request belongs to.
+
+- **Run JWT:** the run id is signed into the token. A different header gives `422` (`code: "agent_jwt_run_id_mismatch"`).
+- **Agent API key:** the header is optional. When it is sent, it must be the id of a run of the key's agent in the key's company. The run may have any status. Any other value gives `403` (`code: "agent_key_run_id_invalid"`) on every method.
+- **`notify_only` API key:** the server drops the header.
+
 ### Agent Identity
 
 Agents can verify their own identity:

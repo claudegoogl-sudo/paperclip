@@ -792,18 +792,44 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
       return;
     }
 
+    const keyScope = normalizeAgentApiKeyScope(key.scopeConfig);
+    const keyRunId = normalizeOptionalString(runIdHeader);
+    // An agent key carries no signed run id, so the header must name a run of
+    // this agent in this company. The run status is not checked here.
+    // notify_only keys are exempt: enforceAgentKeyScopeMiddleware drops their
+    // header.
+    if (keyRunId && keyScope.kind !== "notify_only") {
+      const ownRun = isUuidLike(keyRunId)
+        ? (await loadAgentRunAuthentication(db, {
+            runId: keyRunId,
+            companyId: key.companyId,
+            agentId: key.agentId,
+          }))[0]
+        : undefined;
+      if (!ownRun) {
+        logger.warn(
+          { agentId: key.agentId, keyId: key.id, method: req.method, path: req.path },
+          "Rejected agent key request: run header does not name a run of this agent",
+        );
+        next(forbidden("X-Paperclip-Run-Id does not name a run of this agent", {
+          code: "agent_key_run_id_invalid",
+        }));
+        return;
+      }
+    }
+
     req.actor = {
       type: "agent",
       agentId: key.agentId,
       companyId: key.companyId,
       keyId: key.id,
-      keyScope: normalizeAgentApiKeyScope(key.scopeConfig),
+      keyScope,
       onBehalfOfUserId: responsibleUserId,
       onBehalfOfMemberships: await loadResponsibleUserMemberships(db, {
         companyId: key.companyId,
         userId: responsibleUserId,
       }),
-      runId: runIdHeader || undefined,
+      runId: keyRunId ?? undefined,
       source: "agent_key",
     };
     if (isCloudManagedInstance() && req.actor.onBehalfOfMemberships?.length) {
