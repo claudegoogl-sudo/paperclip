@@ -154,7 +154,9 @@ Task adapter override keys use an allow-list:
 
 The values of the first row are strings of at most 200 characters, with no control characters and no leading `-`. Another value returns `400` for an agent or plugin and is not applied to a run. `useProjectWorkspace` and `null` are allowed.
 
-This applies to every write: create, child create, accepted-plan decompositions, update and plugin writes. A refused request stores nothing. The error names the keys, not the values. Set all other adapter settings on the agent. A run that skips a stored key writes a server warning with the issue id and the key names.
+The request schema runs before this check. It refuses `adapterConfig.homeMode`, and some `env` keys (shell helpers and prepared harness homes), with `400` for every caller of the issue routes.
+
+This applies to every write: create, child create, accepted-plan decompositions, update and plugin create. A plugin update cannot set the field at all. A refused request stores nothing. The error names the keys, not the values. Set all other adapter settings on the agent. A run that skips a stored key writes a server warning with the issue id and the key names.
 
 ## Update Issue
 
