@@ -23,7 +23,8 @@ export function noReopenCommentProfile(actor: {
   keyLockedProfile?: string | null;
 }): string | null {
   if (actor.type !== "board" || actor.source !== "board_key") return null;
-  const profile = actor.keyLockedProfile;
+  // Key creation keeps the typed case; profile matching elsewhere ignores it.
+  const profile = actor.keyLockedProfile?.trim().toLowerCase();
   return profile && NO_REOPEN_LOCKED_PROFILES.includes(profile) ? profile : null;
 }
 

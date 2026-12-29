@@ -185,6 +185,7 @@ describeEmbeddedPostgres("comments from the pa-job automation key on finished ta
     return {
       gateway, companyId, agentId, otherAgentId, issueId, userId,
       jobKey: await key("pa-job"),
+      upperJobKey: await key("PA-Job"),
       otherKey: await key("janitor"),
       userKey: await key(null),
     };
@@ -273,6 +274,7 @@ describeEmbeddedPostgres("comments from the pa-job automation key on finished ta
       const f = await seed(status);
       await postComment(f, f.jobKey, "[pa-job] `tests` finished: PASS");
       await postComment(f, f.jobKey, "[pa-job] with flags", { reopen: true, resume: true });
+      await postComment(f, f.upperJobKey, "[pa-job] the profile's case does not matter");
       const patched = await request(app())
         .patch(`/api/issues/${f.issueId}`)
         .set("Authorization", `Bearer ${f.jobKey}`)
