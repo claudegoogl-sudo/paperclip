@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agentApiKeys,
   agentConfigRevisions,
@@ -280,6 +280,37 @@ describeEmbeddedPostgres("agent update route authorization", () => {
       expect(after).toMatchObject({ ...REQUESTED, icon: "bot" });
     });
 
+    it("lets the board creator of a setup draft save an unchanged name with other fields", async () => {
+      const seeded = await seed();
+      // A board user who may create agents, and may not configure them.
+      const userId = `user-${randomUUID()}`;
+      await ctx.db.insert(companyMemberships).values({
+        companyId: seeded.companyId, principalType: "user", principalId: userId,
+        status: "active", membershipRole: "member",
+      });
+      await ctx.db.insert(principalPermissionGrants).values({
+        companyId: seeded.companyId, principalType: "user", principalId: userId, permissionKey: "agents:create",
+      });
+      const draftId = randomUUID();
+      await ctx.db.insert(agents).values({
+        id: draftId, companyId: seeded.companyId, name: "Draft", role: "engineer", createdByUserId: userId,
+        status: "paused", pauseReason: "setup", lifecycleState: "paused", lifecycleHolds: ["setup"],
+        adapterType: "http", adapterConfig: {}, runtimeConfig: {}, permissions: {},
+      });
+      const creator = routeApp(ctx.db, {
+        ...seeded.actor,
+        userId,
+        memberships: [{ companyId: seeded.companyId, membershipRole: "member", status: "active" }],
+      }, agentRoutes);
+
+      const mixed = await request(creator).patch(`/api/agents/${draftId}`).send({ name: "Draft", icon: "bot" });
+      const profileOnly = await request(creator).patch(`/api/agents/${draftId}`).send({ name: "Other" });
+
+      expect(mixed.status, JSON.stringify(mixed.body)).toBe(200);
+      expect(profileOnly.status, JSON.stringify(profileOnly.body)).toBe(403);
+      expect(await seeded.stored(draftId)).toMatchObject({ name: "Draft", icon: "bot" });
+    });
+
     it("does not let a runtime settings request carry a profile field", async () => {
       const seeded = await seed();
       const before = await seeded.stored();
@@ -357,6 +388,29 @@ describeEmbeddedPostgres("agent update route authorization", () => {
 
       expect(response.status, JSON.stringify(response.body)).toBe(422);
       expect(await consumed()).toBe(false);
+    });
+
+    it("rejects an agent rollback when the profile changes while it runs", async () => {
+      const seeded = await seed();
+      const revisionId = await boardSaves(seeded, { icon: "bot" });
+      await boardSaves(seeded, { icon: "cpu" });
+
+      let rollback: Promise<request.Response> | undefined;
+      await ctx.db.transaction(async (tx) => {
+        // Holds the row lock. The route still reads the old name, then its write waits.
+        await tx.update(agents).set({ name: "Board Name" }).where(eq(agents.id, seeded.agentId));
+        rollback = seeded.asAgent("post", `/agents/${seeded.agentId}/config-revisions/${revisionId}/rollback`)
+          .send({}).then((response) => response);
+        await vi.waitFor(async () => {
+          const waiting = await ctx.db.execute(sql`select 1 from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'`);
+          expect(waiting.length).toBeGreaterThan(0);
+        }, { timeout: 10_000, interval: 50 });
+      });
+      const response = await rollback!;
+
+      expect(response.status, JSON.stringify(response.body)).toBe(409);
+      expect(await seeded.stored()).toMatchObject({ name: "Board Name", icon: "cpu" });
     });
 
     it("lets an agent roll back when no profile field changes", async () => {

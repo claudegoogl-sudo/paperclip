@@ -88,11 +88,15 @@ PATCH /api/agents/{agentId}
 }
 ```
 
-A request that writes `name`, `role`, `title` or `capabilities` always runs the
-profile-change approval check, also when it writes other fields too. The other
-fields still run the settings check, and both checks must pass. An agent without
-the direct grant needs an accepted approval for the profile change, even when the
-value that it sends is unchanged.
+An agent request that writes `name`, `role`, `title` or `capabilities` always
+runs the profile-change approval check, also when it writes other fields too. The
+other fields still run the settings check, and both checks must pass. An agent
+without the direct grant needs an accepted approval for the profile change, even
+when the value that it sends is unchanged.
+
+A board request with only profile fields runs the profile-change check. A board
+request that writes other fields too runs the settings check, which also lets the
+creator of an agent setup draft finish that draft.
 
 ## Update Agent Permissions
 
@@ -265,7 +269,8 @@ POST /api/agents/{agentId}/config-revisions/{revisionId}/rollback
 View and roll back agent configuration changes.
 
 A rollback that changes `name`, `role`, `title` or `capabilities` against the
-current values also runs the profile-change approval check.
+current values also runs the profile-change approval check. An agent rollback
+gets `409` when one of these fields changes while the request runs.
 
 ## Other Writers of the Profile Fields
 
@@ -273,8 +278,8 @@ current values also runs the profile-change approval check.
   credentials get `403`.
 - `POST /api/companies/{companyId}/built-in-agents/{key}/reset` restores the
   default profile of a built-in agent. An agent caller gets `403` when this
-  would change `name`, `role`, `title` or `capabilities`. It can still reset
-  other resources with `"resources": ["instructions", "skill", "routine"]`.
+  would change `name`, `role`, `title` or `capabilities`, and its reset never
+  writes these fields. It can still reset other resources with `"resources": ["instructions", "skill", "routine"]`.
 
 ### Rename an instruction file
 

@@ -1998,13 +1998,13 @@ export function builtInAgentService(db: Db) {
     return Promise.all(DEFINITIONS.map(async (definition) => state(definition, await findSingleAgent(companyId, definition))));
   }
 
-  async function reconcileDefinitionDefaults(companyId: string, key: string) {
+  async function reconcileDefinitionDefaults(companyId: string, key: string, options: { keepProfile?: boolean } = {}) {
     const definition = requireBuiltInAgentDefinition(key);
     await ensureCompany(companyId);
     const existing = await findSingleAgent(companyId, definition);
     if (!existing) return state(definition, null);
     const patch = {
-      ...builtInAgentProfileDefaults(definition),
+      ...(options.keepProfile ? {} : builtInAgentProfileDefaults(definition)),
       icon: definition.defaultIcon ?? null,
       metadata: builtInMetadata(definition, existing.metadata),
     };
@@ -2021,7 +2021,9 @@ export function builtInAgentService(db: Db) {
     const definition = requireBuiltInAgentDefinition(key);
     const resetAgentDefaults = !input.resources || input.resources.includes("agent");
     const current = resetAgentDefaults
-      ? await reconcileDefinitionDefaults(companyId, key)
+      // An agent caller may reset only while the profile is at its defaults (the
+      // route checks that). Do not write it, so a later board edit survives.
+      ? await reconcileDefinitionDefaults(companyId, key, { keepProfile: actor?.type === "agent" })
       : await get(companyId, key);
     if (!current.agent || !definition.bundle) return current;
     const selectedBundleResources = input.resources?.filter(

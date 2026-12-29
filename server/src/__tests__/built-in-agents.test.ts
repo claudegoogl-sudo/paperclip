@@ -678,6 +678,23 @@ describeEmbeddedPostgres("built-in agents", () => {
     });
   });
 
+  it("does not write the profile when an agent caller resets", async () => {
+    const companyId = await seedCompany();
+    const builtIns = builtInAgentService(db);
+    const ready = await builtIns.ensure(companyId, "briefs", {
+      adapterType: "codex_local",
+      adapterConfig: { model: "gpt-5.4" },
+    });
+    // Stands for a board edit that lands after the route has checked the profile.
+    await agentService(db).update(ready.agentId!, { title: "Custom" });
+
+    await builtIns.reset(companyId, "briefs", { resources: ["agent"] }, {
+      type: "agent", agentId: randomUUID(), companyId, source: "agent_key",
+    });
+
+    expect((await agentService(db).getById(ready.agentId!))?.title).toBe("Custom");
+  });
+
   it("reconciles an enabled Reflection Coach bundle with skill sync and a disabled routine", async () => {
     const companyId = await seedCompany({ requireApproval: false });
     const root = await createAgentLifecycle(db).requestHire(companyId, {

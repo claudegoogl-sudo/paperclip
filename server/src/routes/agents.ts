@@ -2792,11 +2792,20 @@ export function agentRoutes(
     );
   }
 
+  function isProfileOnlyWrite(writtenFields: Record<string, unknown>) {
+    return touchesAgentProfileChangeConsentFields(writtenFields)
+      && Object.keys(writtenFields).every((key) =>
+        (AGENT_PROFILE_CHANGE_CONSENT_FIELDS as readonly string[]).includes(key),
+      );
+  }
+
   /**
    * The one profile rule for both write paths of an agent, update and revision
-   * restore: a write of a profile field needs the profile approval check, also
-   * when the request writes other fields too. The check for those other fields
-   * does not replace it. Call this after every other check of the request,
+   * restore: an agent that writes a profile field needs the profile approval
+   * check, also when the request writes other fields too. The check for those
+   * other fields does not replace it. A board caller who writes other fields too
+   * needs the check for those fields only; that check lets the creator of a
+   * setup draft finish it. Call this after every other check of the request,
    * because it can use up an approval.
    */
   async function assertAgentProfileWriteAllowed(
@@ -2805,6 +2814,7 @@ export function agentRoutes(
     writtenFields: Record<string, unknown>,
   ) {
     if (!touchesAgentProfileChangeConsentFields(writtenFields)) return;
+    if (req.actor.type === "board" && !isProfileOnlyWrite(writtenFields)) return;
     await assertCanApplyAgentProfileChange(req, targetAgent);
   }
 
@@ -4713,6 +4723,10 @@ export function agentRoutes(
     const updated = await svc.rollbackConfigRevision(id, revisionId, {
       agentId: actor.agentId,
       userId: actor.actorType === "user" ? actor.actorId : null,
+    }, {
+      // The profile decision above compared against `existing`. For an agent,
+      // reject the write if the stored profile changed since that read.
+      expectedProfile: req.actor.type === "agent" ? existing : undefined,
     });
     if (!updated) {
       res.status(404).json({ error: "Revision not found" });
@@ -6223,11 +6237,7 @@ export function agentRoutes(
     // Decide on the fields the caller sent as well as on the final patch, so a
     // server rewrite of the patch cannot drop a field from this decision.
     const writtenFields: Record<string, unknown> = { ...req.body, ...patchData };
-    const profileOnlyChange = touchesAgentProfileChangeConsentFields(writtenFields)
-      && Object.keys(writtenFields).every((key) =>
-        (AGENT_PROFILE_CHANGE_CONSENT_FIELDS as readonly string[]).includes(key),
-      );
-    if (!profileOnlyChange) {
+    if (!isProfileOnlyWrite(writtenFields)) {
       await assertCanConfigureAgentSetup(req, existing);
     }
     await assertAgentProfileWriteAllowed(req, existing, writtenFields);
