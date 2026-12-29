@@ -176,7 +176,7 @@ export function githubChatManagementService(db: Db, fetchImpl = fetch) {
       ]);
       if ([...sponsorIds].some((sponsorId) => sponsorId !== userId) &&
           actorMembership.membershipRole !== "owner" && actorMembership.membershipRole !== "admin") {
-        const [admin] = await tx.select({ id: instanceUserRoles.id }).from(instanceUserRoles)
+        const [admin] = managementContext?.actor.ignoreInstanceAdmin ? [] : await tx.select({ id: instanceUserRoles.id }).from(instanceUserRoles)
           .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
           .for("share");
         if (!admin) throw forbidden("Only company owners, company admins, and instance admins can select another person as a task sponsor or responsible member");

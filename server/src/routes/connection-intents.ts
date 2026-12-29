@@ -203,6 +203,7 @@ export function connectionIntentBoardRoutes(db: Db, heartbeat: Heartbeat) {
       return;
     }
     res.json(await service.updatePhase(req.params.interactionId as string, phase, userId, {
+      actor: req.actor,
       bypassCurrentMembershipCheck: bypassCurrentMembershipCheck(req),
       canManageOrganizationGrant: await canManageCompanyConnections(req, loaded.issue.companyId),
       setupAccess: connectionIntentPayloadSchema.shape.setupAccess.parse(req.body?.setupAccess),
@@ -213,6 +214,7 @@ export function connectionIntentBoardRoutes(db: Db, heartbeat: Heartbeat) {
     const { loaded, userId } = await addressedIntent(req);
     const input = completeConnectionIntentSchema.parse(req.body);
     const interaction = await service.complete(loaded.interaction.id, input.connectionId, userId, {
+      actor: req.actor,
       canManageOrganizationGrant: await canManageCompanyConnections(req, loaded.issue.companyId),
       bypassCurrentMembershipCheck: bypassCurrentMembershipCheck(req),
     });

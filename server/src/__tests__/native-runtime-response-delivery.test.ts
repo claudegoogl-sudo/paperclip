@@ -54,9 +54,9 @@ afterAll(async () => {
   await Promise.all([coordinatorA?.stop(), coordinatorB?.stop()]);
   await Promise.all([a?.$client.end({ timeout: 1 }), b?.$client.end({ timeout: 1 })]); await database?.cleanup();
 });
-async function pending(): Promise<PendingNativeRuntimeRequest> {
-  const request = { companyId, runId, requestId: randomUUID(), requestKind: "command_approval" as const,
-    turnId: "turn-fixture", resolverPolicy: "instance_admin" as const };
+async function pending(requestKind: "command_approval" | "user_input" = "command_approval"): Promise<PendingNativeRuntimeRequest> {
+  const request = { companyId, runId, requestId: randomUUID(), requestKind, turnId: "turn-fixture",
+    resolverPolicy: requestKind === "user_input" ? "human_only" as const : "instance_admin" as const };
   await a.insert(heartbeatRunEvents).values({ companyId, runId, agentId, seq: ++seq, eventType: "runtime_request.created",
     payload: { prpEvent: { schema: "paperclip.prp.event.v1", eventType: "runtime_request.created", sourceKind: "runner", runId,
       payload: { request: { ...request, status: "pending" } } } } });
@@ -122,5 +122,19 @@ it("retires a stale provider turn and still delivers the next pending answer", a
   await expect.poll(() => state(stale.requestId)).toBe("obsolete");
   await expect.poll(() => state(current.requestId)).toBe("queued");
   expect(provider.accepted).toHaveBeenCalledTimes(1);
+  expect(errors).toEqual([]);
+});
+
+it("does not give the delivery recheck an instance-admin role the request did not have", async () => {
+  setNativeExecutionActive(runId, false);
+  // A restricted board key enqueues with isInstanceAdmin false, although its user holds the role.
+  const request = await pending("user_input");
+  await enqueueNativeRuntimeResponse(b, { request, actor: { type: "user", userId, isInstanceAdmin: false },
+    localImplicit: false, resolution: { action: "decline" } });
+  await a.update(companyMemberships).set({ membershipRole: "viewer" }).where(eq(companyMemberships.principalId, userId));
+  provider.accepted.mockClear();
+  setNativeExecutionActive(runId, true);
+  await expect.poll(() => state(request.requestId)).toBe("denied");
+  expect(provider.accepted).not.toHaveBeenCalled();
   expect(errors).toEqual([]);
 });

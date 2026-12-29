@@ -355,6 +355,7 @@ export function toolAccessRoutes(
     outcome: "connected" | "declined" | "failed";
     canManageOrganizationGrant: boolean;
     bypassCurrentMembershipCheck: boolean;
+    actor: Request["actor"];
   }) {
     const loaded = await connectionIntents.loadIntent(input.interactionId);
     if (loaded.interaction.addresseeUserId !== input.userId) {
@@ -364,10 +365,12 @@ export function toolAccessRoutes(
     const interaction = input.outcome === "connected" && input.connectionId
       ? await connectionIntents.complete(input.interactionId, input.connectionId, input.userId, {
           oauthCompletion: true,
+          actor: input.actor,
           canManageOrganizationGrant: input.canManageOrganizationGrant,
           bypassCurrentMembershipCheck: input.bypassCurrentMembershipCheck,
         })
       : await connectionIntents.updatePhase(input.interactionId, "needs_retry", input.userId, {
+            actor: input.actor,
             bypassCurrentMembershipCheck: input.bypassCurrentMembershipCheck,
           });
     if (interaction.status === "accepted" && options.connectionIntentHeartbeat) {
@@ -1479,6 +1482,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
           userId: req.actor.userId,
           outcome: "connected",
           canManageOrganizationGrant: await isToolConnectionManager(req, pendingConnection.companyId),
+          actor: req.actor,
           bypassCurrentMembershipCheck: bypassCurrentMembershipCheck(req),
         });
         sendConnectionIntentOAuthOutcome(res, {
@@ -1536,6 +1540,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
           userId: req.actor.userId,
           outcome,
           canManageOrganizationGrant: await isToolConnectionManager(req, pendingConnection.companyId),
+          actor: req.actor,
           bypassCurrentMembershipCheck: bypassCurrentMembershipCheck(req),
         });
         sendConnectionIntentOAuthOutcome(res, {
@@ -1614,6 +1619,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
           userId: req.actor.userId,
           outcome: "connected",
           canManageOrganizationGrant: await isToolConnectionManager(req, pendingConnection.companyId),
+          actor: req.actor,
           bypassCurrentMembershipCheck: bypassCurrentMembershipCheck(req),
         });
         sendConnectionIntentOAuthOutcome(res, {
@@ -1652,6 +1658,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
           userId: req.actor.userId,
           outcome,
           canManageOrganizationGrant: await isToolConnectionManager(req, pendingConnection.companyId),
+          actor: req.actor,
           bypassCurrentMembershipCheck: bypassCurrentMembershipCheck(req),
         });
         sendConnectionIntentOAuthOutcome(res, {
@@ -1769,6 +1776,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
           userId: req.actor.userId,
           outcome,
           canManageOrganizationGrant: await isToolConnectionManager(req, pendingConnection.companyId),
+          actor: req.actor,
           bypassCurrentMembershipCheck: bypassCurrentMembershipCheck(req),
         });
         sendConnectionIntentOAuthOutcome(res, {
@@ -1810,6 +1818,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
         userId: req.actor.userId,
         outcome: "connected",
         canManageOrganizationGrant: await isToolConnectionManager(req, pendingConnection.companyId),
+        actor: req.actor,
         bypassCurrentMembershipCheck: bypassCurrentMembershipCheck(req),
       });
       sendConnectionIntentOAuthOutcome(res, {

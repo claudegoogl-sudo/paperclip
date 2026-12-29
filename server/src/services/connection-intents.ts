@@ -1,4 +1,4 @@
-import { canActorReadIssuePrivacy } from "./authorization.js";
+import { canActorReadIssuePrivacy, type AuthorizationActor } from "./authorization.js";
 import { isAgentAwaitingSetup } from "../modules/agent-lifecycle/index.js";
 import { readAiConnectionConfigurationFailure } from "./ai-connection-configuration-failure.js";
 import { assertAgentConnectionInstallAccess, connectionManagementService } from "./connection-management.js";
@@ -1317,6 +1317,8 @@ export function connectionIntentService(db: Db) {
     options: {
       canManageOrganizationGrant?: boolean;
       bypassCurrentMembershipCheck?: boolean;
+      /** The request actor. Carries board key restrictions into authorization. */
+      actor?: AuthorizationActor;
       validatedAdoption?: { agentUpdatedAt: Date; binding: AiConnectionBinding };
       /** Only the verified OAuth callback applies a saved draft audience. */
       oauthCompletion?: boolean;
@@ -1364,7 +1366,7 @@ export function connectionIntentService(db: Db) {
         throw conflict("Select the requesting agent or all agents to continue this task");
       }
       if (setupAccess && setupAccess !== "all_agents") await assertAgentConnectionInstallAccess(txDb,
-        { type: "board", userId, source: options.bypassCurrentMembershipCheck ? "local_implicit" : "session" },
+        options.actor ?? { type: "board", userId, source: options.bypassCurrentMembershipCheck ? "local_implicit" : "session" },
         loaded.issue.companyId, setupAccess.agentIds);
       if (payload.accessRequest && (payload.accessRequest.connectionId !== connectionId || !options.canManageOrganizationGrant)) {
         if (payload.accessRequest.connectionId !== connectionId) throw conflict("Use the connection named in this access request");
@@ -1766,6 +1768,8 @@ export function connectionIntentService(db: Db) {
       phase: "requested" | "authorizing" | "needs_retry",
       userId: string,
       options: {
+        /** The request actor. Carries board key restrictions into authorization. */
+        actor?: AuthorizationActor;
         bypassCurrentMembershipCheck?: boolean;
         canManageOrganizationGrant?: boolean;
         setupAccess?: ConnectionIntentInteraction["payload"]["setupAccess"];
@@ -1788,7 +1792,7 @@ export function connectionIntentService(db: Db) {
           throw conflict("Select the requesting agent or all agents to continue this task");
         }
         if (setupAccess.access !== "all_agents") await assertAgentConnectionInstallAccess(db,
-          { type: "board", userId, source: options.bypassCurrentMembershipCheck ? "local_implicit" : "session" },
+          options.actor ?? { type: "board", userId, source: options.bypassCurrentMembershipCheck ? "local_implicit" : "session" },
           loaded.issue.companyId, setupAccess.access.agentIds);
         if (!options.canManageOrganizationGrant && (setupAccess.access === "all_agents"
           || setupAccess.access.agentIds.some(id => id !== loaded.interaction.payload.requestingAgentId))) {
