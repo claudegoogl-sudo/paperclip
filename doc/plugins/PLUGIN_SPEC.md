@@ -1004,7 +1004,15 @@ Governance helpers:
 - `ctx.issues.assertCheckoutOwner({ issueId, companyId, actorAgentId, actorRunId })` lets plugin actions preserve agent-run checkout ownership.
 - `ctx.issues.requestWakeup(issueId, companyId, options)` requests assignment wakeups through host heartbeat semantics, including terminal-status, blocker, assignee, and budget hard-stop checks.
 - `ctx.issues.requestWakeups(issueIds, companyId, options)` applies the same host-owned wakeup semantics to a batch and may use an idempotency key prefix for stable coordinator retries.
-- `ctx.issues.createComment(issueId, body, companyId, options)` posts a comment attributed to the plugin's own agent by default (`options.authorAgentId`). Passing `options.actorUserId` instead attributes the comment to that human company member — this requires `issue.comments.create_human_attributed` in addition to `issue.comments.create`, and the host independently verifies `actorUserId` is an active human member of the company before applying it, so a plugin can never forge attribution to an arbitrary or inactive user. A human-attributed comment on a non-terminal-status issue with an assignee also triggers the same assignee wakeup a board user's comment gets.
+- `ctx.issues.createComment(issueId, body, companyId, options)` posts a comment with no author unless `options.authorAgentId` is set. Passing `options.actorUserId` instead attributes the comment to that human company member — this requires `issue.comments.create_human_attributed` in addition to `issue.comments.create`, and the host independently verifies `actorUserId` is an active human member of the company before applying it, so a plugin can never forge attribution to an arbitrary or inactive user. A human-attributed comment on a non-terminal-status issue with an assignee also triggers the same assignee wakeup a board user's comment gets.
+
+Identity on plugin issue writes:
+
+- An agent id from a plugin (`authorAgentId`, `actorAgentId`) is accepted only when it is the agent of the current invocation in the same company, or an agent this plugin manages in that company (`plugin_managed_resources`). `agents.metadata` is not trusted.
+- A user id from a plugin (`actorUserId`, `grantedByUserId`) requires `issue.comments.create_human_attributed` and an active, non-viewer member of the company. `respondInteraction` is the exception: its `actorUserId` requires `issue.interactions.respond` and an active, non-viewer member.
+- While the worker handles an agent's tool call or `performAction`, the host records that agent as the creator of a new issue and the author of a new comment, whatever ids the plugin sends.
+- `issues.create` and `issues.update` accept only their documented fields.
+- A call that the host refuses because of an id or a field writes no row, no activity entry and no wake. This does not cover later checks. `requestWakeups` checks status, blockers and budget per issue, so earlier issues can already be woken when a later issue fails.
 
 Plugin-originated issue, relation, document, comment, and wakeup mutations must write activity entries with `actorType: "plugin"` and details fields for `sourcePluginId`, `sourcePluginKey`, `initiatingActorType`, `initiatingActorId`, and `initiatingRunId` when a user or agent run initiated the plugin work.
 

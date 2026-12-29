@@ -1613,3 +1613,46 @@ describe("project Git credentials", () => {
     expect(resolveGitCredential).toHaveBeenCalledWith(params, context);
   });
 });
+
+describe("human attribution on plugin issue writes", () => {
+  const base = { companyId: "company-a", issueId: "issue-a" };
+  const writes = [
+    ["issues.create", "issues", "create", "issues.create",
+      (actorUserId?: string) => ({ companyId: "company-a", title: "t", actorUserId })],
+    ["issues.update", "issues", "update", "issues.update",
+      (actorUserId?: string) => ({ ...base, patch: { title: "t", actorUserId } })],
+    ["issues.relations.setBlockedBy", "issues", "setBlockedBy", "issue.relations.write",
+      (actorUserId?: string) => ({ ...base, blockedByIssueIds: [], actorUserId })],
+    ["issues.relations.addBlockers", "issues", "addBlockers", "issue.relations.write",
+      (actorUserId?: string) => ({ ...base, blockerIssueIds: [], actorUserId })],
+    ["issues.relations.removeBlockers", "issues", "removeBlockers", "issue.relations.write",
+      (actorUserId?: string) => ({ ...base, blockerIssueIds: [], actorUserId })],
+    ["issues.requestWakeup", "issues", "requestWakeup", "issues.wakeup",
+      (actorUserId?: string) => ({ ...base, actorUserId })],
+    ["issues.requestWakeups", "issues", "requestWakeups", "issues.wakeup",
+      (actorUserId?: string) => ({ companyId: "company-a", issueIds: ["issue-a"], actorUserId })],
+    ["authorization.grants.set", "authorization", "setGrants", "authorization.grants.write",
+      (grantedByUserId?: string) => ({ companyId: "company-a", principalType: "agent", principalId: "agent-a",
+        grants: [], grantedByUserId })],
+  ] as const;
+
+  it.each(writes)("%s needs issue.comments.create_human_attributed to name a user", async (
+    method, group, serviceMethod, capability, params,
+  ) => {
+    const service = vi.fn(async () => null);
+    const services = { [group]: { [serviceMethod]: service } } as unknown as HostServices;
+    const context = { invocationScope: { companyId: "company-a" } };
+    const call = (capabilities: string[], userId?: string) => {
+      const handlers = createHostClientHandlers({
+        pluginId: "paperclip.test", capabilities: capabilities as never, services,
+      });
+      return (handlers[method] as (p: unknown, c: unknown) => Promise<unknown>)(params(userId), context);
+    };
+
+    await expect(call([capability], "user-a")).rejects.toBeInstanceOf(CapabilityDeniedError);
+    expect(service).not.toHaveBeenCalled();
+    await call([capability]);
+    await call([capability, "issue.comments.create_human_attributed"], "user-a");
+    expect(service).toHaveBeenCalledTimes(2);
+  });
+});

@@ -1134,6 +1134,14 @@ export function createHostClientHandlers(
    * @param handler - The actual handler implementation
    * @returns A wrapper that checks capabilities before delegating
    */
+  /** Writing as a user needs the same capability on every method that accepts a user id. */
+  function requireHumanAttribution(method: WorkerToHostMethodName, userId: unknown): void {
+    if (userId === undefined || userId === null) return;
+    if (!capabilitySet.has("issue.comments.create_human_attributed")) {
+      throw new CapabilityDeniedError(pluginId, method, "issue.comments.create_human_attributed");
+    }
+  }
+
   function gated<M extends WorkerToHostMethodName>(
     method: M,
     handler: HostHandler<M>,
@@ -1466,6 +1474,7 @@ export function createHostClientHandlers(
       return services.issues.get(params);
     }),
     "issues.create": gated("issues.create", async (params) => {
+      requireHumanAttribution("issues.create", params.actorUserId);
       return services.issues.create(params);
     }),
     "issues.update": gated("issues.update", async (params, context) => {
@@ -1481,18 +1490,22 @@ export function createHostClientHandlers(
           );
         }
       }
+      requireHumanAttribution("issues.update", isRecord(params.patch) ? params.patch.actorUserId : undefined);
       return services.issues.update(params);
     }),
     "issues.relations.get": gated("issues.relations.get", async (params) => {
       return services.issues.getRelations(params);
     }),
     "issues.relations.setBlockedBy": gated("issues.relations.setBlockedBy", async (params) => {
+      requireHumanAttribution("issues.relations.setBlockedBy", params.actorUserId);
       return services.issues.setBlockedBy(params);
     }),
     "issues.relations.addBlockers": gated("issues.relations.addBlockers", async (params) => {
+      requireHumanAttribution("issues.relations.addBlockers", params.actorUserId);
       return services.issues.addBlockers(params);
     }),
     "issues.relations.removeBlockers": gated("issues.relations.removeBlockers", async (params) => {
+      requireHumanAttribution("issues.relations.removeBlockers", params.actorUserId);
       return services.issues.removeBlockers(params);
     }),
     "issues.assertCheckoutOwner": gated("issues.assertCheckoutOwner", async (params) => {
@@ -1505,9 +1518,11 @@ export function createHostClientHandlers(
       return services.issues.listWakeupRequests(params);
     }),
     "issues.requestWakeup": gated("issues.requestWakeup", async (params) => {
+      requireHumanAttribution("issues.requestWakeup", params.actorUserId);
       return services.issues.requestWakeup(params);
     }),
     "issues.requestWakeups": gated("issues.requestWakeups", async (params) => {
+      requireHumanAttribution("issues.requestWakeups", params.actorUserId);
       return services.issues.requestWakeups(params);
     }),
     "issues.summaries.getOrchestration": gated("issues.summaries.getOrchestration", async (params) => {
@@ -1688,6 +1703,7 @@ export function createHostClientHandlers(
       return services.authorization.listGrants(params);
     }),
     "authorization.grants.set": gated("authorization.grants.set", async (params) => {
+      requireHumanAttribution("authorization.grants.set", params.grantedByUserId);
       return services.authorization.setGrants(params);
     }),
     "authorization.policies.summary": gated("authorization.policies.summary", async (params) => {
