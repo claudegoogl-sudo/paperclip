@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
 import express from "express";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import * as schema from "@paperclipai/db";
 import {
@@ -592,7 +592,9 @@ describe("customer-success read authority", () => {
   });
 
   it("reads assigned repository URLs, snapshotted skill files, and workspace downloads with existing file restrictions", async () => {
-    const root = await mkdtemp(join(directory, "workspace-"));
+    // A workspace root cannot be inside PAPERCLIP_HOME (`directory`) outside the managed folders.
+    const root = await mkdtemp(join(tmpdir(), "inspection-workspace-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
     await writeFile(join(root, "result.bin"), Buffer.alloc(2 * 1024 * 1024, 7));
     await writeFile(join(root, "empty.txt"), "");
     await writeFile(join(root, ".env"), "TOKEN=fixture");
