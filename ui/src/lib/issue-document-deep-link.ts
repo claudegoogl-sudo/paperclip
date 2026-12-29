@@ -1,5 +1,6 @@
 import { ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY } from "@paperclipai/shared";
 import { buildDocumentAnnotationHash, parseDocumentAnnotationHash } from "./document-annotation-hash";
+import { safeDecodeURIComponent } from "./issue-reference";
 
 const ISSUE_DETAIL_PATH = /^(?:\/([^/]+))?\/issues\/([^/]+)\/?$/;
 
@@ -61,4 +62,10 @@ export function chatSidebarDocumentHash(href: string, currentUrl: URL, issueRefe
   if (!/^[\w-]+$/.test(owner)) return null;
   const ownsDocument = issueReferences.some((id) => id.toLowerCase() === owner.toLowerCase());
   return buildDocumentAnnotationHash({ ...target, documentIssueId: ownsDocument ? undefined : owner });
+}
+
+export function artifactAnchorTargetId(hash: string): string | null {
+  const match = hash.match(/^#(work-product|attachment)-(.+)$/);
+  const id = match ? safeDecodeURIComponent(match[2]!) : null;
+  return match && id !== null ? `${match[1]}-${id}` : null;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatSidebarDocumentHash, resolveIssueDocumentDeepLink, sameIssueDocumentHash } from "./issue-document-deep-link";
+import { artifactAnchorTargetId, chatSidebarDocumentHash, resolveIssueDocumentDeepLink, sameIssueDocumentHash } from "./issue-document-deep-link";
 
 describe("resolveIssueDocumentDeepLink", () => {
   it("preserves continuation-summary routing", () => {
@@ -76,5 +76,18 @@ describe("chatSidebarDocumentHash", () => {
     "/PAP/issues/%E0%A4%A#document-plan",
   ])("preserves normal navigation to %s", (href) => {
     expect(chatSidebarDocumentHash(href, current, references)).toBeNull();
+  });
+});
+
+describe("artifactAnchorTargetId", () => {
+  it("decodes artifact anchors and ignores other hashes", () => {
+    expect(artifactAnchorTargetId("#attachment-a%20b")).toBe("attachment-a b");
+    expect(artifactAnchorTargetId("#work-product-42")).toBe("work-product-42");
+    expect(artifactAnchorTargetId("#comment-1")).toBeNull();
+  });
+
+  it("returns null for an undecodable anchor instead of throwing", () => {
+    expect(artifactAnchorTargetId("#attachment-%ff")).toBeNull();
+    expect(artifactAnchorTargetId("#work-product-%")).toBeNull();
   });
 });
