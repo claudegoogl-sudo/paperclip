@@ -318,23 +318,27 @@ describeEmbeddedPostgres("comments from the pa-job automation key on finished ta
       entityType: "issue", entityId: f.issueId, details: { status: "done" },
     });
     const job = await postComment(f, f.jobKey, "[pa-job] `tests` finished: PASS");
-    const later = () => new Date(Date.now() + 60 * 60 * 1000);
+    // Past the report's wake grace, and inside its one-hour lookback.
+    const later = () => new Date(Date.now() + 5 * 60 * 1000);
     const violationIds = async () =>
       (await checkUserCommentsWithoutWake(db, later(), 100, later())).violations
         .filter((violation) => violation.companyId === f.companyId).map((violation) => violation.recordId);
 
-    expect(await violationIds()).toEqual([]);
-    expect(await saveUndeliveredUserComments(db, {
-      companyId: f.companyId, issueId: f.issueId, agentId: f.agentId, commentIds: [job.id],
+    const save = (commentIds: string[]) => saveUndeliveredUserComments(db, {
+      companyId: f.companyId, issueId: f.issueId, agentId: f.agentId, commentIds,
       allowedStatuses: ["done"], reopenAgentClosedDone: true,
-    })).toBeNull();
+    });
+
+    expect(await violationIds()).toEqual([]);
+    expect(await save([job.id])).toBeNull();
     expect((await readIssue(f)).status).toBe("done");
 
-    // Control: the same state with a person's comment is reported as owed.
+    // Control: in the same state, a person's comment is reported and saved as owed.
     const [person] = await db.insert(issueComments).values({
       companyId: f.companyId, issueId: f.issueId, authorUserId: f.userId, authorType: "user", body: "Please look",
     }).returning();
     expect(await violationIds()).toEqual([person!.id]);
+    expect(await save([person!.id])).not.toBeNull();
   });
 
   it.each(["assignee", "mentioned agent"])("handles a stranded pa-job wake of the %s on a finished task", async (target) => {
