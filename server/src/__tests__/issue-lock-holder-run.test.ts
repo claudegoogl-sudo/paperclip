@@ -9,6 +9,7 @@ import { errorHandler } from "../middleware/index.js";
 import { issueRoutes } from "../routes/issues.js";
 import { issueService } from "../services/issues.js";
 import { buildHostServices } from "../services/plugin-host-services.js";
+import { withPluginInteractionOrigin } from "../services/plugin-interaction-context.js";
 
 // An issue's lock holder (checkoutRunId / executionRunId) must be a run of the
 // acting agent in the issue's company. The cases go through the real callers
@@ -104,6 +105,23 @@ describeEmbeddedPostgres("issue lock holder is a run of the acting agent", () =>
     return { checkoutRunId, executionRunId };
   };
 
+  // The plugin host takes an agent id only for the invoking agent or a managed
+  // one. The call is made inside an invocation of the agent's own run, so the
+  // agent is allowed and only the run id that the plugin sends can be refused.
+  function assertCheckoutOwnerAsPlugin(
+    seeded: { companyId: string; agentId: string; ownRunId: string },
+    issueId: string,
+    actorRunId: string,
+  ) {
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.missions", eventBus);
+    return withPluginInteractionOrigin(
+      { companyId: seeded.companyId, agentId: seeded.agentId, runId: seeded.ownRunId },
+      () => services.issues.assertCheckoutOwner({
+        issueId, companyId: seeded.companyId, actorAgentId: seeded.agentId, actorRunId,
+      }),
+    );
+  }
+
   describe.each(FOREIGN_RUNS)("$kind", ({ foreign }) => {
     it("cannot adopt a stale checkout", async () => {
       const seeded = await seed();
@@ -174,11 +192,9 @@ describeEmbeddedPostgres("issue lock holder is a run of the acting agent", () =>
       const seeded = await seed();
       const issueId = await seedState(seeded.companyId, seeded.agentId);
       const before = await readIssue(issueId);
-      const services = buildHostServices(db, "plugin-record-id", "paperclip.missions", eventBus);
 
-      await expect(services.issues.assertCheckoutOwner({
-        issueId, companyId: seeded.companyId, actorAgentId: seeded.agentId, actorRunId: seeded[foreign],
-      })).rejects.toMatchObject({ status: 409 });
+      await expect(assertCheckoutOwnerAsPlugin(seeded, issueId, seeded[foreign]))
+        .rejects.toMatchObject({ status: 409 });
 
       expect(await readIssue(issueId)).toEqual(before);
       expect(await readActivity(issueId)).toEqual([]);
@@ -250,14 +266,11 @@ describeEmbeddedPostgres("issue lock holder is a run of the acting agent", () =>
 
   it("lets the agent's own run adopt a stale and an unowned checkout through the plugin host", async () => {
     const seeded = await seed();
-    const services = buildHostServices(db, "plugin-record-id", "paperclip.missions", eventBus);
     for (const issueId of [
       await seedStaleCheckout(seeded.companyId, seeded.agentId),
       await seedUnownedCheckout(seeded.companyId, seeded.agentId),
     ]) {
-      await services.issues.assertCheckoutOwner({
-        issueId, companyId: seeded.companyId, actorAgentId: seeded.agentId, actorRunId: seeded.ownRunId,
-      });
+      await assertCheckoutOwnerAsPlugin(seeded, issueId, seeded.ownRunId);
       expect(await locks(issueId)).toEqual({ checkoutRunId: seeded.ownRunId, executionRunId: seeded.ownRunId });
     }
   });
