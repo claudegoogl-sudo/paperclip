@@ -5,6 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { agents, type Db } from "@paperclipai/db";
 import { readConfigFile } from "../config-file.js";
 import { HttpError, unprocessable } from "../errors.js";
+import { logger } from "../middleware/logger.js";
 import {
   expandHomePrefix,
   resolveDefaultBackupDir,
@@ -100,8 +101,7 @@ async function loadProtectedPaths() {
 export function workspaceRootPolicy(db: Pick<Db, "select">) {
   let loaded: ReturnType<typeof loadProtectedPaths> | undefined;
 
-  async function isAllowed(rootPath: string, companyId: string): Promise<boolean> {
-    const root = await physicalPath(rootPath);
+  async function decide(root: string, companyId: string): Promise<boolean> {
     const protectedPaths = await (loaded ??= loadProtectedPaths());
     if (protectedPaths.notContained.some((target) => within(root, target))) return false;
     if (protectedPaths.data.some((target) => overlaps(root, target))) return false;
@@ -121,6 +121,13 @@ export function workspaceRootPolicy(db: Pick<Db, "select">) {
     if ([...protectedPaths.companyFolders, protectedPaths.agentFolder].some((folder) => within(root, folder))) return false;
     if (protectedPaths.paperclipHomes.some((home) => within(home, root))) return false;
     return !protectedPaths.private.some((target) => overlaps(root, target));
+  }
+
+  async function isAllowed(rootPath: string, companyId: string): Promise<boolean> {
+    const root = await physicalPath(rootPath);
+    const allowed = await decide(root, companyId);
+    if (!allowed) logger.warn({ companyId, rootPath: root }, "workspace root refused");
+    return allowed;
   }
 
   async function assertAllowed(rootPath: string, companyId: string) {

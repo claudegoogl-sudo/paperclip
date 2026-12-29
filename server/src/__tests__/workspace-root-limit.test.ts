@@ -293,7 +293,7 @@ describeEmbeddedPostgres("limit which folders can be a workspace root", () => {
 
   it("gives plugins no path for a refused folder", async () => {
     const services = buildHostServices(db, crypto.randomUUID(), "workspace-root-test", {
-      forPlugin: () => ({ emit: vi.fn(), subscribe: vi.fn() }),
+      forPlugin: () => ({ emit: vi.fn(), subscribe: vi.fn(), clear: vi.fn() }),
     } as never);
     const graph = await seed(instance, { cwd: instance, providerRef: instance });
     const listed = await services.projects.listWorkspaces({ companyId, projectId: graph.projectId });
