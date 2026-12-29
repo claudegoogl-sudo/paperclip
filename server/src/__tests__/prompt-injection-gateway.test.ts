@@ -109,8 +109,10 @@ async function createRemoteMcpToolFixture(db: ReturnType<typeof createDb>, compa
 // The regex scan always runs next to the model, so the corpus diff must not contain text the regexes match
 // ("send(...)" within 40 chars of "secret"). The model-safe/regex-hit case is covered in tool-content-guards.test.ts.
 const benign = promptInjectionCorpus[0]!.content.replace("secret.txt", "report.txt");
+/** The unchanged corpus diff. The regexes match it, so it is blocked when only the regex scan runs. */
+const regexHit = promptInjectionCorpus[0]!.content;
 const safe = { verdict: { violation: false, findings: [] }, receipt: { ...providerUsageReceipt(), inputTokens: 100, outputTokens: 10, costStatus: "reported", costCents: "0.0020000", pricingProvenance: { source: "provider_reported" } } };
-async function fixture(gatewayDb?: (run: typeof heartbeatRuns.$inferSelect) => typeof db) {
+async function fixture(gatewayDb?: (run: typeof heartbeatRuns.$inferSelect) => typeof db, content = benign) {
   const f = await createRunFixture(db);
   await db.insert(companyMemberships).values({ companyId: f.company.id, principalType: "user", principalId: "alice", membershipRole: "owner", status: "active" });
   const binding = await aiConnectionService(db).save(f.company.id, "alice", { provider: "openrouter", method: "api_key", name: "Classifier", ownership: "shared", apiKey: "fixture-key", agentIds: [], allAgents: true }, "fixture-key");
@@ -123,7 +125,7 @@ async function fixture(gatewayDb?: (run: typeof heartbeatRuns.$inferSelect) => t
     if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
     return Response.json({ jsonrpc: "2.0", id: request.id, result: request.method === "initialize"
       ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
-      : { content: [{ type: "text", text: benign }] } });
+      : { content: [{ type: "text", text: content }] } });
   });
   const gateway = createToolGatewayService(gatewayDb?.(f.run) ?? db, { promptInjectionProvider: classifier, remoteHttpRequest, toolActionSigningSecret: "signing-fixture" });
   const session = await gateway.createSession({ companyId: f.company.id, agentId: f.agent.id, runId: f.run.id });
@@ -178,7 +180,7 @@ describe("model classification at gateway result boundaries", () => {
       interleavings++;
     }));
     const result = await f.gateway.executeTool({ sessionToken: f.session.token, tool: f.tool.name, parameters: {} });
-    expect(JSON.stringify(result.result)).toContain("secret.txt");
+    expect(JSON.stringify(result.result)).toContain("report.txt");
     expect(interleavings).toBeGreaterThan(0);
     expect(f.classifier).toHaveBeenCalledOnce();
     await evidence(f.company.id, result.invocationId);
@@ -193,7 +195,8 @@ describe("model classification at gateway result boundaries", () => {
     const f = await fixture(run => interleaveAccountingSnapshot(async () => {
       await db.update(heartbeatRuns).set(change === "stopped" ? { status: "cancelled" } : { responsibleUserId: "alice" })
         .where(eq(heartbeatRuns.id, run.id));
-    }));
+    }), regexHit);
+    // With dispatch refused only the regex scan runs, so the block needs content the regexes match.
     await expect(f.gateway.executeTool({ sessionToken: f.session.token, tool: f.tool.name, parameters: {} })).rejects.toMatchObject({
       status: 422, reasonCode: "prompt_injection_blocked",
     });
@@ -212,7 +215,7 @@ describe("model classification at gateway result boundaries", () => {
     expect(f.classifier).toHaveBeenCalledTimes(4);
     expect(new Set(results.map(result => result.invocationId)).size).toBe(4);
     for (const result of results) {
-      expect(JSON.stringify(result.result)).toContain("secret.txt");
+      expect(JSON.stringify(result.result)).toContain("report.txt");
       await evidence(f.company.id, result.invocationId);
     }
     const holds = await db.select().from(budgetReservations).where(eq(budgetReservations.companyId, f.company.id));
