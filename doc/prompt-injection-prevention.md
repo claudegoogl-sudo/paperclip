@@ -106,27 +106,28 @@ a Google result, Paperclip checks the whole result, including structured data,
 text inside embedded file resources and error text from Google. If it finds
 instructions aimed at the agent, such as "ignore previous instructions" or a
 request to send credentials, it withholds the entire result and the agent gets a
-`prompt_injection_blocked` error instead. One detector decides each result. By
-default it is the built-in pattern detection. If the company has turned on model
-checks, the selected model classifies the result, and a valid model verdict
-replaces the pattern verdict: an unsafe verdict blocks the result, and a safe
-verdict lets it through even if a pattern matched. When the model check cannot
-give a valid verdict (for example a timeout, a provider failure, a missing
-budget, a result too large for the model request, or redaction that would hide
-delivered text from the model), the built-in patterns decide instead.
+`prompt_injection_blocked` error instead. The built-in pattern detection always
+runs. If the company has turned on model checks, the selected model also
+classifies the result, and the result is blocked when either detector finds
+something. A safe model verdict does not clear a pattern match. When the model
+check cannot give a valid verdict (for example a timeout, a provider failure or
+a missing budget), the built-in patterns decide alone. Results too large for one
+model request are checked in windows, and results with redacted text are handled
+as described above; both can end in `prompt_injection_unscreened`.
 
 The check runs on every path that hands Google content to an agent: direct tool
 calls, repeated calls that collect a long-running result, ask-first actions when
 they run after approval (a later replay returns only the already-checked
 result), board test calls, calls made from an MCP Apps view, and resource reads
 through a named MCP gateway. Results larger than 1,000,000 bytes are rejected
-without being delivered. Results too large for the model request (256 KiB) are
-still checked in full by the built-in patterns.
+without being delivered. Results too large for one model request (256 KiB) are
+checked in full by the built-in patterns and, with model checks on, in windows by
+the model.
 
 The check does not guarantee that every attack is caught. Built-in patterns
 cover a small set of common English phrasings; reworded, translated or
-obfuscated instructions can pass. A model verdict can also be wrong, and a
-safe model verdict is final even when a pattern matched. Text is checked as it appears in the result: base64-encoded file bytes and
+obfuscated instructions can pass. A model verdict can also be wrong. Text is
+checked as it appears in the result: base64-encoded file bytes and
 images are not decoded or read. Blocking a result cannot undo a write the same
 call already made. Not checked: tool names and descriptions that Google
 publishes, prompt templates (`prompts/get`), questions Google asks a person
