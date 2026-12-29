@@ -2912,6 +2912,7 @@ export function buildHostServices(
           actorResponsibleUserId: actorUserId ?? null,
           trustExplicitResponsibleUserId: true,
           // After the spread: the worker must not choose its own reuse access.
+          // No accepted create field reaches reuse today. This guards a later field.
           reuseAccess: pluginCanReadIssue,
           onDeduplicated: (reason: "idempotency_key" | "recent_open_title") => {
             reuseReason = reason;

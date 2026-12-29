@@ -433,7 +433,7 @@ describeEmbeddedPostgres("issue read access on reuse and checkout paths", () => 
     expect(JSON.stringify(res.body)).not.toContain(CANARY);
   });
 
-  it("applies the plugin read check to plugin reuse and ignores a worker-chosen access", async () => {
+  it("refuses reuse fields from a plugin and creates a new task on a title match", async () => {
     const f = await fixture();
     const hidden = await f.privateIssue({ idempotencyKey: "plugin-1", reuseAccess: "internal" });
     const [plugin] = await db.insert(plugins).values({
@@ -445,9 +445,13 @@ describeEmbeddedPostgres("issue read access on reuse and checkout paths", () => 
     } as any);
 
     await expect(services.issues.create({
-      companyId: f.companyId, title: "From a plugin",
+      companyId: f.companyId, title: "Quarterly review",
       idempotencyKey: "plugin-1", reuseAccess: "internal",
-    } as any)).rejects.toMatchObject({ status: 409 });
+    } as any)).rejects.toThrow("does not accept these fields: idempotencyKey, reuseAccess");
+
+    const created = await services.issues.create({ companyId: f.companyId, title: "Quarterly review" });
+    expect(created.id).not.toBe(hidden.id);
+    expect(JSON.stringify(created)).not.toContain(CANARY);
     expect((await row(hidden.id)).description).toBe(CANARY);
     services.dispose();
   });
