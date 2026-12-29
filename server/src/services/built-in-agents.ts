@@ -24,6 +24,7 @@ import { approvalService } from "./approvals.js";
 import {
   readBuiltInAgentMarker,
   withBuiltInAgentMarker,
+  builtInAgentProfileDefaults,
 } from "../lib/built-in-agent-metadata.js";
 import { companySkillService } from "./company-skills.js";
 import { routineService } from "./routines.js";
@@ -2003,11 +2004,8 @@ export function builtInAgentService(db: Db) {
     const existing = await findSingleAgent(companyId, definition);
     if (!existing) return state(definition, null);
     const patch = {
-      name: definition.displayName,
-      role: definition.defaultRole,
-      title: definition.defaultTitle ?? null,
+      ...builtInAgentProfileDefaults(definition),
       icon: definition.defaultIcon ?? null,
-      capabilities: definition.shortPurpose,
       metadata: builtInMetadata(definition, existing.metadata),
     };
     const updated = await agentSvc.update(existing.id, patch, {

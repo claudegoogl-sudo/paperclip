@@ -304,12 +304,14 @@ import { recoveryService } from "../services/recovery/service.js";
 import { resolveCoreTrustPreset } from "../services/trust-preset-resolver.js";
 import { readObject } from "../lib/objects.js";
 import { listInvalidOrgChainDescendantIds } from "../services/agent-invokability.js";
+import { configPatchFromSnapshot, containsRedactedMarker } from "../lib/agent-records.js";
 import { logger } from "../middleware/logger.js";
 import {
   AGENT_PROFILE_CHANGE_CONSENT_FIELDS,
   agentInstructionsChangeTargetKey,
   agentProfileChangeTargetKey,
   changeConsentGateService,
+  changedAgentProfileFields,
   touchesAgentProfileChangeConsentFields,
 } from "../services/change-consent-gate.js";
 import {
@@ -2790,6 +2792,22 @@ export function agentRoutes(
     );
   }
 
+  /**
+   * The one profile rule for both write paths of an agent, update and revision
+   * restore: a write of a profile field needs the profile approval check, also
+   * when the request writes other fields too. The check for those other fields
+   * does not replace it. Call this after every other check of the request,
+   * because it can use up an approval.
+   */
+  async function assertAgentProfileWriteAllowed(
+    req: Request,
+    targetAgent: { id: string; companyId: string },
+    writtenFields: Record<string, unknown>,
+  ) {
+    if (!touchesAgentProfileChangeConsentFields(writtenFields)) return;
+    await assertCanApplyAgentProfileChange(req, targetAgent);
+  }
+
   function agentProtectedAdapterConfigKeys(
     adapterConfig: Record<string, unknown>,
     path: string,
@@ -4680,6 +4698,16 @@ export function agentRoutes(
       defaultEnvironmentId: rollbackEnvironmentId, pluginWorkers: options.pluginWorkerManager,
     });
     const rollbackWarnings = await checkAgentProtectedEnvironmentKeys(db, rollbackAdapterConfig, rollbackEnvironmentId);
+    const profileChanges = changedAgentProfileFields(existing, rollbackConfig);
+    if (req.actor.type === "agent" && touchesAgentProfileChangeConsentFields(profileChanges)) {
+      // The restore refuses these revisions itself. Refuse them here first, so
+      // that a request that cannot succeed does not use up an approval.
+      if (containsRedactedMarker(revision.afterConfig)) {
+        throw unprocessable("Cannot roll back a revision that contains redacted secret values");
+      }
+      configPatchFromSnapshot(revision.afterConfig);
+    }
+    await assertAgentProfileWriteAllowed(req, existing, profileChanges);
 
     const actor = getActorInfo(req);
     const updated = await svc.rollbackConfigRevision(id, revisionId, {
@@ -5383,10 +5411,16 @@ export function agentRoutes(
         res.status(403).json({ error: "Forbidden" });
         return;
       }
+      if (actorAgent.id === existing.id) {
+        logger.warn({ actorAgentId: actorAgent.id }, "agent.permissions.self_change_denied");
+        res.status(403).json({ error: "Agents cannot modify their own permissions" });
+        return;
+      }
       if (actorAgent.role !== "ceo") {
         res.status(403).json({ error: "Only CEO can manage permissions" });
         return;
       }
+      await assertCanUpdateAgent(req, existing);
       // Hiring authority is granted only by an actor that holds it. A CEO the
       // board denied hiring must not restore it for itself or pass it to
       // another agent to hire through.
@@ -6186,15 +6220,17 @@ export function agentRoutes(
       const protectedKeyWarnings = await checkAgentProtectedEnvironmentKeys(db, patchData.adapterConfig ?? existing.adapterConfig, nextDefaultEnvironmentId);
       configurationWarnings.push(...protectedKeyWarnings.filter(warning => !configurationWarnings.some(existing => existing.field === warning.field)));
     }
-    const touchesProfileFields = touchesAgentProfileChangeConsentFields(patchData);
-    const profileOnlyChange = touchesProfileFields && Object.keys(patchData).every((key) =>
-      (AGENT_PROFILE_CHANGE_CONSENT_FIELDS as readonly string[]).includes(key),
-    );
-    if (profileOnlyChange) {
-      await assertCanApplyAgentProfileChange(req, existing);
-    } else {
+    // Decide on the fields the caller sent as well as on the final patch, so a
+    // server rewrite of the patch cannot drop a field from this decision.
+    const writtenFields: Record<string, unknown> = { ...req.body, ...patchData };
+    const profileOnlyChange = touchesAgentProfileChangeConsentFields(writtenFields)
+      && Object.keys(writtenFields).every((key) =>
+        (AGENT_PROFILE_CHANGE_CONSENT_FIELDS as readonly string[]).includes(key),
+      );
+    if (!profileOnlyChange) {
       await assertCanConfigureAgentSetup(req, existing);
     }
+    await assertAgentProfileWriteAllowed(req, existing, writtenFields);
 
     const actor = getActorInfo(req);
     const updateOptions = {
