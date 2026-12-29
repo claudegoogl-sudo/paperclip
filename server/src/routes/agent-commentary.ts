@@ -32,7 +32,7 @@ export function agentCommentaryRoutes(db: Db) {
   async function authorizeBoardRead(req: Request, companyId: string) {
     assertBoard(req);
     if (req.actor.source !== "local_implicit" && !req.actor.isInstanceAdmin
-      && (!req.actor.userId || !await access.canUser(companyId, req.actor.userId, "commentary:view"))) {
+      && (!req.actor.userId || !await access.canUser(companyId, req.actor, "commentary:view"))) {
       throw forbidden("Missing permission: commentary:view");
     }
     return issueReadSqlCondition(db, req.actor);

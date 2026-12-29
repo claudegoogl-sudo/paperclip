@@ -110,7 +110,7 @@ import {
   collapseDuplicatePendingHumanJoinRequests,
   findReusableHumanJoinRequest,
 } from "../lib/join-request-dedupe.js";
-import { assertAuthenticated, assertCompanyAccess } from "./authz.js";
+import { assertAuthenticated, assertCompanyAccess, assertInstanceAdmin } from "./authz.js";
 import {
   claimBoardOwnership,
   inspectBoardClaimChallenge
@@ -1208,9 +1208,9 @@ async function loadCompanyAccessSummary(
     userId ? await access.getMembership(companyId, "user", userId) : null;
   const [canManageMembers, canInviteUsers, canApproveJoinRequests] =
     await Promise.all([
-      access.canUser(companyId, userId, "users:manage_permissions"),
-      access.canUser(companyId, userId, "users:invite"),
-      access.canUser(companyId, userId, "joins:approve"),
+      access.canUser(companyId, req.actor, "users:manage_permissions"),
+      access.canUser(companyId, req.actor, "users:invite"),
+      access.canUser(companyId, req.actor, "joins:approve"),
     ]);
 
   return {
@@ -2641,11 +2641,13 @@ export function accessRoutes(
     next();
   });
 
-  async function assertInstanceAdmin(req: Request) {
-    if (req.actor.type !== "board") throw unauthorized();
-    if (isLocalImplicit(req)) return;
-    const allowed = await access.isInstanceAdmin(req.actor.userId);
-    if (!allowed) throw forbidden("Instance admin required");
+  // Instance user administration is closed to the cloud owner's attested
+  // instance-admin flag. These routes never accepted it.
+  function assertUserAdministrationAccess(req: Request) {
+    assertInstanceAdmin(req);
+    if (req.actor.source === "cloud_tenant") {
+      throw forbidden("Instance admin access required");
+    }
   }
 
   router.get("/board-claim/:token", async (req, res) => {
@@ -3182,11 +3184,7 @@ export function accessRoutes(
     }
     if (req.actor.type !== "board") throw unauthorized();
     if (isLocalImplicit(req)) return;
-    const allowed = await access.canUser(
-      companyId,
-      req.actor.userId,
-      permissionKey
-    );
+    const allowed = await access.canUser(companyId, req.actor, permissionKey);
     if (!allowed) throw forbidden("Permission denied");
   }
 
@@ -3208,7 +3206,7 @@ export function accessRoutes(
     }
     if (req.actor.type !== "board") throw unauthorized();
     if (isLocalImplicit(req)) return;
-    const allowed = await access.canUser(companyId, req.actor.userId, "users:invite");
+    const allowed = await access.canUser(companyId, req.actor, "users:invite");
     if (!allowed) throw forbidden("Permission denied");
   }
 
@@ -4297,7 +4295,7 @@ export function accessRoutes(
       .then((rows) => rows[0] ?? null);
     if (!invite) throw notFound("Invite not found");
     if (invite.inviteType === "bootstrap_ceo") {
-      await assertInstanceAdmin(req);
+      assertUserAdministrationAccess(req);
     } else {
       if (!invite.companyId) throw conflict("Invite is missing company scope");
       await assertCompanyPermission(req, invite.companyId, "users:invite");
@@ -4814,7 +4812,7 @@ export function accessRoutes(
   router.post(
     "/admin/users/:userId/promote-instance-admin",
     async (req, res) => {
-      await assertInstanceAdmin(req);
+      assertUserAdministrationAccess(req);
       assertAccessAdminVisible();
       const userId = req.params.userId as string;
       const result = await access.promoteInstanceAdmin(userId);
@@ -4823,7 +4821,7 @@ export function accessRoutes(
   );
 
   router.get("/admin/users", async (req, res) => {
-    await assertInstanceAdmin(req);
+    assertUserAdministrationAccess(req);
     assertAccessAdminVisible();
     const query = searchAdminUsersQuerySchema.parse(req.query);
     const needle = query.query.trim().toLowerCase();
@@ -4886,7 +4884,7 @@ export function accessRoutes(
   router.post(
     "/admin/users/:userId/demote-instance-admin",
     async (req, res) => {
-      await assertInstanceAdmin(req);
+      assertUserAdministrationAccess(req);
       assertAccessAdminVisible();
       const userId = req.params.userId as string;
       const removed = await access.demoteInstanceAdmin(userId);
@@ -4896,7 +4894,7 @@ export function accessRoutes(
   );
 
   router.get("/admin/users/:userId/company-access", async (req, res) => {
-    await assertInstanceAdmin(req);
+    assertUserAdministrationAccess(req);
     assertAccessAdminVisible();
     const userId = req.params.userId as string;
     res.json(await loadUserCompanyAccessResponse(db, access, userId));
@@ -4906,7 +4904,7 @@ export function accessRoutes(
     "/admin/users/:userId/company-access",
     validate(updateUserCompanyAccessSchema),
     async (req, res) => {
-      await assertInstanceAdmin(req);
+      assertUserAdministrationAccess(req);
       assertAccessAdminVisible();
       const userId = req.params.userId as string;
       await access.setUserCompanyAccess(

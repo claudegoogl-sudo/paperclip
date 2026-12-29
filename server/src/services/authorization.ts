@@ -77,6 +77,8 @@ export type AuthorizationActor =
     onBehalfOfMemberships?: Array<{ companyId: string; membershipRole?: string | null; status?: string }>;
     isInstanceAdmin?: boolean;
     ignoreInstanceAdmin?: boolean;
+    /** Company a board API key is bound to. No decision reaches another company. */
+    keyCompanyId?: string | null;
     agentId?: string | null;
     companyId?: string | null;
     keyId?: string | null;
@@ -2163,6 +2165,13 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
           action: input.action,
           reason: "allow_local_board",
           explanation: "Allowed because the actor is the local implicit board.",
+        });
+      }
+      if (input.actor.keyCompanyId && input.actor.keyCompanyId !== companyId) {
+        return deny({
+          action: input.action,
+          reason: "deny_company_boundary",
+          explanation: "Board API key is scoped to another company.",
         });
       }
       // MCP grants always use their explicitly consented company membership,

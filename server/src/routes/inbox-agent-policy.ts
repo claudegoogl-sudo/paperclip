@@ -21,7 +21,7 @@ export function inboxAgentPolicyRoutes(db: Db) {
     if (req.actor.type === "board") {
       if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) return;
       if (!req.actor.userId) throw unauthorized("Board user context required");
-      if (await access.canUser(companyId, req.actor.userId, "users:manage_permissions")) return;
+      if (await access.canUser(companyId, req.actor, "users:manage_permissions")) return;
     } else if (
       req.actor.type === "agent"
       && req.actor.agentId

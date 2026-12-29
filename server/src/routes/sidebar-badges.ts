@@ -39,7 +39,7 @@ export function sidebarBadgeRoutes(db: Db) {
       canApproveJoins =
         req.actor.source === "local_implicit" ||
         Boolean(req.actor.isInstanceAdmin) ||
-        (await access.canUser(companyId, req.actor.userId, "joins:approve"));
+        (await access.canUser(companyId, req.actor, "joins:approve"));
     } else if (req.actor.type === "agent" && req.actor.agentId) {
       canApproveJoins = await access.hasPermission(companyId, "agent", req.actor.agentId, "joins:approve");
     }
