@@ -132,7 +132,7 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
   listDependencyReadiness: (companyId: string, runs: R[]) => Promise<Map<string, { isDependencyReady: boolean }>>;
   /** What the agent's own pass knows about refused claims of this run. */
   claimRefusal: (run: R, issueById: Map<string, IssueRow>) => { backedOff: boolean; shareDeferred: boolean };
-  track: (promise: Promise<unknown>) => void;
+  track: (promise: Promise<void>) => void;
 }) {
   const queuedIn = (cutoff: Date | null) => and(
     eq(heartbeatRuns.status, "queued"),

@@ -388,7 +388,8 @@ describeEmbeddedPostgres("ranked hand-out of free host run slots", { timeout: 12
       await heartbeat.clearInstanceAdmissionHold({ actorType: "system", actorId: null });
     }],
     ["clearing a usage-limit park", async (heartbeat: ReturnType<typeof heartbeatService>, free: () => Promise<void>) => {
-      await usageLimitParkService(db).park({ parkedUntil: new Date(Date.now() + 60_000), reason: "test" });
+      await usageLimitParkService(db).park({ parkedUntil: new Date(Date.now() + 60_000), reason: "test",
+        rawLimitText: null, sourceRunId: null });
       await free();
       await heartbeat.clearUsageLimitPark({ actorType: "system" });
     }],
