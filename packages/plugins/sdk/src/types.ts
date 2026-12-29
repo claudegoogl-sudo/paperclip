@@ -2127,8 +2127,14 @@ export interface PluginIssuesClient {
   /**
    * Create an interaction card on an issue. `options.authorAgentId` follows the
    * same rule as in `createComment`: the agent of the current invocation or an
-   * agent this plugin manages. This also applies to `suggestTasks`,
-   * `askUserQuestions`, `requestConfirmation`, and `requestCheckboxConfirmation`.
+   * agent this plugin manages. `interaction.sourceRunId` is optional. When set,
+   * it must be the run of the current agent invocation (tool call or agent
+   * `performAction`) in the same company, and a run of the invoking agent. Jobs
+   * and events have no such run.
+   * `interaction.payload.toolAction` and `interaction.payload.secretProposal`
+   * are set by the server only, and the host refuses them. These rules also
+   * apply to `suggestTasks`, `askUserQuestions`, `requestConfirmation`, and
+   * `requestCheckboxConfirmation`.
    */
   createInteraction(
     issueId: string,

@@ -1657,6 +1657,45 @@ export function buildHostServices(
   };
 
   /**
+   * SECURITY-CRITICAL: card input from a plugin worker is untrusted. The source
+   * run of a card decides which execution identity the card carries, so it must
+   * be the run of the current agent invocation in this company and a run of the
+   * invoking agent. `toolAction` and `secretProposal` are set by server flows
+   * only. Call this before the service call: nothing may be read by idempotency
+   * key or written for refused input.
+   */
+  const requirePluginInteractionInput = async (companyId: string, interaction: unknown): Promise<void> => {
+    if (!isRecord(interaction)) return; // The service schema refuses it.
+    const { sourceRunId, payload } = interaction;
+    if (sourceRunId !== undefined && sourceRunId !== null) {
+      const origin = currentPluginInteractionOrigin();
+      const refused = "sourceRunId must be the run of the current agent invocation in this company";
+      if (
+        !origin?.runId || origin.companyId !== companyId || origin.runId !== sourceRunId
+        || !isUuidLike(origin.runId) || !isUuidLike(origin.agentId)
+      ) {
+        throw new Error(refused);
+      }
+      const [ownRun] = await db
+        .select({ id: heartbeatRuns.id })
+        .from(heartbeatRuns)
+        .where(and(
+          eq(heartbeatRuns.id, origin.runId),
+          eq(heartbeatRuns.companyId, companyId),
+          eq(heartbeatRuns.agentId, origin.agentId),
+        ))
+        .limit(1);
+      if (!ownRun) throw new Error(refused);
+    }
+    if (!isRecord(payload)) return;
+    for (const field of ["toolAction", "secretProposal"]) {
+      if (payload[field] !== undefined) {
+        throw new Error(`A plugin cannot set interaction.payload.${field}`);
+      }
+    }
+  };
+
+  /**
    * Wake the assignee of a continuation issue after a plugin-relayed board-user
    * interaction resolution, mirroring the web app's board interaction routes
    * (routes/issues.ts's queueResolvedInteractionContinuationWakeup) so a
@@ -2513,7 +2552,13 @@ export function buildHostServices(
       // run-scoped redactor. This keeps background secret reads (the messenger
       // poll loop's bot token) alive on the upstream-strict bridge.
       async resolveService(params: PluginSecretsResolveParams) {
-        return secretsHandler.resolve(params);
+        // Only the protocol fields go through, as in `resolve`. The handler
+        // reads a company context and audit attribution from any other field.
+        return secretsHandler.resolve({
+          secretRef: params.secretRef,
+          configPath: params.configPath,
+          runId: params.runId,
+        });
       },
       async mintHandle(params) {
         return secretsHandler.mintHandle(params);
@@ -3676,6 +3721,7 @@ export function buildHostServices(
       async createInteraction(params) {
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
+        await requirePluginInteractionInput(companyId, params.interaction);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
         await requirePluginActorAgent(companyId, params.authorAgentId, "authorAgentId");
         const interaction = await issueThreadInteractionService(db).create(issue, params.interaction as CreateIssueThreadInteraction, {

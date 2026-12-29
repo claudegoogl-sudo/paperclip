@@ -16,6 +16,7 @@ import {
   pluginManagedResources,
   plugins,
   principalPermissionGrants,
+  runIdentityContexts,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -412,6 +413,167 @@ describeEmbeddedPostgres("plugin issue writes: identity binding", () => {
     await expectRefused(f.companyId, () => f.services.issues.create({
       companyId: f.companyId, title: "Child", [field]: f.userId,
     } as any), `does not accept these fields: ${field}`);
+  });
+
+  /** A run with an accepted execution identity, as the host creates for real turns. */
+  async function seedRunWithIdentity(companyId: string, agentId: string) {
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: runId, companyId, agentId, status: "running", invocationSource: "assignment", contextSnapshot: {},
+    });
+    const [identity] = await db.insert(runIdentityContexts).values({
+      companyId, runId, revision: 1, cause: "steering", correlationId: runId, acceptedAt: new Date(),
+    }).returning();
+    await db.update(heartbeatRuns).set({ activeIdentityContextId: identity!.id }).where(eq(heartbeatRuns.id, runId));
+    return { runId, identityContextId: identity!.id };
+  }
+
+  const card = (f: Fixture, extra: Record<string, unknown> = {}) =>
+    f.services.issues.createInteraction({
+      companyId: f.companyId, issueId: f.issueId, interaction: { ...interaction, ...extra },
+    });
+
+  const inRun = <T>(
+    f: Fixture, runId: string, call: () => Promise<T>, companyId = f.companyId, agentId = f.otherAgentId,
+  ) => withPluginInteractionOrigin({ companyId, agentId, runId }, call);
+
+  const REFUSED_SOURCE_RUN = "sourceRunId must be the run of the current agent invocation";
+
+  it("card: refuses the source run of another run in the same company", async () => {
+    const f = await seed();
+    const own = await seedRunWithIdentity(f.companyId, f.otherAgentId);
+    const other = await seedRunWithIdentity(f.companyId, f.managedAgentId);
+    await expectRefused(f.companyId, () =>
+      inRun(f, own.runId, () => card(f, { sourceRunId: other.runId })), REFUSED_SOURCE_RUN);
+  });
+
+  it("card: refuses any source run outside an agent invocation", async () => {
+    const f = await seed();
+    const other = await seedRunWithIdentity(f.companyId, f.managedAgentId);
+    for (const sourceRunId of [other.runId, f.checkoutRunId, randomUUID(), ""]) {
+      await expectRefused(f.companyId, () => card(f, { sourceRunId }), REFUSED_SOURCE_RUN);
+    }
+    // An agent invocation that names no run is no source either.
+    await expectRefused(f.companyId, () => withPluginInteractionOrigin(
+      { companyId: f.companyId, agentId: f.otherAgentId },
+      () => card(f, { sourceRunId: other.runId }),
+    ), REFUSED_SOURCE_RUN);
+  });
+
+  it("card: refuses an invocation run that does not belong to the invoking agent", async () => {
+    const f = await seed();
+    const other = await seedRunWithIdentity(f.companyId, f.managedAgentId);
+    for (const runId of [other.runId, randomUUID(), "not-a-run"]) {
+      await expectRefused(f.companyId, () =>
+        inRun(f, runId, () => card(f, { sourceRunId: runId })), REFUSED_SOURCE_RUN);
+    }
+  });
+
+  it("card: refuses the source run of an invocation in another company", async () => {
+    const f = await seed();
+    const otherCompanyId = await seedCompany();
+    const foreign = await seedRunWithIdentity(otherCompanyId, await seedAgent(otherCompanyId));
+    const local = await seedRunWithIdentity(f.companyId, f.otherAgentId);
+    // The second run belongs to this company: only the invocation company differs.
+    for (const { runId } of [foreign, local]) {
+      await expectRefused(f.companyId, () =>
+        inRun(f, runId, () => card(f, { sourceRunId: runId }), otherCompanyId), REFUSED_SOURCE_RUN);
+    }
+  });
+
+  it("card: does not return an existing card for a refused source run", async () => {
+    const f = await seed();
+    const own = await seedRunWithIdentity(f.companyId, f.otherAgentId);
+    const other = await seedRunWithIdentity(f.companyId, f.managedAgentId);
+    const request = { sourceRunId: other.runId, idempotencyKey: `card:${randomUUID()}` };
+    const asOwner = () => inRun(f, other.runId, () => card(f, request), f.companyId, f.managedAgentId);
+    const existing = await asOwner();
+    await expectRefused(f.companyId, () => inRun(f, own.runId, () => card(f, request)), REFUSED_SOURCE_RUN);
+    await expectRefused(f.companyId, () => card(f, request), REFUSED_SOURCE_RUN);
+    // The run that owns the card can still replay it.
+    await expect(asOwner()).resolves.toMatchObject({ id: existing.id });
+  });
+
+  const serverOnlyPayloads: Array<[string, unknown]> = [
+    ["toolAction", {
+      version: 1,
+      actionRequestId: randomUUID(),
+      invocationId: randomUUID(),
+      toolName: "tool",
+      toolDisplayName: "Tool",
+      connectionId: null,
+      applicationId: null,
+      appDisplayName: null,
+      risk: "write",
+      previewMarkdown: "preview",
+      argumentsSummaryJson: "{}",
+      argumentsHash: "hash",
+      expiresAt: null,
+    }],
+    ["secretProposal", {
+      version: 1,
+      proposalId: randomUUID(),
+      sourceSecretLabel: "label",
+      configPath: "env.TOKEN",
+      targetAgentId: randomUUID(),
+      targetAgentName: "Agent",
+      justification: "why",
+      expiresAt: "2030-01-01T00:00:00Z",
+    }],
+  ];
+
+  it.each(serverOnlyPayloads)("card: refuses the server-owned payload field %s", async (field, value) => {
+    const f = await seed();
+    const message = `A plugin cannot set interaction.payload.${field}`;
+    for (const fieldValue of [value, null, false]) {
+      await expectRefused(f.companyId, () =>
+        card(f, { payload: { ...interaction.payload, [field]: fieldValue } }), message);
+    }
+    // Any kind, not only the one whose schema knows the field.
+    await expectRefused(f.companyId, () => card(f, {
+      kind: "suggest_tasks",
+      payload: { version: 1, tasks: [{ clientKey: "a", title: "Task" }], [field]: value },
+    }), message);
+  });
+
+  it("card: stores the source run of the invocation and its identity", async () => {
+    const f = await seed();
+    const own = await seedRunWithIdentity(f.companyId, f.otherAgentId);
+    const created = await inRun(f, own.runId, () => card(f, { sourceRunId: own.runId }));
+    const [row] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, created.id));
+    expect(row).toMatchObject({ sourceRunId: own.runId, sourceIdentityContextId: own.identityContextId });
+  });
+
+  it("card: carries no source identity without a source run", async () => {
+    const f = await seed();
+    const own = await seedRunWithIdentity(f.companyId, f.otherAgentId);
+    for (const create of [
+      () => card(f),
+      () => card(f, { sourceRunId: null }),
+      () => inRun(f, own.runId, () => card(f)),
+    ]) {
+      const created = await create();
+      const [row] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, created.id));
+      expect(row).toMatchObject({ sourceRunId: null, sourceIdentityContextId: null });
+    }
+  });
+
+  it("forwards only the protocol fields to service secret resolution", async () => {
+    const f = await seed();
+    await f.services.secrets.resolveService({
+      secretRef: randomUUID(),
+      configPath: "token",
+      runId: "service-run",
+      companyId: f.companyId,
+      actorType: "user",
+      actorId: f.userId,
+      issueId: f.issueId,
+      heartbeatRunId: f.checkoutRunId,
+    } as any);
+    expect(secretResolve).toHaveBeenCalledTimes(1);
+    expect(Object.keys(secretResolve.mock.calls[0]![0] as object).sort()).toEqual(
+      ["configPath", "runId", "secretRef"],
+    );
   });
 
   it("does not forward worker-supplied audit attribution to secret resolution", async () => {
