@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
@@ -318,6 +318,8 @@ describeEmbeddedPostgres("deferred issue-execution wake promotion", () => {
 
     const runId = await seedRun(companyId, holderAgentId, contextIssueId);
     const retryRunId = await seedRun(companyId, retryAgentId, siblingIssueId, "queued");
+    // A freed host slot goes to any waiting agent. Keep the retry's agent busy, so the retry stays queued.
+    const retrierOtherRunId = await seedRun(companyId, retryAgentId, null);
     await lockIssueToRun(contextIssueId, runId);
     await db
       .update(issues)
@@ -340,11 +342,11 @@ describeEmbeddedPostgres("deferred issue-execution wake promotion", () => {
     const [siblingAfter] = await db.select().from(issues).where(eq(issues.id, siblingIssueId));
     expect(siblingAfter?.executionRunId).toBe(retryRunId);
 
-    // Terminalize the retry run so teardown does not wait on it.
+    // Terminalize the retry agent's runs so teardown does not wait on them.
     await db
       .update(heartbeatRuns)
       .set({ status: "succeeded", finishedAt: new Date(), updatedAt: new Date() })
-      .where(eq(heartbeatRuns.id, retryRunId));
+      .where(inArray(heartbeatRuns.id, [retryRunId, retrierOtherRunId]));
   });
 
   it("sweep promotes a stranded wake exactly once and a second pass is a no-op", async () => {
