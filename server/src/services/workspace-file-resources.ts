@@ -28,7 +28,7 @@ import {
   WORKSPACE_GIT_SCAN_ERROR_CODES,
   workspaceGitOperationScheduler,
 } from "./workspace-git-operation-scheduler.js";
-import { workspaceRootPolicy } from "./workspace-root-policy.js";
+import { DENIED_WORKSPACE_ROOT_CODE, workspaceRootPolicy } from "./workspace-root-policy.js";
 
 export const WORKSPACE_FILE_TEXT_MAX_BYTES = 512 * 1024;
 export const WORKSPACE_FILE_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
@@ -1671,7 +1671,8 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
         }
         const reason = expectedAvailabilityReason(error) ?? "workspace_unavailable";
         firstUnavailable ??= { candidate, reason };
-        if (explicitTarget || selector !== "auto") {
+        // A refused folder ends the request here, as it does for content and resolve.
+        if (explicitTarget || selector !== "auto" || reason === DENIED_WORKSPACE_ROOT_CODE) {
           return unavailableFileList({
             selector,
             mode,

@@ -242,6 +242,18 @@ describeEmbeddedPostgres("limit which folders can be a workspace root", () => {
     }
   });
 
+  it("answers the same way for every route when auto meets a refused folder first", async () => {
+    const good = await folder(path.join(base, "auto-good"));
+    const graph = await seed(good, { cwd: instance });
+    const url = `/api/issues/${graph.issueId}/file-resources`;
+    const server = app();
+    const list = await request(server).get(`${url}/list`);
+    expect(list.body).toMatchObject({ state: "unavailable", unavailableReason: DENIED, items: [] });
+    expect((await request(server).get(`${url}/content`).query({ path: "notes.txt" })).status).toBe(403);
+    expect((await request(server).get(`${url}/resolve`).query({ path: "notes.txt" })).status).toBe(403);
+    expect((await request(server).get(`${url}/content`).query({ workspace: "project", path: "notes.txt" })).status).toBe(200);
+  });
+
   it("does not let one refused folder break discovery in other workspaces", async () => {
     await seed(instance);
     const good = await folder(path.join(base, "discovery"), "only-here.txt");
@@ -302,6 +314,14 @@ describeEmbeddedPostgres("limit which folders can be a workspace root", () => {
     expect(primary?.path).toBe("");
     const execution = await services.executionWorkspaces.get({ companyId, workspaceId: graph.executionWorkspaceId! });
     expect(execution).toMatchObject({ cwd: null, path: null });
+    const projectViews = [
+      await services.projects.get({ companyId, projectId: graph.projectId }),
+      (await services.projects.list({ companyId })).find((project) => project.id === graph.projectId),
+    ];
+    for (const view of projectViews) {
+      expect(view?.id).toBe(graph.projectId);
+      expect(JSON.stringify(view)).not.toContain(`"${instance}"`);
+    }
     const good = await folder(path.join(base, "plugin-good"));
     const normal = await seed(good, { cwd: good });
     expect((await services.projects.listWorkspaces({ companyId, projectId: normal.projectId }))[0]?.path).toBe(good);

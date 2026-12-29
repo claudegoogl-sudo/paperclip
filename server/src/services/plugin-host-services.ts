@@ -1462,8 +1462,30 @@ export function buildHostServices(
   };
 
   /** Workspace folders are user data: a plugin gets no path for a folder the policy refuses. */
-  const allowedWorkspaceFolder = async (companyId: string, value: string | null) =>
-    !value || await workspaceRootPolicy(db).isAllowed(value, companyId) ? value : null;
+  const allowedWorkspaceFolder = async (companyId: string, value: string | null, policy = workspaceRootPolicy(db)) =>
+    !value || await policy.isAllowed(value, companyId) ? value : null;
+
+  const withoutRefusedFolders = async (project: Project, policy = workspaceRootPolicy(db)): Promise<Project> => {
+    const checked = async (workspace: Project["workspaces"][number]) => {
+      const cwd = await allowedWorkspaceFolder(project.companyId, workspace.cwd, policy);
+      return cwd === workspace.cwd ? workspace : { ...workspace, cwd, runtimeServices: [] };
+    };
+    const localFolder = project.codebase?.localFolder ?? null;
+    const codebaseAllowed = await allowedWorkspaceFolder(project.companyId, localFolder, policy) === localFolder;
+    return {
+      ...project,
+      workspaces: await Promise.all((project.workspaces ?? []).map(checked)),
+      primaryWorkspace: project.primaryWorkspace ? await checked(project.primaryWorkspace) : project.primaryWorkspace,
+      codebase: codebaseAllowed ? project.codebase : { ...project.codebase, localFolder: null, effectiveLocalFolder: "" },
+    };
+  };
+
+  const resolveManagedProject = async (input: Parameters<typeof projects.resolveManagedProject>[0]) => {
+    const resolution = await projects.resolveManagedProject(input);
+    return resolution.project
+      ? { ...resolution, project: await withoutRefusedFolders(resolution.project) }
+      : resolution;
+  };
 
   const toPluginExecutionWorkspaceMetadata = async (
     workspace: NonNullable<Awaited<ReturnType<typeof executionWorkspaces.getById>>>,
@@ -2549,13 +2571,15 @@ export function buildHostServices(
       async list(params) {
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
-        return applyWindow((await projects.list(companyId)) as Project[], params);
+        const policy = workspaceRootPolicy(db);
+        const window = applyWindow((await projects.list(companyId)) as Project[], params);
+        return Promise.all(window.map((project) => withoutRefusedFolders(project, policy)));
       },
       async get(params) {
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
         const project = await projects.getById(params.projectId);
-        return (inCompany(project, companyId) ? project : null) as Project | null;
+        return inCompany(project, companyId) ? await withoutRefusedFolders(project as Project) : null;
       },
       async listWorkspaces(params) {
         const companyId = ensureCompanyId(params.companyId);
@@ -2634,7 +2658,7 @@ export function buildHostServices(
       async getManaged(params) {
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
-        return projects.resolveManagedProject({
+        return resolveManagedProject({
           companyId,
           pluginId,
           pluginKey,
@@ -2645,7 +2669,7 @@ export function buildHostServices(
       async reconcileManaged(params) {
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
-        return projects.resolveManagedProject({
+        return resolveManagedProject({
           companyId,
           pluginId,
           pluginKey,
@@ -2655,7 +2679,7 @@ export function buildHostServices(
       async resetManaged(params) {
         const companyId = ensureCompanyId(params.companyId);
         await noPluginAvailabilityGate(companyId);
-        return projects.resolveManagedProject({
+        return resolveManagedProject({
           companyId,
           pluginId,
           pluginKey,
