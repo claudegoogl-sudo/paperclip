@@ -42,6 +42,7 @@ vi.mock("@/lib/router", () => ({
   }: { children: ReactNode; to: string } & React.ComponentProps<"a">) => (
     <a href={to} {...props}>{children}</a>
   ),
+  useCaseHref: () => (identifier: string) => `/cases/${identifier}`,
   useLocation: () => ({
     pathname: "/PAP/issues/PAP-10306",
     search: "",
@@ -872,4 +873,67 @@ describe("MarkdownBody", () => {
     expect(html).toContain('href="/ACME/issues/ACME-1"');
   });
 
+});
+
+describe("MarkdownBody with values that cannot be URL-decoded or encoded", () => {
+  const LONE_SURROGATE = "\uD800";
+
+  it.each([
+    ["a lone percent sign", "/issues/%"],
+    ["a lone percent sign after words", "Hamburg /issues/%"],
+    ["a lone surrogate", `/issues/${LONE_SURROGATE}`],
+    ["a bad issue scheme id", "issue://%ff"],
+  ])("renders inline code with %s as plain code", (_name, code) => {
+    const html = renderMarkdown(`\`${code}\``);
+    expect(html).toContain(`${code}</code>`);
+    expect(html).not.toContain("<a ");
+  });
+
+  it("renders a bad issue scheme id in plain text as text", () => {
+    const html = renderMarkdown("see issue://%ff today");
+    expect(html).toContain("see issue://%ff today");
+    expect(html).not.toContain("<a ");
+  });
+
+  it.each([
+    "[x](/issues/%ff)",
+    "[x](issue://%ff)",
+    `[x](/issues/${LONE_SURROGATE})`,
+  ])("renders the link %s without a throw", (markdown) => {
+    expect(renderMarkdown(markdown)).toContain(">x</");
+  });
+
+  it.each(["[x](/issues/%ff)", "[x](issue://%ff)"])("shows no issue chip for %s", (markdown) => {
+    expect(renderMarkdown(markdown)).not.toContain('data-mention-kind="issue"');
+  });
+
+  it("renders an undecodable link with case linking on", () => {
+    const html = renderMarkdown("[x](%ff)", [], { linkCaseReferences: true });
+    expect(html).toContain('href="%ff"');
+    expect(html).not.toContain('data-mention-kind="case"');
+  });
+
+  it.each([
+    ["the built-in href", undefined],
+    ["a caller resolver that encodes the target", (target: string) => `/wiki/${encodeURIComponent(target)}`],
+  ])("keeps a wiki link with a lone surrogate as text (%s)", (_name, resolveWikiLinkHref) => {
+    const html = renderMarkdown(`[[${LONE_SURROGATE}]] [[page#${LONE_SURROGATE}]]`, [], {
+      enableWikiLinks: true,
+      resolveWikiLinkHref,
+    });
+    expect(html).toContain(`[[${LONE_SURROGATE}]] [[page#${LONE_SURROGATE}]]`);
+    expect(html).not.toContain("<a ");
+  });
+
+  it("still links valid percent-encoded references", () => {
+    const html = renderMarkdown("[a](/issues/pap%2D12) `issue://PAP%2D13` [c](/cases/PAP%2DC7) [[Über uns]]", [], {
+      enableWikiLinks: true,
+      linkCaseReferences: true,
+    });
+    expect(html).toContain('href="/issues/PAP-12"');
+    expect(html).toContain('href="/issues/PAP-13"');
+    expect(html).toContain('data-mention-kind="case"');
+    expect(html).toContain('href="/cases/PAP-C7"');
+    expect(html).toContain('href="%C3%9Cber%20uns"');
+  });
 });
