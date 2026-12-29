@@ -36,6 +36,7 @@ import { runRetainsIssueIdentity } from "../services/task-repository-acquisition
 import { withConversationReadState } from "../services/agent-chat-read-state.js";
 import { markIssueReadSchema } from "@paperclipai/shared";
 import { enqueueFastResponse } from "../services/fast-responses.js";
+import { NO_REOPEN_ACTIVITY_DETAIL, noReopenCommentProfile } from "../services/comment-reopen-suppression.js";
 import { hasRequiredWorkspaceRecovery, LEGACY_WORKSPACE_RECOVERY_SCHEMA } from "../services/workspace-restore-recovery-state.js";
 import { hasUnverifiedNativeWorkspaceFinalizationOwner } from "../services/native-runtime/native-workspace-finalization-recovery-state.js";
 import { monitorPoliciesEqual, applyActorMonitorScheduledBy, assertCanManageIssueMonitor, summarizeIssueMonitor } from "../services/issue-monitors.js";
@@ -15767,8 +15768,8 @@ export function issueRoutes(
         kvLabels: rawKvLabelsPatch,
         reviewInteractionId: requestedReviewInteractionId,
         reviewRequest,
-        reopen: reopenRequested,
-        resume: resumeRequested,
+        reopen: reopenInput,
+        resume: resumeInput,
         interrupt: interruptRequested,
         deferWakeForGoal,
         hiddenAt: hiddenAtRaw,
@@ -15777,6 +15778,11 @@ export function issueRoutes(
         onBehalfOfUserId: _requestedOnBehalfOfUserId,
         ...updateFields
       } = req.body;
+      // A comment from an automation key never reopens a finished task.
+      const noReopenProfile = noReopenCommentProfile(req.actor);
+      const reopenSuppressed = Boolean(noReopenProfile && commentBody && isClosed);
+      const reopenRequested = reopenSuppressed ? undefined : reopenInput;
+      const resumeRequested = reopenSuppressed ? undefined : resumeInput;
       if (
         (rawCommentKvLabels !== undefined || rawCommentSchemaBlocks !== undefined) &&
         !commentBody
@@ -16108,6 +16114,7 @@ export function issueRoutes(
       const claudeCodeBlocksCommentWake = isBlocked && !!commentBody && requestedAssigneeAgentId === existing.assigneeAgentId &&
         Boolean(await readTaskClaudeCodeRetryBlock(db, existing, updateFields.assigneeAdapterOverrides));
       const effectiveMoveToTodoRequested =
+        !reopenSuppressed &&
         !assigneeSelfCommentOnTerminal &&
         !claudeCodeBlocksCommentWake &&
         !(isBlocked && !!commentBody && (await getExecutionBlocker(db, existing.companyId, existing.id))?.workspaceRepairRequired) &&
@@ -17813,6 +17820,7 @@ export function issueRoutes(
             identifier: issue.identifier,
             issueTitle: issue.title,
             authorizationReason: issueMutationAuthorizationReason,
+            ...(noReopenProfile ? { [NO_REOPEN_ACTIVITY_DETAIL]: noReopenProfile } : {}),
             ...(resumeRequested === true
               ? { resumeIntent: true, followUpRequested: true }
               : {}),
@@ -21173,10 +21181,13 @@ export function issueRoutes(
           issue.companyId,
           req.body.body,
         ));
-      const reopenRequested = req.body.reopen === true && !isConversation(issue);
-      const resumeRequested = req.body.resume === true && !isConversation(issue);
-      const interruptRequested = req.body.interrupt === true;
       const isClosed = isClosedIssueStatus(issue.status);
+      // A comment from an automation key never reopens a finished task.
+      const noReopenProfile = noReopenCommentProfile(req.actor);
+      const reopenSuppressed = noReopenProfile !== null && isClosed;
+      const reopenRequested = req.body.reopen === true && !isConversation(issue) && !reopenSuppressed;
+      const resumeRequested = req.body.resume === true && !isConversation(issue) && !reopenSuppressed;
+      const interruptRequested = req.body.interrupt === true;
       const isBlocked = issue.status === "blocked";
       const crossIssueCommentOnlyGrant =
         isClosed &&
@@ -21248,6 +21259,7 @@ export function issueRoutes(
         });
       const claudeCodeBlocksCommentWake = isBlocked && Boolean(await readTaskClaudeCodeRetryBlock(db, issue));
       const effectiveMoveToTodoRequested =
+        !reopenSuppressed &&
         !crossCompanyComment &&
         !assigneeSelfCommentOnTerminal &&
         !claudeCodeBlocksCommentWake &&
@@ -21747,6 +21759,7 @@ export function issueRoutes(
           // Fork behavior lost in the v2026.1117.0 merge: the comment activity records how many attachments were bound.
           ...(commentAttachmentIds.length > 0 ? { attachmentCount: commentAttachmentIds.length } : {}),
           authorizationReason: commentAuthorizationReason,
+          ...(noReopenProfile ? { [NO_REOPEN_ACTIVITY_DETAIL]: noReopenProfile } : {}),
           ...(isDirectParentReportDecision(commentAccessDecision)
             ? { directParentReportGrant: true }
             : {}),

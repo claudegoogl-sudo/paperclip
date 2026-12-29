@@ -559,11 +559,13 @@ import {
 } from "../modules/run-dispatch/index.js";
 import {
   createWakeQueue,
+  NO_REOPEN_WAKE_CANCEL_REASON,
   type IssueSnapshot as WakeQueueIssueSnapshot,
   type PostCommitEffect as WakeQueuePostCommitEffect,
   type ReleaseRecoveryBlockedNoticeKind,
   type RunSnapshot as WakeQueueRunSnapshot,
 } from "../modules/wake-queue/index.js";
+import { readNoReopenCommentIds } from "./comment-reopen-suppression.js";
 
 import { taskWatchdogService } from "./task-watchdogs.js";
 
@@ -4915,6 +4917,37 @@ export function heartbeatService(
           deferredWakeReason === "issue_reopened_via_comment"
         );
       let reopenedActivity: LogActivityInput | null = null;
+
+      // A user wake that carries only automation-key comments ends here on a
+      // finished task: no reopen and no run.
+      if (
+        deferredCommentIds.length > 0 &&
+        (issue.status === "done" || issue.status === "cancelled") &&
+        deferred.requestedByActorType === "user"
+      ) {
+        const noReopenIds = await readNoReopenCommentIds(tx, {
+          companyId: issue.companyId, issueId: issue.id, commentIds: deferredCommentIds,
+        });
+        if (deferredCommentIds.every((id) => noReopenIds.has(id))) {
+          await tx
+            .update(agentWakeupRequests)
+            .set({ status: "cancelled", finishedAt: new Date(), error: NO_REOPEN_WAKE_CANCEL_REASON, updatedAt: new Date() })
+            .where(eq(agentWakeupRequests.id, deferred.id));
+          resolvedDeferredWakeCount += 1;
+          logger.info(
+            {
+              companyId: issue.companyId,
+              issueId: issue.id,
+              wakeId: deferred.id,
+              deferredAgentId: deferred.agentId,
+              reason: "automation_comment_no_reopen",
+              context: "deferred_wake_promotion",
+            },
+            "Deferred issue-execution wake cancelled (automation-key comment does not reopen a finished task)",
+          );
+          continue;
+        }
+      }
 
       if (shouldReopenDeferredCommentWake) {
         const reopenedFromStatus = issue.status;

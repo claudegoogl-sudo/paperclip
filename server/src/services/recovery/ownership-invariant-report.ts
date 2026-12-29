@@ -10,6 +10,7 @@ import {
   type Db,
 } from "@paperclipai/db";
 import { NATIVE_RESPONSE_WAKE_WAITING_REASON } from "../native-runtime/status-arbiter.js";
+import { noReopenCommentSql } from "../comment-reopen-suppression.js";
 import { taskClosedByAgentSql, TEMPORARY_REFUSAL_TRIGGERS } from "../work-intent-outbox.js";
 import { deliveredQueuedCommentIds } from "../queued-comment-delivery.js";
 import { logger } from "../../middleware/logger.js";
@@ -464,6 +465,7 @@ export async function checkStaleDroppedComments(db: Db, now: Date, limit: number
         and c.author_agent_id is null and c.created_by_run_id is null and c.created_at >= ${since}::timestamptz
         and i.status = 'done' and i.assignee_agent_id is not null and i.conversation_agent_id is null
         and ${taskClosedByAgentSql(sql`c.company_id`, sql`c.issue_id`)}
+        and not ${noReopenCommentSql(sql`c.company_id`, sql`c.issue_id`, sql`c.id`)}
         and exists (select 1 from agent_wakeup_requests stale where stale.company_id = c.company_id
           and stale.payload->>'issueId' = c.issue_id::text and stale.status = 'cancelled'
           and stale.error = 'continuation_task_ownership_changed'
@@ -516,7 +518,8 @@ export async function checkUserCommentsWithoutWake(db: Db, now: Date, limit: num
         and c.created_at >= ${since}::timestamptz
         and i.assignee_agent_id is not null and i.conversation_agent_id is null
         and (i.status in ('todo', 'in_progress')
-          or (i.status = 'done' and ${taskClosedByAgentSql(sql`c.company_id`, sql`c.issue_id`)}))
+          or (i.status = 'done' and ${taskClosedByAgentSql(sql`c.company_id`, sql`c.issue_id`)}
+            and not ${noReopenCommentSql(sql`c.company_id`, sql`c.issue_id`, sql`c.id`)}))
         and i.execution_run_id is null
         and not exists (select 1 from agent_wakeup_requests w where w.company_id = c.company_id
           and w.payload->>'issueId' = c.issue_id::text

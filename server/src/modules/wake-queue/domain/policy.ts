@@ -16,6 +16,10 @@
 /** The error a saved wake records when a completed run already received all of its messages. */
 export const QUEUED_MESSAGES_DELIVERED_REASON = "Queued messages were already delivered to a completed run";
 
+/** The error of a comment wake dropped because only automation-key comments asked to reopen a finished task. */
+export const NO_REOPEN_WAKE_CANCEL_REASON =
+  "A comment from an automation key (locked profile pa-job) does not reopen a done or cancelled task";
+
 export type WakeAdmissionFacts = {
   /** True when the active execution run's agent and this wake's own agent share an execution-agent-name key. */
   isSameExecutionAgent: boolean;

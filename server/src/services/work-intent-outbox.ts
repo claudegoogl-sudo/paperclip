@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { agents, agentWakeupRequests, budgetPolicies, issueComments, issues, type Db } from "@paperclipai/db";
 import { isAntigravityAgent } from "./antigravity-swarm-refusal.js";
+import { readNoReopenCommentIds } from "./comment-reopen-suppression.js";
 import { notifyDeferredExecutionEligibility, notifyDeferredExecutionWork, notifyDeferredWakesForIssue } from "./deferred-execution-notifications.js";
 import { withQueuedCommentIdsInWakePayload } from "./issue-queued-comment-queue.js";
 import { deliveredQueuedCommentIds, recordedSwarmRequestSql } from "./queued-comment-delivery.js";
@@ -158,6 +159,12 @@ export async function saveUndeliveredUserComments(db: Db, input: {
       issueId: input.issueId, agentId: input.agentId, commentIds: live.map(row => row.id) });
     const remaining = input.commentIds.filter(id => live.some(row => row.id === id) && !delivered.has(id));
     if (remaining.length === 0) return null;
+    // Automation-key comments never reopen a finished task, so alone they are
+    // not owed to it. Beside another comment they are delivered with it.
+    if (issue.status === "done" || issue.status === "cancelled") {
+      const noReopen = await readNoReopenCommentIds(tx, { companyId: input.companyId, issueId: input.issueId, commentIds: remaining });
+      if (remaining.every(id => noReopen.has(id))) return null;
+    }
     const latest = remaining.at(-1)!;
     const resumingAgentId = live.find(row => row.id === latest)?.authorAgentId ?? null;
     const agentResume = resumingAgentId !== null && remaining.every(id => live.find(row => row.id === id)?.authorAgentId);

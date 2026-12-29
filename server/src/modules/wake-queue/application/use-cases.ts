@@ -1,7 +1,7 @@
 import { readWakeChatConversationId } from "../../run-dispatch/index.js";
 import { DEFERRED_WAKE_CONTEXT_KEY } from "../../../lib/queued-comment-context.js";
 import { enrichPromotedWakeContext, wakeMustNotJoinActiveRun, withMergedWakeReasons } from "../domain/context.js";
-import { QUEUED_MESSAGES_DELIVERED_REASON } from "../domain/policy.js";
+import { NO_REOPEN_WAKE_CANCEL_REASON, QUEUED_MESSAGES_DELIVERED_REASON } from "../domain/policy.js";
 import {
   decideQueuedCommentAction,
   decideReleaseRecovery,
@@ -381,6 +381,8 @@ async function promoteDeferredWake(
 ): Promise<ReleaseTransactionResult | null> {
   let currentIssue = issue;
   let shouldReopen = false;
+  // Only automation-key comments asked to reopen: the task stays finished.
+  let keptClosedForAutomationComment = false;
   const freshDeferredCommentIds = workingCandidate.deferredCommentIds.filter(id => !bindingOnlyCommentIds.has(id));
   const freshQueuedCommentIds = workingCandidate.queuedCommentIds.filter(id => !bindingOnlyCommentIds.has(id));
   if (
@@ -402,15 +404,28 @@ async function promoteDeferredWake(
     // recovery wake without a comment stays stale on a closed task.
     // (Fork #765; upstream's narrower rule below only exempts the watcher.)
     const wakeKind = workingCandidate.wakeReason ?? workingCandidate.reason;
+    // Comments of an automation key never reopen a task. Such a comment may
+    // also have opened the saved wake, and later comments keep that wake's
+    // actor. So with one in the batch, the other comments must show who asked.
+    const noReopenIds = new Set(selfAuthorship.noReopenCommentIds);
+    const hasNoReopenComment = noReopenIds.size > 0;
+    const onlyNoReopenComments = freshDeferredCommentIds.every(id => noReopenIds.has(id));
+    const reopeningQueuedCommentIds = freshQueuedCommentIds.filter(id => !noReopenIds.has(id));
+    const userWake = workingCandidate.requestedByActorType === "user" &&
+      (!hasNoReopenComment || selfAuthorship.includesUserComment);
+    const otherAgentWake =
+      (workingCandidate.requestedByActorType === "agent" &&
+        workingCandidate.requestedByActorId !== workingCandidate.agentId) ||
+      (hasNoReopenComment && selfAuthorship.agentAuthorIds.some(id => id !== workingCandidate.agentId));
     const agentCommentForAssignee =
       workingCandidate.agentId === currentIssue.assigneeAgentId &&
-      workingCandidate.requestedByActorType === "agent" &&
-      workingCandidate.requestedByActorId !== workingCandidate.agentId &&
-      freshQueuedCommentIds.length > 0 &&
+      otherAgentWake &&
+      reopeningQueuedCommentIds.length > 0 &&
       (wakeKind === "issue_commented" || workingCandidate.deferredContextSeed.resumeIntent === true);
     shouldReopen =
+      !onlyNoReopenComments &&
       !selfAuthorship.allSelfAuthored &&
-      (workingCandidate.requestedByActorType === "user" ||
+      (userWake ||
         selfAuthorship.includesPersonComment ||
         workingCandidate.wakeReason === "issue_reopened_via_comment" ||
         // The agent watching the task posted it while the run that closed the
@@ -421,8 +436,9 @@ async function promoteDeferredWake(
           !(run.agentId === currentIssue.assigneeAgentId &&
             await ports.transaction.isWatcherCommentDuringFinishingRun({
               companyId: run.companyId, issueId: currentIssue.id, finishingRunId: run.id,
-              commentIds: freshQueuedCommentIds,
+              commentIds: reopeningQueuedCommentIds,
             }))));
+    keptClosedForAutomationComment = hasNoReopenComment && (onlyNoReopenComments || selfAuthorship.allSelfAuthored);
   }
 
   // A person's answer saved while the task was still open is owed input. The
@@ -468,7 +484,9 @@ async function promoteDeferredWake(
     await ports.transaction.cancelDeferredWake({
       companyId: run.companyId,
       wakeId: workingCandidate.id, agentId: workingCandidate.agentId,
-      reason: "Deferred execution wake no longer applies to a terminal task",
+      reason: keptClosedForAutomationComment
+        ? NO_REOPEN_WAKE_CANCEL_REASON
+        : "Deferred execution wake no longer applies to a terminal task",
       now: input.now,
     });
     return null;
