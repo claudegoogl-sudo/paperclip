@@ -4918,12 +4918,14 @@ export function heartbeatService(
         );
       let reopenedActivity: LogActivityInput | null = null;
 
-      // A user wake that carries only automation-key comments ends here on a
-      // finished task: no reopen and no run.
+      // The assignee's user wake that carries only automation-key comments ends
+      // here on a finished task: no reopen and no run. A mentioned agent's wake
+      // is delivered without a reopen, as the release drain does.
       if (
         deferredCommentIds.length > 0 &&
         (issue.status === "done" || issue.status === "cancelled") &&
-        deferred.requestedByActorType === "user"
+        deferred.requestedByActorType === "user" &&
+        deferred.agentId === issue.assigneeAgentId
       ) {
         const noReopenIds = await readNoReopenCommentIds(tx, {
           companyId: issue.companyId, issueId: issue.id, commentIds: deferredCommentIds,

@@ -21079,6 +21079,7 @@ export function issueRoutes(
             authorType: "user",
           });
           const userId = req.actor.userId;
+          const noReopenProfile = noReopenCommentProfile(req.actor);
           await completeIssueCommentReceipt(db, issueReferencesSvc, {
             companyId: issue.companyId, issueId: issue.id, commentId: receipt.id,
             activity: diff => ({
@@ -21090,6 +21091,7 @@ export function issueRoutes(
                 commentId: receipt.id, bodySnippet: receipt.body.slice(0, 120),
                 identifier: issue.identifier, issueTitle: issue.title,
                 authorizationReason: commentAuthorizationReason, source: "comment_receipt_recovery",
+                ...(noReopenProfile ? { [NO_REOPEN_ACTIVITY_DETAIL]: noReopenProfile } : {}),
                 ...summarizeIssueReferenceActivityDetails({
                   addedReferencedIssues: diff.addedReferencedIssues.map(summarizeIssueRelationForActivity),
                   removedReferencedIssues: diff.removedReferencedIssues.map(summarizeIssueRelationForActivity),

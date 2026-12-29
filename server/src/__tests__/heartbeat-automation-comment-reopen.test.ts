@@ -287,6 +287,24 @@ describeEmbeddedPostgres("comments from the pa-job automation key on finished ta
     },
   );
 
+  it("keeps the key's profile when a retried pa-job post recovers a lost comment activity", async () => {
+    const f = await seed("done");
+    const body = "[pa-job] `tests` finished: PASS";
+    const clientRequestId = randomUUID();
+    const comment = await postComment(f, f.jobKey, body, { clientRequestId });
+    const commentActivity = and(
+      eq(activityLog.entityId, f.issueId), eq(activityLog.action, "issue.comment_added"),
+    );
+    // The server stopped after it saved the comment and before it wrote the activity.
+    await db.delete(activityLog).where(commentActivity);
+
+    const again = await postComment(f, f.jobKey, body, { clientRequestId });
+
+    expect(again.id).toBe(comment.id);
+    const [recovered] = await db.select().from(activityLog).where(commentActivity);
+    expect(recovered!.details).toMatchObject({ commentId: comment.id, noReopenProfile: "pa-job" });
+  });
+
   it("does not let the reconciler reopen a task for a pa-job comment that has no wake", async () => {
     const f = await seed("done");
     // The task ran and its agent closed it, so an unwoken user comment would be owed to it.
@@ -319,11 +337,12 @@ describeEmbeddedPostgres("comments from the pa-job automation key on finished ta
     expect(await violationIds()).toEqual([person!.id]);
   });
 
-  it("cancels a stranded pa-job wake on a finished task in the sweep", async () => {
+  it.each(["assignee", "mentioned agent"])("handles a stranded pa-job wake of the %s on a finished task", async (target) => {
     const f = await seed("done");
+    const wakeAgentId = target === "assignee" ? f.agentId : f.otherAgentId;
     const comment = await postComment(f, f.jobKey, "[pa-job] `tests` finished: PASS");
     const [wake] = await db.insert(agentWakeupRequests).values({
-      companyId: f.companyId, agentId: f.agentId, source: "automation", triggerDetail: "system",
+      companyId: f.companyId, agentId: wakeAgentId, source: "automation", triggerDetail: "system",
       reason: "issue_commented", status: "deferred_issue_execution",
       requestedByActorType: "user", requestedByActorId: f.userId,
       payload: {
@@ -337,9 +356,18 @@ describeEmbeddedPostgres("comments from the pa-job automation key on finished ta
     await heartbeatService(db).sweepStrandedDeferredWakes();
 
     const [after] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake!.id));
-    expect(after).toMatchObject({ status: "cancelled", error: NO_REOPEN_WAKE_CANCEL_REASON });
     expect((await readIssue(f)).status).toBe("done");
-    expect(await readRuns(f)).toHaveLength(0);
+    if (target === "assignee") {
+      expect(after).toMatchObject({ status: "cancelled", error: NO_REOPEN_WAKE_CANCEL_REASON });
+      expect(await readRuns(f)).toHaveLength(0);
+      return;
+    }
+    // The mentioned agent still gets the comment; only the reopen is withheld.
+    expect(after!.runId).toBeTruthy();
+    await waitFor(() => f.gateway.turns.length === 1);
+    f.gateway.release();
+    await waitForRunsSettled(f);
+    expect((await readIssue(f)).status).toBe("done");
   });
 
   it.each(["in_review", "blocked", "in_progress"])(
