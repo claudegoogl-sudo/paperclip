@@ -89,8 +89,18 @@ key that is locked to the `pa-job` profile:
 
 ```
 POST /api/board-api-keys
-{ "companyId": "{companyId}", "lockedProfile": "pa-job" }
+{
+  "name": "job-runner",
+  "companyId": "{companyId}",
+  "lockedProfile": "pa-job",
+  "scope": { "kind": "plugin_ops" },
+  "expiresAt": "{ISO 8601 time, at most 90 days ahead}"
+}
 ```
+
+`scope` and `expiresAt` are required. A `plugin_ops` key can read and comment on
+tasks, and also manage plugins. It cannot create or update a task. Create a new
+key before the old one expires.
 
 A comment posted with this key never reopens a `done` or `cancelled` task, also
 with `reopen` or `resume`. The comment is saved as usual. On an open task it
