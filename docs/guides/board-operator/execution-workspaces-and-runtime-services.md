@@ -47,6 +47,28 @@ Issues are attached to execution workspace behavior, not to automatic runtime ma
 - Multiple issues may intentionally share one execution workspace so they can work against the same branch and running runtime services.
 - Running an issue auto-starts the workspace's `running`-desired runtime services for the duration of the run (see "Runtime control" above); it does not stop them when the run ends unless they are ephemeral and no other run holds a lease.
 
+## Which folders can be a workspace root
+
+A workspace root is a local folder that Paperclip reads for its users. The server limits which folders qualify.
+
+Allowed:
+
+- A folder outside the server user's home folder, for example `/srv/repos/app`.
+- A folder below the server user's home folder that the list below does not name, for example `~/code/app`.
+- A folder that Paperclip manages for the same company: project folders, isolated workspaces and agent workspaces.
+
+Not allowed:
+
+- The server user's home folder, the Paperclip home folder, and every folder that contains one of them.
+- Any other folder inside the Paperclip home folder, including managed folders of another company.
+- Server data that the configuration puts elsewhere: config file, secrets key, database, backups, storage and logs. A folder that contains one of these is also not allowed.
+- Credential folders of the server user: `.ssh`, `.aws`, `.claude`, `.prime`, `.codex`, `.config`, `.gnupg`, `.docker`, `.kube`, and `.paperclip`.
+- The `instances` folder of local worktree instances, and `/proc`, `/sys`, `/dev` and `/run/secrets`.
+
+Paperclip compares real paths, so a symbolic link does not change the result.
+
+A request that stores a folder that is not allowed gets `422`. A folder that was stored before is not read: the file viewer reports `denied_workspace_root`, and project skill scans, company export and plugin workspace lookups skip it.
+
 ## Execution workspace lifecycle
 
 Execution workspaces are durable until a human closes them.

@@ -85,6 +85,7 @@ import { ghFetch, gitHubApiBase, resolveRawGitHubUrl } from "./github-fetch.js";
 import type { StorageService } from "../storage/types.js";
 import { accessService } from "./access.js";
 import { agentService } from "./agents.js";
+import { workspaceRootPolicy } from "./workspace-root-policy.js";
 import { agentInstructionsBundleMode, agentInstructionsService } from "./agent-instructions.js";
 import { assetService } from "./assets.js";
 import { isRunnerApiResponseAsset } from "./asset-content-access.js";
@@ -1454,9 +1455,12 @@ async function readGitOutput(cwd: string, args: string[]) {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-async function inferPortableWorkspaceGitMetadata(workspace: NonNullable<ProjectLike["workspaces"]>[number]) {
+async function inferPortableWorkspaceGitMetadata(
+  workspace: NonNullable<ProjectLike["workspaces"]>[number],
+  mayReadFolder: (cwd: string) => Promise<boolean>,
+) {
   const cwd = asString(workspace.cwd);
-  if (!cwd) {
+  if (!cwd || !await mayReadFolder(cwd)) {
     return {
       repoUrl: null,
       repoRef: null,
@@ -1505,6 +1509,7 @@ async function buildPortableProjectWorkspaces(
   projectSlug: string,
   workspaces: ProjectLike["workspaces"] | undefined,
   warnings: string[],
+  mayReadFolder: (cwd: string) => Promise<boolean>,
 ) {
   const exportedWorkspaces: Record<string, Record<string, unknown>> = {};
   const manifestWorkspaces: CompanyPortabilityProjectWorkspaceManifestEntry[] = [];
@@ -1516,7 +1521,7 @@ async function buildPortableProjectWorkspaces(
   for (const workspace of workspaces ?? []) {
     const inferredGitMetadata =
       !asString(workspace.repoUrl) || !asString(workspace.repoRef) || !asString(workspace.defaultRef)
-        ? await inferPortableWorkspaceGitMetadata(workspace)
+        ? await inferPortableWorkspaceGitMetadata(workspace, mayReadFolder)
         : { repoUrl: null, repoRef: null, defaultRef: null };
     const repoUrl = asString(workspace.repoUrl) ?? inferredGitMetadata.repoUrl;
     if (!repoUrl) {
@@ -4353,7 +4358,8 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
           .slice(envInputsStart)
           .filter((inputValue) => inputValue.projectSlug === slug),
       );
-      const portableWorkspaces = await buildPortableProjectWorkspaces(slug, project.workspaces, warnings);
+      const portableWorkspaces = await buildPortableProjectWorkspaces(slug, project.workspaces, warnings,
+        (cwd) => workspaceRootPolicy(db).isAllowed(cwd, companyId));
       projectWorkspaceKeyByProjectId.set(project.id, portableWorkspaces.workspaceKeyById);
       files[projectPath] = buildMarkdown(
         {

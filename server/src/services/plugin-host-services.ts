@@ -46,6 +46,7 @@ import {
 } from "@paperclipai/shared";
 import { reportPluginStartupStage } from "./run-startup-stage.js";
 import { companyService } from "./companies.js";
+import { workspaceRootPolicy } from "./workspace-root-policy.js";
 import { agentService } from "./agents.js";
 import { projectService } from "./projects.js";
 import { executionWorkspaceService } from "./execution-workspaces.js";
@@ -1460,21 +1461,32 @@ export function buildHostServices(
     return { ...rebuildMetadata.providerMetadata };
   };
 
-  const toPluginExecutionWorkspaceMetadata = (
+  /** Workspace folders are user data: a plugin gets no path for a folder the policy refuses. */
+  const allowedWorkspaceFolder = async (companyId: string, value: string | null) =>
+    !value || await workspaceRootPolicy(db).isAllowed(value, companyId) ? value : null;
+
+  const toPluginExecutionWorkspaceMetadata = async (
     workspace: NonNullable<Awaited<ReturnType<typeof executionWorkspaces.getById>>>,
-  ): PluginExecutionWorkspaceMetadata => ({
+  ): Promise<PluginExecutionWorkspaceMetadata> => {
+    const cwd = await allowedWorkspaceFolder(workspace.companyId, workspace.cwd);
+    // A provider reference is an opaque id unless it is a local path.
+    const providerRef = workspace.providerRef && path.isAbsolute(workspace.providerRef)
+      ? await allowedWorkspaceFolder(workspace.companyId, workspace.providerRef)
+      : workspace.providerRef;
+    return {
     id: workspace.id,
     companyId: workspace.companyId,
     projectId: workspace.projectId,
     projectWorkspaceId: workspace.projectWorkspaceId,
-    path: workspace.cwd ?? workspace.providerRef,
-    cwd: workspace.cwd,
+    path: cwd ?? providerRef,
+    cwd,
     repoUrl: workspace.repoUrl,
     baseRef: workspace.baseRef,
     branchName: workspace.branchName,
     providerType: workspace.providerType,
     providerMetadata: readProviderMetadata(workspace.metadata),
-  });
+    };
+  };
 
   const requireInCompany = <T extends { companyId: string | null | undefined }>(
     entityName: string,
@@ -2551,8 +2563,8 @@ export function buildHostServices(
         const project = await projects.getById(params.projectId);
         if (!inCompany(project, companyId)) return [];
         const rows = await projects.listWorkspaces(params.projectId);
-        return rows.map((row) => {
-          const path = sanitizeWorkspacePath(row.cwd);
+        return Promise.all(rows.map(async (row) => {
+          const path = sanitizeWorkspacePath(await allowedWorkspaceFolder(companyId, row.cwd));
           const name = sanitizeWorkspaceName(row.name, path);
           return {
             id: row.id,
@@ -2566,7 +2578,7 @@ export function buildHostServices(
             createdAt: row.createdAt.toISOString(),
             updatedAt: row.updatedAt.toISOString(),
           };
-        });
+        }));
       },
       async getPrimaryWorkspace(params) {
         const companyId = ensureCompanyId(params.companyId);
@@ -2574,7 +2586,9 @@ export function buildHostServices(
         const project = await projects.getById(params.projectId);
         if (!inCompany(project, companyId)) return null;
         const row = project.primaryWorkspace;
-        const path = sanitizeWorkspacePath(project.codebase.effectiveLocalFolder);
+        const path = sanitizeWorkspacePath(
+          await allowedWorkspaceFolder(companyId, project.codebase.effectiveLocalFolder),
+        );
         const name = sanitizeWorkspaceName(row?.name ?? project.name, path);
         return {
           id: row?.id ?? `${project.id}:managed`,
@@ -2600,7 +2614,9 @@ export function buildHostServices(
         const project = await projects.getById(projectId);
         if (!inCompany(project, companyId)) return null;
         const row = project.primaryWorkspace;
-        const path = sanitizeWorkspacePath(project.codebase.effectiveLocalFolder);
+        const path = sanitizeWorkspacePath(
+          await allowedWorkspaceFolder(companyId, project.codebase.effectiveLocalFolder),
+        );
         const name = sanitizeWorkspaceName(row?.name ?? project.name, path);
         return {
           id: row?.id ?? `${project.id}:managed`,
@@ -2655,7 +2671,7 @@ export function buildHostServices(
         await noPluginAvailabilityGate(companyId);
         const workspace = await executionWorkspaces.getById(params.workspaceId);
         if (inCompany(workspace, companyId)) {
-          return toPluginExecutionWorkspaceMetadata(workspace);
+          return await toPluginExecutionWorkspaceMetadata(workspace);
         }
         return null;
       },

@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { activityLog } from "@paperclipai/db";
 import { projectToolContext } from "../services/project-tool-context.js";
+import { assertWritableWorkspaceRoot } from "../services/workspace-root-policy.js";
 import { museExternalAgents, withExternalExecutionAdmission } from "../modules/external-agents/index.js";
 import { parseNativeExecutionInput } from "../vendor/paperclip-runner/index.js";
 import { persistActivity, publishActivity } from "../services/activity-log.js";
@@ -423,6 +424,7 @@ export function projectRoutes(db: Db) {
       ],
     );
     await assertNoManagedSandboxWorkspacePath(workspace);
+    await assertWritableWorkspaceRoot(db, companyId, workspace?.cwd);
     if (projectData.env !== undefined) {
       projectData.env = await secretsSvc.normalizeEnvBindingsForPersistence(
         companyId,
@@ -701,6 +703,7 @@ export function projectRoutes(db: Db) {
       collectProjectWorkspaceCommandPaths(req.body),
     );
     await assertNoManagedSandboxWorkspacePath(req.body);
+    await assertWritableWorkspaceRoot(db, existing.companyId, req.body.cwd);
     const workspace = await svc.createWorkspace(id, req.body);
     if (!workspace) {
       res.status(422).json({ error: "Invalid project workspace payload" });
@@ -742,6 +745,7 @@ export function projectRoutes(db: Db) {
         collectProjectWorkspaceCommandPaths(req.body),
       );
       await assertNoManagedSandboxWorkspacePath(req.body);
+      await assertWritableWorkspaceRoot(db, existing.companyId, req.body.cwd);
       const workspaceExists = (await svc.listWorkspaces(id)).some((workspace) => workspace.id === workspaceId);
       if (!workspaceExists) {
         res.status(404).json({ error: "Project workspace not found" });

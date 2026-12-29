@@ -28,6 +28,7 @@ import {
   WORKSPACE_GIT_SCAN_ERROR_CODES,
   workspaceGitOperationScheduler,
 } from "./workspace-git-operation-scheduler.js";
+import { workspaceRootPolicy } from "./workspace-root-policy.js";
 
 export const WORKSPACE_FILE_TEXT_MAX_BYTES = 512 * 1024;
 export const WORKSPACE_FILE_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
@@ -563,18 +564,31 @@ function directoryResource(input: {
   };
 }
 
-async function statLocalCandidate(candidate: WorkspaceCandidate, normalized: NormalizedPath): Promise<LocalResolvedFile> {
+type WorkspaceRootPolicy = ReturnType<typeof workspaceRootPolicy>;
+
+/** Every local read starts here: the real root, checked by the shared folder policy. */
+async function resolveLocalRoot(rootPolicy: WorkspaceRootPolicy, candidate: WorkspaceCandidate) {
+  let rootReal: string;
+  try {
+    rootReal = await fs.realpath(candidate.rootPath!);
+  } catch {
+    throw unprocessable("Workspace is not available on this host", { code: "workspace_unavailable" });
+  }
+  await rootPolicy.assertAllowed(rootReal, candidate.companyId);
+  return rootReal;
+}
+
+async function statLocalCandidate(
+  rootPolicy: WorkspaceRootPolicy,
+  candidate: WorkspaceCandidate,
+  normalized: NormalizedPath,
+): Promise<LocalResolvedFile> {
   if (!candidate.rootPath) {
     throw unprocessable("Workspace is not locally readable", { code: "remote_workspace" });
   }
   throwIfDenied(normalized.segments);
 
-  let rootReal: string;
-  try {
-    rootReal = await fs.realpath(candidate.rootPath);
-  } catch {
-    throw unprocessable("Workspace is not available on this host", { code: "workspace_unavailable" });
-  }
+  const rootReal = await resolveLocalRoot(rootPolicy, candidate);
 
   const targetLexical = path.resolve(rootReal, ...normalized.segments);
   let targetReal: string;
@@ -631,18 +645,17 @@ async function statLocalCandidate(candidate: WorkspaceCandidate, normalized: Nor
   };
 }
 
-async function statLocalDirectory(candidate: WorkspaceCandidate, normalized: NormalizedPath): Promise<LocalResolvedDirectory> {
+async function statLocalDirectory(
+  rootPolicy: WorkspaceRootPolicy,
+  candidate: WorkspaceCandidate,
+  normalized: NormalizedPath,
+): Promise<LocalResolvedDirectory> {
   if (!candidate.rootPath) {
     throw unprocessable("Workspace is not locally readable", { code: "remote_workspace" });
   }
   throwIfDenied(normalized.segments);
 
-  let rootReal: string;
-  try {
-    rootReal = await fs.realpath(candidate.rootPath);
-  } catch {
-    throw unprocessable("Workspace is not available on this host", { code: "workspace_unavailable" });
-  }
+  const rootReal = await resolveLocalRoot(rootPolicy, candidate);
 
   const targetLexical = path.resolve(rootReal, ...normalized.segments);
   let targetReal: string;
@@ -1066,6 +1079,8 @@ async function listChangedWorkspaceFiles(input: {
 }
 
 export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor, options: { remoteFiles?: RemoteWorkspaceFiles } = {}) {
+  const rootPolicy = workspaceRootPolicy(db);
+
   async function remoteAccess(candidate: WorkspaceCandidate, signal?: AbortSignal) {
     if (!options.remoteFiles || candidate.workspaceKind !== "execution_workspace") return null;
     return options.remoteFiles.open({ companyId: candidate.companyId, workspaceId: candidate.workspaceId, signal });
@@ -1327,7 +1342,14 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
       seen.add(row.workspace.id);
       candidates.push(candidateFromProjectWorkspace(row.workspace, row.project));
     }
-    return visibleCandidates(candidates, true);
+    const discoverable: WorkspaceCandidate[] = [];
+    for (const candidate of await visibleCandidates(candidates, true)) {
+      // One refused folder must not fail discovery for the other workspaces.
+      const rootReal = candidate.remote ? null : await fs.realpath(candidate.rootPath!).catch(() => null);
+      if (rootReal && !await rootPolicy.isAllowed(rootReal, candidate.companyId)) continue;
+      discoverable.push(candidate);
+    }
+    return discoverable;
   }
 
   async function discoverUniqueProjectWorkspaceMatch<T>(
@@ -1449,8 +1471,8 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
             }
             try {
               const resource = item.directory
-                ? (await statLocalDirectory(candidate, item.normalizedPath)).resource
-                : (await statLocalCandidate(candidate, item.normalizedPath)).resource;
+                ? (await statLocalDirectory(rootPolicy, candidate, item.normalizedPath)).resource
+                : (await statLocalCandidate(rootPolicy, candidate, item.normalizedPath)).resource;
               return availabilityResult(item.query, resource);
             } catch (error) {
               if (!hasExplicitTarget && item.query.workspace === "auto" && isHttpStatus(error, 404)) {
@@ -1467,8 +1489,8 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
               if (candidate.remote) continue;
               try {
                 matches.push(item.directory
-                  ? (await statLocalDirectory(candidate, item.normalizedPath)).resource
-                  : (await statLocalCandidate(candidate, item.normalizedPath)).resource);
+                  ? (await statLocalDirectory(rootPolicy, candidate, item.normalizedPath)).resource
+                  : (await statLocalCandidate(rootPolicy, candidate, item.normalizedPath)).resource);
               } catch (error) {
                 if (isHttpStatus(error, 404)) continue;
                 throw error;
@@ -1532,8 +1554,8 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
       }
       try {
         return isDirectoryRequest
-          ? (await statLocalDirectory(candidate, normalized)).resource
-          : (await statLocalCandidate(candidate, normalized)).resource;
+          ? (await statLocalDirectory(rootPolicy, candidate, normalized)).resource
+          : (await statLocalCandidate(rootPolicy, candidate, normalized)).resource;
       } catch (error) {
         if (!explicitTarget && selector === "auto" && isHttpStatus(error, 404)) {
           lastNotFound = error;
@@ -1548,8 +1570,8 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
         issue,
         new Set(candidates.map((candidate) => candidate.workspaceId)),
         async (candidate) => isDirectoryRequest
-          ? (await statLocalDirectory(candidate, normalized)).resource
-          : (await statLocalCandidate(candidate, normalized)).resource,
+          ? (await statLocalDirectory(rootPolicy, candidate, normalized)).resource
+          : (await statLocalCandidate(rootPolicy, candidate, normalized)).resource,
       );
       if (discovered.state === "one") return discovered.value;
       if (discovered.state === "ambiguous") throwAmbiguousWorkspacePath(discovered.count);
@@ -1632,9 +1654,9 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
       let startReal: string | undefined;
       let startRelativePath: string | undefined;
       try {
-        rootReal = await fs.realpath(candidate.rootPath!);
+        rootReal = await resolveLocalRoot(rootPolicy, candidate);
         if (normalizedPath) {
-          const resolvedDirectory = await statLocalDirectory(candidate, normalizedPath);
+          const resolvedDirectory = await statLocalDirectory(rootPolicy, candidate, normalizedPath);
           rootReal = resolvedDirectory.rootReal;
           startReal = resolvedDirectory.realPath;
           startRelativePath = normalizedPath.relativePath;
@@ -1647,7 +1669,8 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
           }
           throw error;
         }
-        firstUnavailable ??= { candidate, reason: "workspace_unavailable" };
+        const reason = expectedAvailabilityReason(error) ?? "workspace_unavailable";
+        firstUnavailable ??= { candidate, reason };
         if (explicitTarget || selector !== "auto") {
           return unavailableFileList({
             selector,
@@ -1657,7 +1680,7 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
             limit,
             offset,
             candidate,
-            reason: "workspace_unavailable",
+            reason,
           });
         }
         continue;
@@ -1742,7 +1765,7 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
         issue,
         new Set(candidates.map((candidate) => candidate.workspaceId)),
         async (candidate) => {
-          const resolvedDirectory = await statLocalDirectory(candidate, normalizedPath);
+          const resolvedDirectory = await statLocalDirectory(rootPolicy, candidate, normalizedPath);
           return {
             candidate,
             rootReal: resolvedDirectory.rootReal,
@@ -1844,7 +1867,7 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
       }
       let resolved: LocalResolvedFile;
       try {
-        resolved = await statLocalCandidate(candidate, normalized);
+        resolved = await statLocalCandidate(rootPolicy, candidate, normalized);
       } catch (error) {
         if (!explicitTarget && selector === "auto" && isHttpStatus(error, 404)) {
           lastNotFound = error;
@@ -1875,7 +1898,7 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
       const discovered = await discoverUniqueProjectWorkspaceMatch(
         issue,
         new Set(candidates.map((candidate) => candidate.workspaceId)),
-        async (candidate) => statLocalCandidate(candidate, normalized),
+        async (candidate) => statLocalCandidate(rootPolicy, candidate, normalized),
       );
       if (discovered.state === "ambiguous") throwAmbiguousWorkspacePath(discovered.count);
       if (discovered.state === "one") {
@@ -1942,7 +1965,7 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
         continue;
       }
       try {
-        return await statLocalCandidate(candidate, normalized);
+        return await statLocalCandidate(rootPolicy, candidate, normalized);
       } catch (error) {
         if (!explicitTarget && selector === "auto" && isHttpStatus(error, 404)) {
           lastNotFound = error;
@@ -1956,7 +1979,7 @@ export function workspaceFileResourceService(db: Db, actor?: AuthorizationActor,
       const discovered = await discoverUniqueProjectWorkspaceMatch(
         issue,
         new Set(candidates.map((candidate) => candidate.workspaceId)),
-        async (candidate) => statLocalCandidate(candidate, normalized),
+        async (candidate) => statLocalCandidate(rootPolicy, candidate, normalized),
       );
       if (discovered.state === "ambiguous") throwAmbiguousWorkspacePath(discovered.count);
       if (discovered.state === "one") return discovered.value;
