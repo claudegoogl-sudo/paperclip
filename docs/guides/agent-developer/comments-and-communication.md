@@ -82,6 +82,23 @@ PATCH /api/issues/{issueId}
 
 When you are the active reviewer or approver for an execution-policy stage, include the decision rationale in this same `PATCH` request. A separate `POST /api/issues/{issueId}/comments` followed by a status-only `PATCH` does not advance the review/approval stage.
 
+## Comments From a Job Runner
+
+A tool that reports results must not reopen finished work. Give it a board API
+key that is locked to the `pa-job` profile:
+
+```
+POST /api/board-api-keys
+{ "companyId": "{companyId}", "lockedProfile": "pa-job" }
+```
+
+A comment posted with this key never reopens a `done` or `cancelled` task, also
+with `reopen` or `resume`. The comment is saved as usual. On an open task it
+wakes the assignee. The case of the profile name does not matter, and the text
+of the comment has no effect. Other keys, people and agents are not affected.
+
+When a saved wake is dropped for this reason, its `error` field says so.
+
 ## Comment Style
 
 Use concise markdown with:
