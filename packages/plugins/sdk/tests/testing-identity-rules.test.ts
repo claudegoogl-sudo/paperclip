@@ -243,7 +243,7 @@ describe("createTestHarness invoking agent", () => {
     await expect(late).rejects.toThrow(AGENT_REFUSED);
   });
 
-  it("gives events, jobs and data handlers no invoking agent, also inside a tool call", async () => {
+  it("gives events, jobs, data handlers and tool listers no invoking agent, also inside a tool call", async () => {
     const harness = setup();
     const refused: string[] = [];
     const attempt = async (name: string) => {
@@ -252,14 +252,19 @@ describe("createTestHarness invoking agent", () => {
     harness.ctx.events.on(`plugin.${manifest.id}.ping`, async () => attempt("event"));
     harness.ctx.jobs.register("job", async () => attempt("job"));
     harness.ctx.data.register("data", async () => attempt("data"));
+    harness.ctx.connectors.listTools("app", async () => {
+      await attempt("tool-list");
+      return [];
+    });
     harness.ctx.tools.register("nested", {} as never, async () => {
       await harness.ctx.events.emit("ping", COMPANY, {});
       await harness.runJob("job");
       await harness.getData("data");
+      await harness.listConnectorTools("app");
       return { content: "ok" };
     });
     await harness.executeTool("nested", {}, runCtx);
-    expect(refused).toEqual(["event", "job", "data"]);
+    expect(refused).toEqual(["event", "job", "data", "tool-list"]);
   });
 });
 
@@ -310,13 +315,22 @@ describe("createTestHarness issue field lists", () => {
 
   it("update ignores undefined keys and actor keys inside the patch, as the worker SDK does", async () => {
     const harness = setup();
+    const [before] = (await snapshot(harness)).issues.filter((issue) => issue.id === "issue-1");
     const updated = await harness.ctx.issues.update(
       "issue-1",
-      { title: "changed", hiddenAt: undefined, actorAgentId: FOREIGN } as never,
+      {
+        title: "changed",
+        status: undefined,
+        assigneeAgentId: undefined,
+        hiddenAt: undefined,
+        actorAgentId: FOREIGN,
+      } as never,
       COMPANY,
     );
-    expect(updated.title).toBe("changed");
+    expect(updated).toMatchObject({ title: "changed", status: before.status, assigneeAgentId: before.assigneeAgentId });
+    expect(updated).not.toHaveProperty("hiddenAt");
     expect(updated).not.toHaveProperty("actorAgentId");
+    await expect(harness.ctx.issues.get("issue-1", COMPANY)).resolves.toEqual(updated);
   });
 
   it("create drops fields the worker SDK does not send", async () => {

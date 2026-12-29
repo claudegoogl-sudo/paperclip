@@ -1888,18 +1888,19 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       async update(issueId, patch, companyId, actor) {
         requireCapability(manifest, capabilitySet, "issues.update");
         // As the SDK worker does: the actor argument replaces actor keys in the patch.
-        const wirePatch: Record<string, unknown> = {
-          ...patch,
-          actorAgentId: actor?.actorAgentId,
-          actorUserId: actor?.actorUserId,
-          actorRunId: actor?.actorRunId,
-        };
+        // As JSON over RPC does: a key with an undefined value never reaches the host.
+        const wirePatch: Record<string, unknown> = Object.fromEntries(
+          Object.entries({
+            ...patch,
+            actorAgentId: actor?.actorAgentId,
+            actorUserId: actor?.actorUserId,
+            actorRunId: actor?.actorRunId,
+          }).filter(([, value]) => value !== undefined),
+        );
         requireHumanAttribution(wirePatch.actorUserId);
         const record = issues.get(issueId);
         if (!isInCompany(record, companyId)) throw new Error(`Issue not found: ${issueId}`);
-        const unknownFields = Object.keys(wirePatch).filter(
-          (key) => wirePatch[key] !== undefined && !Object.hasOwn(PLUGIN_ISSUE_PATCH_FIELDS, key),
-        );
+        const unknownFields = Object.keys(wirePatch).filter((key) => !Object.hasOwn(PLUGIN_ISSUE_PATCH_FIELDS, key));
         if (unknownFields.length > 0) {
           throw new Error(`Plugin issues.update does not accept these fields: ${unknownFields.join(", ")}`);
         }
@@ -3080,13 +3081,14 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     async listConnectorTools(appSlug: string, connection: Partial<ConnectorToolListConnection> = {}) {
       const lister = connectorToolListers.get(appSlug);
       if (!lister) throw new Error(`No connector tool list handler registered for '${appSlug}'`);
-      return lister({
+      // The host lists tools in its own call, with no invoking agent.
+      return runInvocation(null, () => lister({
         id: connection.id ?? "connection-test",
         appSlug,
         methodKey: connection.methodKey ?? "default",
         settings: connection.settings ?? {},
         ...(connection.credential ? { credential: connection.credential } : {}),
-      });
+      }));
     },
     getState(input) {
       return state.get(stateMapKey(input));
