@@ -147,7 +147,7 @@ describe("task titles", () => {
     expect(first.title).toBe(second.title);
     expect(first.id).not.toBe(second.id);
     await svc.update(first.id, { title: "Fix login" });
-    expect((await svc.create(f.companyId, { description: prefix + "the login flow", idempotencyKey: "prompt-request" })).id).toBe(first.id);
+    expect((await svc.create(f.companyId, { description: prefix + "the login flow", idempotencyKey: "prompt-request", reuseAccess: "internal" })).id).toBe(first.id);
   });
 
   it.each(["standard", "ask", "planning"] as const)("names the active task once in %s mode without changing execution", async mode => {

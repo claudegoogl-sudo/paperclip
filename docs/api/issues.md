@@ -136,6 +136,17 @@ Structured coordination fields on `POST /api/companies/{companyId}/issues` and `
 - `resultSchemaRef`: optional `<name>@<positive-integer>` schema reference (for example `test-report@1`); validated against built-in and company schemas.
 - `schemaBlocks`: optional array of `{ schema, version, data }` blocks (at most 32), combined and deduplicated with any fenced ```` ```json schema=<name>@<version> ```` blocks in `description` and validated against registered JSON Schemas.
 
+### Reuse of an existing issue
+
+`POST /api/companies/{companyId}/issues` can return an existing issue with `200`, `deduplicated: true` and a `deduplicationReason`. It returns an existing issue only if the caller can read it.
+
+- Recent open title (`allowDuplicate` is not `true`): a match that the caller cannot read does not count. The server creates a new issue with `201`.
+- `idempotencyKey`: if the caller cannot read the issue of the key, the response is `409` with no issue data. Use a different key.
+
+In a reused issue, a `blockedBy` or `blocks` entry that the caller cannot read contains only `id`, `identifier` and `locked: true`. The activity log records each reuse as `issue.create_reused`.
+
+`POST /api/issues/{issueId}/children`, `POST /api/issues/{issueId}/checkout` and `GET /api/issues/{issueId}/accepted-plan-decompositions` also need read access to the issue in the path. Without it, the response is `404`. This also applies to task-bridge keys: a key can read only an issue that it created or that is assigned to its agent, so it can create a child only under such a parent.
+
 ## Update Issue
 
 ```

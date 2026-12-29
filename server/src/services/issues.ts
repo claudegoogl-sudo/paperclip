@@ -2057,6 +2057,39 @@ type IssueLastActivityStat = {
   latestLogAt: Date | null;
 };
 
+const TITLE_MATCH_BATCH_SIZE = 20;
+
+async function mayReuseIssue(
+  reuseAccess: IssueReuseAccess | undefined,
+  candidate: typeof issues.$inferSelect,
+  dbOrTx: DbReader,
+) {
+  if (reuseAccess === "internal") return true;
+  return typeof reuseAccess === "function" && (await reuseAccess(candidate, dbOrTx as Db)) === true;
+}
+
+/**
+ * For a reuse identity that cannot fall through to a new task (idempotency key,
+ * conversation). The error must not name or describe the existing task.
+ */
+async function assertMayReuseIssue(
+  reuseAccess: IssueReuseAccess | undefined,
+  candidate: typeof issues.$inferSelect,
+  reason: "idempotency_key" | "conversation",
+  dbOrTx: DbReader,
+) {
+  if (await mayReuseIssue(reuseAccess, candidate, dbOrTx)) return;
+  logger.warn(
+    { companyId: candidate.companyId, issueId: candidate.id, reason },
+    "refused to reuse an existing task",
+  );
+  throw conflict(
+    reason === "idempotency_key"
+      ? "Idempotency key is already in use"
+      : "Conversation is already in use",
+  );
+}
+
 function serializeAcceptedPlanDecomposition(
   decomposition: IssuePlanDecompositionRow,
 ): AcceptedPlanDecomposition {
@@ -2143,9 +2176,20 @@ type IssueCreateInput = Omit<typeof issues.$inferInsert, "companyId" | "title" |
   trustExplicitResponsibleUserId?: boolean;
   idempotencyKey?: string | null;
   allowDuplicate?: boolean;
+  /**
+   * Required before this create may hand back an existing task (idempotency key,
+   * recent title or conversation identity). "internal": the server derived that
+   * identity itself. A function: the `issue:read` decision for the acting
+   * principal. Omitted: nothing is reused.
+   */
+  reuseAccess?: IssueReuseAccess;
   assertCanReuseIssue?: (issue: typeof issues.$inferSelect) => Promise<void>;
   onDeduplicated?: (reason: "idempotency_key" | "recent_open_title") => void;
 };
+export type IssueReuseAccess =
+  | "internal"
+  /** Query through `dbOrTx`: the create transaction holds locks while this runs. */
+  | ((issue: typeof issues.$inferSelect, dbOrTx: Db) => Promise<boolean>);
 type IssueChildCreateInput = IssueCreateInput & {
   acceptanceCriteria?: string[];
   blockParentUntilDone?: boolean;
@@ -10285,6 +10329,8 @@ export function issueService(db: Db) {
           .limit(1)
           .then((rows) => rows[0]?.issue ?? null);
         if (existingChild) {
+          // Read access first: a parent mismatch must not answer differently.
+          await assertMayReuseIssue(data.reuseAccess, existingChild, "idempotency_key", childDb);
           // A placed child keeps the requester as its privacy parent.
           if (existingChild.parentId !== parent.id && existingChild.privacyParentIssueId !== parent.id) {
             throw conflict(
@@ -10840,6 +10886,7 @@ export function issueService(db: Db) {
         trustExplicitResponsibleUserId,
         idempotencyKey: rawIdempotencyKey,
         allowDuplicate,
+        reuseAccess,
         assertCanReuseIssue,
         onDeduplicated,
         parentDepthPolicy = "flatten",
@@ -10937,6 +10984,7 @@ export function issueService(db: Db) {
           const [existing] = await tx.select().from(issues).where(and(eq(issues.companyId, companyId),
             eq(issues.conversationAgentId, issueData.conversationAgentId), eq(issues.conversationUserId, issueData.conversationUserId)));
           if (existing) {
+            await assertMayReuseIssue(reuseAccess, existing, "conversation", tx);
             const [enriched] = await withIssueLabels(tx, [existing]);
             const [withRelations] = await withIssueRelationSummaries(companyId, [enriched], tx);
             return withRelations;
@@ -10994,33 +11042,44 @@ export function issueService(db: Db) {
             )
             .limit(1)
             .then((rows) => rows.map((row) => row.issues));
-          if (existingIssue) deduplicationReason = "idempotency_key";
+          if (existingIssue) {
+            // Checked before anything else reads or stores the match.
+            await assertMayReuseIssue(reuseAccess, existingIssue, "idempotency_key", tx);
+            deduplicationReason = "idempotency_key";
+          }
         }
-        if (!existingIssue && deduplicateByTitle) {
-          [existingIssue] = await tx
-            .select()
-            .from(issues)
-            .where(
-              and(
-                eq(issues.companyId, companyId),
-                issueData.parentId
-                  ? eq(issues.parentId, issueData.parentId)
-                  : isNull(issues.parentId),
-                ...(parentAdjustment?.applied && requestedParentId
-                  ? [eq(issues.privacyParentIssueId, requestedParentId)]
-                  : []),
-                isNull(issues.hiddenAt),
-                notInArray(issues.status, ["done", "cancelled"]),
-                gte(
-                  issues.createdAt,
-                  new Date(Date.now() - 48 * 60 * 60 * 1000),
-                ),
-                sql`lower(regexp_replace(btrim(${issues.title}), '\\s+', ' ', 'g')) = ${normalizedTitle}`,
-              ),
-            )
-            .orderBy(asc(issues.createdAt), asc(issues.id))
-            .limit(1);
-          if (existingIssue) deduplicationReason = "recent_open_title";
+        if (!existingIssue && deduplicateByTitle && reuseAccess) {
+          const titleMatch = and(
+            eq(issues.companyId, companyId),
+            issueData.parentId
+              ? eq(issues.parentId, issueData.parentId)
+              : isNull(issues.parentId),
+            ...(parentAdjustment?.applied && requestedParentId
+              ? [eq(issues.privacyParentIssueId, requestedParentId)]
+              : []),
+            isNull(issues.hiddenAt),
+            notInArray(issues.status, ["done", "cancelled"]),
+            gte(issues.createdAt, new Date(Date.now() - 48 * 60 * 60 * 1000)),
+            sql`lower(regexp_replace(btrim(${issues.title}), '\\s+', ' ', 'g')) = ${normalizedTitle}`,
+          );
+          // Read in small batches: the first match is usually the one to reuse.
+          for (let offset = 0; !existingIssue; offset += TITLE_MATCH_BATCH_SIZE) {
+            const batch = await tx
+              .select()
+              .from(issues)
+              .where(titleMatch)
+              .orderBy(asc(issues.createdAt), asc(issues.id))
+              .limit(TITLE_MATCH_BATCH_SIZE)
+              .offset(offset);
+            // A match the actor cannot read is no match: skip it silently.
+            for (const candidate of batch) {
+              if (!(await mayReuseIssue(reuseAccess, candidate, tx))) continue;
+              existingIssue = candidate;
+              deduplicationReason = "recent_open_title";
+              break;
+            }
+            if (batch.length < TITLE_MATCH_BATCH_SIZE) break;
+          }
         }
         if (existingIssue) {
           // A duplicate may have a different scope or assignee than the proposed task.

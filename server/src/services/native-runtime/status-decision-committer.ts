@@ -788,6 +788,7 @@ async function materializeDecisionEffect(input: {
       createdByAgentId: input.actorAgentId,
       workMode: "standard",
       idempotencyKey: `native-delegation:${input.decisionId}`,
+      reuseAccess: "internal",
       inheritExecutionWorkspaceFromIssueId: input.issue.id,
     });
     if (!delegated) throw new Error("native_delegated_issue_not_persisted");

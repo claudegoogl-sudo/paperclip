@@ -178,8 +178,8 @@ describeEmbeddedPostgres("agent task hierarchy depth", () => {
     const { childId } = await seedTree(companyId);
     const idempotencyKey = `flatten-${randomUUID()}`;
 
-    const first = await issueService(db).createChild(childId, { title: "Once", idempotencyKey });
-    const second = await issueService(db).createChild(childId, { title: "Once", idempotencyKey });
+    const first = await issueService(db).createChild(childId, { title: "Once", idempotencyKey, reuseAccess: "internal" });
+    const second = await issueService(db).createChild(childId, { title: "Once", idempotencyKey, reuseAccess: "internal" });
 
     expect(second.issue.id).toBe(first.issue.id);
   });
@@ -247,9 +247,9 @@ describeEmbeddedPostgres("agent task hierarchy depth", () => {
     const { rootId, childId } = await seedTree(companyId);
     const otherChildId = await seedIssue(companyId, { parentId: rootId });
 
-    const first = await issueService(db).create(companyId, { title: "Write tests", parentId: childId, allowDuplicate: false });
-    const second = await issueService(db).create(companyId, { title: "Write tests", parentId: otherChildId, allowDuplicate: false });
-    const repeat = await issueService(db).create(companyId, { title: "Write tests", parentId: childId, allowDuplicate: false });
+    const first = await issueService(db).create(companyId, { title: "Write tests", parentId: childId, allowDuplicate: false, reuseAccess: "internal" });
+    const second = await issueService(db).create(companyId, { title: "Write tests", parentId: otherChildId, allowDuplicate: false, reuseAccess: "internal" });
+    const repeat = await issueService(db).create(companyId, { title: "Write tests", parentId: childId, allowDuplicate: false, reuseAccess: "internal" });
 
     expect(second.id).not.toBe(first.id);
     expect(second.originIssueId).toBe(otherChildId);

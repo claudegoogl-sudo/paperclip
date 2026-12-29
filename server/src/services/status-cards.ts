@@ -453,6 +453,7 @@ export function statusCardService(
       createdByUserId: actor.userId,
       hiddenAt: createdAt,
       idempotencyKey: `status-card-compile:${card.id}:${hash}`,
+      reuseAccess: "internal",
       onDeduplicated: (reason) => {
         deduplicated = reason === "idempotency_key";
       },
@@ -824,6 +825,7 @@ export function statusCardService(
       // which has the same watched fingerprint but has not claimed the card yet.
       // Concurrent refreshes of this revision still deduplicate normally.
       idempotencyKey: `status-card-update:${card.id}:${revision}:${fingerprintHash}`,
+      reuseAccess: "internal",
       onDeduplicated: (reason) => { deduplicated = reason === "idempotency_key"; },
     });
     const reopened = deduplicated && TERMINAL_ISSUE_STATUSES.has(created.status)

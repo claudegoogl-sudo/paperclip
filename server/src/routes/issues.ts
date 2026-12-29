@@ -5438,6 +5438,10 @@ export function issueRoutes(
     throw forbidden(decision.explanation, authorizationDeniedDetails(decision));
   }
 
+  async function canReuseCreatedIssue(req: Request, issue: typeof issueRows.$inferSelect, tx: Db) {
+    return (await decideIssueAccess(req, issue, "issue:read", accessService(tx))).allowed;
+  }
+
   async function assertCanReuseCreatedIssue(req: Request, issue: typeof issueRows.$inferSelect) {
     if (req.actor.type !== "agent") return;
     await assertCanAssignTasks(req, issue.companyId, {
@@ -5490,8 +5494,9 @@ export function issueRoutes(
       status: string;
     },
     action: "issue:comment" | "issue:read" | "issue:mutate",
+    decider: Pick<typeof access, "decide"> = access,
   ) {
-    return access.decide({
+    return decider.decide({
       actor: req.actor,
       action,
       resource: {
@@ -14206,6 +14211,7 @@ export function issueRoutes(
         actorResponsibleUserId: authenticatedActorResponsibleUserId(req),
         trustExplicitResponsibleUserId: actor.actorType === "user",
         watchdogActorRunId: actor.runId,
+        reuseAccess: (existing: typeof issueRows.$inferSelect, tx: Db) => canReuseCreatedIssue(req, existing, tx),
         assertCanReuseIssue: (existing: typeof issueRows.$inferSelect) => assertCanReuseCreatedIssue(req, existing),
         onDeduplicated: (reason: "idempotency_key" | "recent_open_title") => {
           deduplicationReason = reason;
@@ -14243,10 +14249,31 @@ export function issueRoutes(
         publishActivity(pub);
       }
       if (deduplicationReason) {
+      await logActivity(db, {
+        companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        runId: actor.runId,
+        agentApiKeyId: actor.agentApiKeyId,
+        action: "issue.create_reused",
+        entityType: "issue",
+        entityId: issue.id,
+        details: { identifier: issue.identifier, reason: deduplicationReason },
+      });
       const referenceSummary = await issueReferencesSvc.listIssueReferenceSummary(issue.id);
       const visibleReferenceSummary = await redactIssueReferenceEdges(req, companyId, referenceSummary);
+      const reusedRelations = issue as typeof issue & {
+        blockedBy?: IssueRelationIssueSummary[];
+        blocks?: IssueRelationIssueSummary[];
+      };
+      const visibleRelations = await redactIssueRelationEdges(req, companyId, {
+        blockedBy: reusedRelations.blockedBy ?? [],
+        blocks: reusedRelations.blocks ?? [],
+      });
         res.status(200).json({
           ...stripIssueClaimTokenHash(issue),
+          ...visibleRelations,
           channelPath: await resolveVisibleChannelPathForIssue(req, issue),
           deduplicated: true,
           deduplicationReason,
@@ -14483,6 +14510,10 @@ export function issueRoutes(
         "Parent issue not found",
       );
       if (!parent) return;
+      if (!(await decideIssueAccess(req, parent, "issue:read")).allowed) {
+        res.status(404).json({ error: "Parent issue not found" });
+        return;
+      }
       if (
         !isTaskBridgeKeyActor(req) &&
         !(await assertIssueWriteInfluenceAllowed(req, res, parent))
@@ -14654,6 +14685,7 @@ export function issueRoutes(
         actorAgentId: actor.agentId,
         actorUserId: actor.actorType === "user" ? actor.actorId : null,
         watchdogActorRunId: actor.runId,
+        reuseAccess: (existing, tx) => canReuseCreatedIssue(req, existing, tx),
         assertCanReuseIssue: (existing) => assertCanReuseCreatedIssue(req, existing),
       });
       for (const pub of childChannelPublications) {
@@ -14775,10 +14807,19 @@ export function issueRoutes(
       "Issue not found",
     );
     if (!sourceIssue) return;
+    if (!(await assertIssueReadAllowed(req, res, sourceIssue))) return;
     const decompositions = await svc.listAcceptedPlanDecompositions(
       sourceIssue.id,
     );
-    res.json(decompositions);
+    const readableChildIds = await readableIssueIds(
+      req,
+      sourceIssue.companyId,
+      decompositions.flatMap((entry) => entry.childIssues.map((child) => child.id)),
+    );
+    res.json(decompositions.map((entry) => ({
+      ...entry,
+      childIssues: entry.childIssues.filter((child) => readableChildIds.has(child.id)),
+    })));
   });
 
   router.post(
@@ -18466,6 +18507,8 @@ export function issueRoutes(
         "Issue not found",
       );
       if (!issue) return;
+      // First: no other answer may describe a task the actor cannot read.
+      if (!(await assertIssueReadAllowed(req, res, issue))) return;
 
       if (issue.projectId) {
         const project = await projectsSvc.getById(issue.projectId);
@@ -20791,6 +20834,7 @@ export function issueRoutes(
         title: `Chat with ${agent.name}`, generateConversationTitle: true, assigneeAgentId: agent.id,
         conversationAgentId: agent.id, conversationUserId: req.actor.userId,
         conversationState: "waiting", status: "in_review", createdByUserId: req.actor.userId,
+        reuseAccess: (existing, tx) => canReuseCreatedIssue(req, existing, tx),
       });
       await logActivity(db, { companyId, actorType: "user", actorId: req.actor.userId,
         action: "issue.conversation_opened", entityType: "issue", entityId: issue.id,

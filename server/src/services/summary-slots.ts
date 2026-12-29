@@ -521,6 +521,7 @@ export function summarySlotService(db: Db) {
         sel.slotKey,
         generationVersion,
       ].join(":"),
+      reuseAccess: "internal",
       onDeduplicated: (reason) => {
         issueDeduplicated = reason === "idempotency_key";
       },

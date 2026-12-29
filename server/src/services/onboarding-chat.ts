@@ -20,7 +20,7 @@ export async function ensureOnboardingChat(db: Db, input: {
     description: JSON.stringify({ organization: company?.name, goals: companyGoals,
       initialIdea: seed?.firstTaskTitle, initialDetails: seed?.firstTaskDetails }),
     originKind: ONBOARDING_CHAT_ORIGIN_KIND,
-    conversationAgentId: input.agentId, conversationUserId: input.userId,
+    conversationAgentId: input.agentId, conversationUserId: input.userId, reuseAccess: "internal",
     assigneeAgentId: input.agentId, createdByUserId: input.userId,
     conversationState: "waiting", status: "in_review",
   });

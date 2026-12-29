@@ -39,7 +39,8 @@ export function registerTimelineReceiptBoundaryCases(f: Fixture) {
     const keyed = { title: "Reused plan task", status: "backlog" as const, assigneeAgentId: ctx.agentBId, idempotencyKey: randomUUID() };
     const existing = await svc.createChild(ctx.sourceId, { ...keyed, createdByUserId: ctx.userId });
     const result = await svc.decomposeAcceptedPlan(ctx.sourceId, { acceptedPlanRevisionId: ctx.revisionId,
-      children: [keyed, { title: "Fresh plan task", status: "backlog", assigneeAgentId: ctx.agentBId }], actorUserId: ctx.userId });
+      // A direct service call must declare who may reuse a keyed issue.
+      children: [{ ...keyed, reuseAccess: "internal" }, { title: "Fresh plan task", status: "backlog", assigneeAgentId: ctx.agentBId }], actorUserId: ctx.userId });
     expect(result.decomposition.status).toBe("completed");
     expect(result.childIssueIds).toHaveLength(2); expect(result.childIssueIds).toContain(existing.issue.id);
     expect(result.childIssues.map(issue => issue.id)).toEqual(result.childIssueIds);
@@ -110,7 +111,7 @@ export function registerTimelineReceiptBoundaryCases(f: Fixture) {
     const boardApp = f.createApp(userId, true);
     const changed = await request(boardApp).patch(`/api/issues/${created.issue.id}`).send({ assigneeAgentId: laterAgentId });
     expect(changed.status, JSON.stringify(changed.body)).toBe(200);
-    const replayProposal = randomUUID(); const replayed = await svc.createChild(parentId, { ...body, id: replayProposal });
+    const replayProposal = randomUUID(); const replayed = await svc.createChild(parentId, { ...body, id: replayProposal, reuseAccess: "internal" });
     expect(replayed.issue.id).toBe(created.issue.id); expect(replayed.issue.id).not.toBe(replayProposal);
     expect(replayed.issue.assigneeAgentId).toBe(laterAgentId);
     const replayAt = new Date();
