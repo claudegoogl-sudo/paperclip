@@ -42,6 +42,14 @@ describe("execution workspace policy helpers", () => {
     })).toEqual({ adapterConfig: null, useProjectWorkspace: false });
   });
 
+  it("drops a stored task model with a part that starts with a dash", () => {
+    for (const model of ["provider/-flag", "provider/ --flag", "a/b/-flag"]) {
+      expect(parseIssueAssigneeAdapterOverrides({ adapterConfig: { model } })).toBeNull();
+    }
+    expect(parseIssueAssigneeAdapterOverrides({ adapterConfig: { model: "open-router/model-1" } }))
+      .toEqual({ adapterConfig: { model: "open-router/model-1" }, useProjectWorkspace: null });
+  });
+
   it("defaults new issue settings from enabled project policy", () => {
     expect(
       defaultIssueExecutionWorkspaceSettingsForProject({
