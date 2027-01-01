@@ -10,8 +10,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   agents,
   authUsers,
+  chatEndpoints,
   companies,
   companyMemberships,
+  companySecrets,
   connectionGrants,
   createDb,
   heartbeatRuns,
@@ -522,16 +524,24 @@ describeEmbeddedPostgres("restricted board API keys on connection, tool and sign
           });
       const installs = () =>
         db.select().from(toolConnectionInstalls).where(eq(toolConnectionInstalls.companyId, companyId));
-      return { chat, send, installs };
+      // What setup writes before it installs the tools.
+      const saved = async () => ({
+        secrets: (await db.select().from(companySecrets).where(eq(companySecrets.companyId, companyId))).length,
+        botExternalId: (await db.select().from(chatEndpoints).where(eq(chatEndpoints.id, endpoint.id)))[0]
+          ?.botExternalId ?? null,
+      });
+      return { chat, send, installs, saved };
     }
 
     it.each(RESTRICTIONS)("a %s-restricted key that may not edit the agent installs no voice tools on it", async (restriction) => {
       await grant("tools:manage_connections");
-      const { chat, send, installs } = await setUp(restriction);
+      const { chat, send, installs, saved } = await setUp(restriction);
       try {
+        const before = await saved();
         const res = await send();
         expect([res.status, res.body.error]).toEqual([403, "Editing this agent is required to install Speko phone tools"]);
         expect(await installs()).toEqual([]);
+        expect(await saved()).toEqual(before);
       } finally {
         await chat.shutdown();
       }
@@ -542,11 +552,15 @@ describeEmbeddedPostgres("restricted board API keys on connection, tool and sign
       { restriction: null, grants: [] as const },
     ])("a key with the right to edit the agent installs them (restriction: $restriction)", async ({ restriction, grants }) => {
       for (const permissionKey of grants) await grant(permissionKey);
-      const { chat, send, installs } = await setUp(restriction);
+      const { chat, send, installs, saved } = await setUp(restriction);
       try {
+        const before = await saved();
         const res = await send();
         expect([res.status, res.body.error]).toEqual([200, undefined]);
         expect((await installs()).map((row) => row.targetId)).toEqual([agentId]);
+        // Control: a successful setup changes what the refused one must leave alone.
+        expect((await saved()).secrets).toBeGreaterThan(before.secrets);
+        expect((await saved()).botExternalId).not.toBeNull();
       } finally {
         await chat.shutdown();
       }

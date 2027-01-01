@@ -106,7 +106,7 @@ export function createChatConfiguration(db: Db, options: ChatConfigurationOption
   const { persistPhotonConfiguration } = createPhotonConfiguration(db, { invalidateRuntime });
   const { registerTelegramWebhook } = createTelegramSetup(db, { fetchImpl, getWebhookPublicBaseUrl, PROVIDER_CREDENTIAL_CHECK_TIMEOUT_MS, runtimeContextForRecord, recordTelegramStopSubscription, stageTelegramMaintenance, processTelegramMaintenance });
   const { repairGitHubCloudSetup, repairGitHubWebhookSetup } = createGitHubSetup(db, { fetchImpl, getWebhookPublicBaseUrl, get githubWizard() { return options.githubWizard; } });
-  const { installSpekoVoiceTools, configureSpekoTools } = createSpekoSetup(db, { fetchImpl, getWebhookPublicBaseUrl });
+  const { assertSpekoToolInstallAccess, installSpekoVoiceTools, configureSpekoTools } = createSpekoSetup(db, { fetchImpl, getWebhookPublicBaseUrl });
 
 
 
@@ -649,6 +649,12 @@ export function createChatConfiguration(db: Db, options: ChatConfigurationOption
           code: "chat_webhook_not_verified",
         },
       );
+    }
+
+    // Refuse before the first write. The tool install at the end of setup checks
+    // again, but new credentials are already saved at that point.
+    if (endpoint.provider === "speko") {
+      await assertSpekoToolInstallAccess(endpoint, managementContext?.actor);
     }
 
     let verifiedCurrentIdentity: VerifiedProviderIdentity = endpoint;

@@ -1,6 +1,6 @@
 import type { EndpointRow } from "../runtime-types.js";
 
-import { syncSpekoVoiceTools } from "../../voice/speko-agent-tools.js";
+import { assertSpekoVoiceToolsAccess, syncSpekoVoiceTools } from "../../voice/speko-agent-tools.js";
 import { configureSpekoSessionTools } from "../../voice/speko-tool-setup.js";
 import { createSpekoProvider } from "../../voice/speko-provider.js";
 
@@ -28,11 +28,15 @@ export function createSpekoSetup(db: Db, options: SpekoSetupOptions) {
           await syncSpekoVoiceTools(tx, endpoint, actor);
         }
 
+  async function assertSpekoToolInstallAccess(endpoint: EndpointRow, actor?: AuthorizationActor) {
+    await assertSpekoVoiceToolsAccess(db, endpoint, actor);
+  }
+
   async function configureSpekoTools(endpoint: EndpointRow, credentials: Record<string, string>, credentialLease: CredentialMutationLeaseGuard, previousSpekoSigningSecret: string | undefined) {
         const webhookPublicBaseUrl = getWebhookPublicBaseUrl();
         if (!webhookPublicBaseUrl?.startsWith("https://")) throw unprocessable("Speko needs an explicitly configured public HTTPS callback origin");
         await configureSpekoSessionTools(db, { companyId: endpoint.companyId, endpointId: endpoint.id, agentId: credentials.agentId, callbackUrl: `${webhookPublicBaseUrl}/api/voice-webhooks/${endpoint.publicId}/tools`, signingSecret: credentials.signingSecret, previousSigningSecret: previousSpekoSigningSecret, client: createSpekoProvider(credentials.apiKey, fetchImpl), assertOwned: () => credentialLease.assertOwned() });
       }
 
-  return { installSpekoVoiceTools, configureSpekoTools };
+  return { assertSpekoToolInstallAccess, installSpekoVoiceTools, configureSpekoTools };
 }

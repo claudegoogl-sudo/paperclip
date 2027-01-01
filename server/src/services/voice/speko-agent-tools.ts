@@ -91,21 +91,34 @@ import type {
   ToolGatewayDescriptor,
   ToolGatewaySession,
 } from "../tool-gateway.js";
+/**
+ * The request actor must be able to edit the agent that gets the phone tools.
+ * Returns the user who owns the request.
+ */
+export async function assertSpekoVoiceToolsAccess(
+  db: Db | Parameters<Parameters<Db["transaction"]>[0]>[0],
+  endpoint: Pick<typeof chatEndpoints.$inferSelect, "companyId" | "assignedAgentId">,
+  actor: AuthorizationActor | undefined,
+): Promise<string> {
+  const userId = actor ? responsibleConnectionUser(actor) : null;
+  if (!actor || !userId) throw forbidden("An authenticated connection owner is required to install phone tools");
+  // Decide on the request actor, never on the user id: a restricted board key
+  // has less authority than its user.
+  const decision = await authorizationService(db).decide({
+    actor, action: "agent_config:update",
+    resource: {type: "agent", companyId: endpoint.companyId, agentId: endpoint.assignedAgentId},
+  });
+  if (!decision.allowed) throw forbidden("Editing this agent is required to install Speko phone tools");
+  return userId;
+}
+
 export async function syncSpekoVoiceTools(
   tx: Parameters<Parameters<Db["transaction"]>[0]>[0],
   endpoint: typeof chatEndpoints.$inferSelect,
   actor: AuthorizationActor,
   enabled = true,
 ) {
-  const userId = responsibleConnectionUser(actor);
-  if (!userId) throw forbidden("An authenticated connection owner is required to install phone tools");
-  // Decide on the request actor, never on the user id: a restricted board key
-  // has less authority than its user.
-  const decision = await authorizationService(tx).decide({
-    actor, action: "agent_config:update",
-    resource: {type: "agent", companyId: endpoint.companyId, agentId: endpoint.assignedAgentId},
-  });
-  if (!decision.allowed) throw forbidden("Editing this agent is required to install Speko phone tools");
+  const userId = await assertSpekoVoiceToolsAccess(tx, endpoint, actor);
   const [connection] = await tx
     .select()
     .from(toolConnections)
