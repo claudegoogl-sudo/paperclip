@@ -68,7 +68,7 @@ import {
   issueWorkspaceLoginHandoff,
   workspaceLoginHandoffFailureStatus,
 } from "../services/workspace-login-handoff-issuer.js";
-import { conflict, unprocessable } from "../errors.js";
+import { conflict, forbidden, unprocessable } from "../errors.js";
 
 const WORKSPACE_CONTROL_OUTPUT_MAX_CHARS = 256 * 1024;
 
@@ -221,6 +221,11 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
   router.post("/execution-workspaces/:id/login-handoff", async (req, res) => {
     const id = req.params.id as string;
     assertBoard(req);
+    // The ticket becomes a normal user session in the cloned instance, with no
+    // key restriction. A limited credential must not turn into one.
+    if (req.actor.ignoreInstanceAdmin || req.actor.source === "mcp_oauth") {
+      throw forbidden("Restricted credentials cannot open a workspace sign-in", { code: "restricted_credential" });
+    }
     const workspace = await getAccessibleResource(req, res, svc.getById(id), "Execution workspace not found");
     if (!workspace) return;
     if (!(await assertWorkspacePrivacy(req, res, workspace.id))) return;

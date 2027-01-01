@@ -34,6 +34,7 @@ export async function resolveInstructionActor(
       userId: actor.userId,
       source: actor.source,
       ignoreInstanceAdmin: actor.ignoreInstanceAdmin,
+      keyCompanyId: actor.keyCompanyId,
     };
   }
   if (actor.type !== "agent" || !actor.agentId || !actor.companyId)
