@@ -2,10 +2,33 @@ import { readProcessStartedAt } from "./hot-restart.js";
 import { readLeaseReleaseDeferral } from "./environment-lease-release-deferral.js";
 import { runUsedConversationAdapter } from "./conversation-continuation.js";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
+import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
+import { executionStartedEventPredicate } from "./pre-dispatch-execution-evidence.js";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
+
+/**
+ * A cancelled legacy run that never reached its adapter had no process to stop.
+ * This needs a positive receipt that no provider work started and no sign of a
+ * dispatch. Anything missing or contradictory keeps the run unproven.
+ */
+async function cancelledBeforeAdapterDispatch(db: Db, run: typeof heartbeatRuns.$inferSelect): Promise<boolean> {
+  if (run.executionStage !== "settled" || !run.finishedAt) return false;
+  const recovery = run.resultJson?.executionRecovery as Record<string, unknown> | undefined;
+  const bootstrapReceipt = recovery?.kind === "bootstrap" && recovery.providerWorkStarted === false;
+  if (!bootstrapReceipt && run.usageJson?.accountingProviderWorkStarted !== false) return false;
+  // The dispatch gate writes `handedOffAt` under the run lock before it calls the adapter.
+  const dispatch = run.usageJson?.budgetDispatch as Record<string, unknown> | undefined;
+  if (recovery?.providerWorkStarted === true || dispatch?.handedOffAt !== undefined) return false;
+  if (run.processStartedAt || run.sessionIdAfter || run.nativeSessionId || run.nativeIssueId) return false;
+  if (run.resultJson?.workspaceRestoreFailure != null || run.resultJson?.workspaceRestoreRecovery != null) return false;
+  const [started] = await db.select({ id: heartbeatRunEvents.id }).from(heartbeatRunEvents).where(and(
+    eq(heartbeatRunEvents.companyId, run.companyId), eq(heartbeatRunEvents.runId, run.id),
+    executionStartedEventPredicate(),
+  )).limit(1);
+  return !started;
+}
 
 /** Cancellation changes admission. Process and lease evidence controls cleanup. */
 export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
@@ -64,6 +87,7 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
         (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&
         !(run.executionStage === "settled" && !await runUsedConversationAdapter(db, run)) &&
+        !await cancelledBeforeAdapterDispatch(db, run) &&
         !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return "legacy_stop_unproven";
   }
   // Release an expired owner only after its cancelled execution has stop proof.
