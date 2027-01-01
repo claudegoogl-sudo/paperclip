@@ -1530,7 +1530,8 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
    */
   async function stopCancelledRunProcess(
     runId: string,
-    stopOptions: { graceMs?: number } = {},
+    // The periodic check keeps its own retry deadline, so it sends no hint.
+    stopOptions: { graceMs?: number; fromPeriodicCheck?: boolean } = {},
   ): Promise<{ run: typeof heartbeatRuns.$inferSelect | null; outcome: RecordedProcessStop }> {
     let outcome: RecordedProcessStop = "no_process";
     try {
@@ -1556,13 +1557,19 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
         state: "requested",
         requestedAt: readNonEmptyString(previous.requestedAt) ?? new Date().toISOString(),
       };
+      let receiptReopened = false;
       outcome = await stopRecordedRunProcess(run, {
         graceMs: stopOptions.graceMs,
         // Codex cancels its tool sessions on SIGINT, not on SIGTERM.
         signal: agent?.adapterType === "codex_local" ? "SIGINT" : undefined,
-        beforeSignal: async () => { await record(requested); },
+        beforeSignal: async () => {
+          receiptReopened = true;
+          await record(requested);
+        },
       });
-      if (outcome === "stopped" && previous.state !== "acknowledged") {
+      // A live handle whose leader already exited can have recorded the Stop as
+      // acknowledged while descendants still ran; it is then proven again.
+      if (outcome === "stopped" && (receiptReopened || previous.state !== "acknowledged")) {
         const receipt = { state: "acknowledged", acknowledgedAt: new Date().toISOString(), proof: "local_process_exit" };
         // A proven Stop earns the same conversation continuation as a Stop through a live handle.
         const continuation = agent ? mergeRunStopMetadataForAgent(agent, "cancelled", {
@@ -1577,9 +1584,11 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
         }
       }
       if (outcome === "alive" || outcome === "unprovable") {
-        await record(requested);
-        await db.transaction(tx => notifyDeliveryWork(tx, DELIVERY_QUEUES.cancelledRunProcesses,
-          JSON.stringify({ companyId: run.companyId, runId: run.id })));
+        if (!receiptReopened && previous.state !== "requested") await record(requested);
+        if (!stopOptions.fromPeriodicCheck) {
+          await db.transaction(tx => notifyDeliveryWork(tx, DELIVERY_QUEUES.cancelledRunProcesses,
+            JSON.stringify({ companyId: run.companyId, runId: run.id })));
+        }
       }
       return { run: await getRun(runId, { unsafeFullResultJson: true }), outcome };
     } catch (err) {

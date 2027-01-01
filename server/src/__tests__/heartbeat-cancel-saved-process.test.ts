@@ -12,6 +12,7 @@ import {
 } from "@paperclipai/db";
 import { registerServerAdapter, runningProcesses, unregisterServerAdapter, type AdapterExecutionContext } from "../adapters/index.js";
 import { errorHandler } from "../middleware/index.js";
+import { logger } from "../middleware/logger.js";
 import { agentRoutes } from "../routes/agents.js";
 import { issueRoutes } from "../routes/issues.js";
 import { budgetService, deliverBudgetEnforcement } from "../services/budgets.js";
@@ -395,6 +396,35 @@ describePostgres("a Stop reaches an adapter process that has no live handle (PLA
     expect(stopState(await row(runId))).toBe("acknowledged");
   });
 
+  it("acknowledges only after the members of an exited handle are gone", async () => {
+    const leader = spawn(process.execPath, ["-e", [
+      "const { spawn } = require('node:child_process');",
+      "spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }).unref();",
+      "process.stdin.on('end', () => process.exit(0));",
+      "process.stdin.resume();",
+    ].join("\n")], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+    spawned.add(leader.pid!);
+    const startedAt = new Date((await readProcessStartedAt(leader.pid!))!);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    const exited = new Promise(resolve => leader.once("exit", resolve));
+    leader.stdin!.end();
+    await exited;
+    expect(alive(-leader.pid!)).toBe(true);
+    const { runId } = await recorded({ processPid: leader.pid!, processGroupId: leader.pid!, processStartedAt: startedAt });
+    // The server still holds the handle of the leader. Its Stop writes
+    // "acknowledged" but cannot verify the exited leader, so it signals nothing.
+    runningProcesses.set(runId, { child: leader, graceSec: 1, processGroupId: leader.pid! });
+    try {
+      await heartbeat.cancelRun(runId);
+    } finally {
+      runningProcesses.delete(runId);
+    }
+    expect(alive(-leader.pid!)).toBe(false);
+    expect((await row(runId)).resultJson).toMatchObject({
+      executionCancellation: { state: "acknowledged", proof: "local_process_exit" },
+    });
+  });
+
   describe("periodic check", () => {
     const errors: unknown[] = [];
     let coordinator: ReturnType<typeof createDeliveryWorkCoordinator> | undefined;
@@ -420,6 +450,26 @@ describePostgres("a Stop reaches an adapter process that has no live handle (PLA
       await startCheck();
       await vi.waitFor(async () => expect(stopState(await row(runId))).toBe("acknowledged"), { timeout: 20_000, interval: 100 });
       expect(alive(-child.pid!)).toBe(false);
+    });
+
+    it("does not repeat an unprovable check before its retry deadline", async () => {
+      const { child, runId } = await recorded({ status: "cancelled", finishedAt: new Date(Date.now() - 60_000),
+        processStartedAt: new Date(Date.now() + 3_600_000) });
+      const warn = vi.spyOn(logger, "warn");
+      const checks = () => warn.mock.calls.filter(([details, message]) =>
+        message === "recorded run process is not confirmed stopped"
+        && (details as unknown as { runId: string }).runId === runId).length;
+      try {
+        await startCheck();
+        await vi.waitFor(() => expect(checks()).toBe(1), { timeout: 20_000, interval: 100 });
+        // A hint from the check itself would reload and check again within 1 s.
+        await new Promise(resolve => setTimeout(resolve, 4_000));
+        expect(checks()).toBe(1);
+        expect(alive(child.pid!)).toBe(true);
+        expect(stopState(await row(runId))).toBe("requested");
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it("stops only recently cancelled runs", async () => {

@@ -172,6 +172,10 @@ export function registerLiveRecoveryWork(db: Db, coordinator: ReturnType<typeof 
     return registerScopedDeadlineWork<Entry, Scope>(coordinator, {
       queue,
       reconstructionIntervalMs: 30_000,
+      // A reload derives `dueAt` from the cancel time; keep the later retry deadline.
+      ...(kind === "cancelledProcess"
+        ? { mergeEntry: (pending: Entry, loaded: Entry) => ({ ...loaded, dueAt: Math.max(pending.dueAt, loaded.dueAt) }) }
+        : {}),
       beforePass: async () => { enabled = await owner.enabled(); },
       decodeScope: hint => hint === "*" ? undefined : JSON.parse(hint),
       // `matches` below never matches a scope of another company.

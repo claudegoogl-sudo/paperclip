@@ -209,7 +209,8 @@ export interface HeartbeatRecoveryDependencies extends Pick<HeartbeatRetryDepend
     runId?: string;
   }) => Promise<unknown>;
   stopRecordedRunProcess: typeof stopRecordedRunProcess;
-  stopCancelledRunProcess: (runId: string) => Promise<{ outcome: RecordedProcessStop }>;
+  stopCancelledRunProcess: (runId: string, options?: { fromPeriodicCheck?: boolean }) =>
+    Promise<{ outcome: RecordedProcessStop }>;
   setRunStatus: (runId: string, status: string, patch?: Partial<typeof heartbeatRuns.$inferInsert>) => Promise<HeartbeatRun | null>;
   setRunStatusFromLive: (runId: string, status: string, fromStatuses: string[], patch?: Partial<typeof heartbeatRuns.$inferInsert>,
     failureReport?: undefined, cancellationCondition?: SQL, options?: { onlyWhileNativeLeaseLapsed?: true }) => Promise<{
@@ -3332,7 +3333,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
       question: recoverQuestionCancellationRequests,
       active: scope => recoverActiveExecutions(scope),
       cancelledProcess: async scope => {
-        const { outcome } = await stopCancelledRunProcess(scope.runId!);
+        const { outcome } = await stopCancelledRunProcess(scope.runId!, { fromPeriodicCheck: true });
         if (outcome === "alive") scope.onDeferredDeadline(Date.now() + 30_000);
         // An identity that cannot be proven rarely changes: look less often.
         else if (outcome === "unprovable") scope.onDeferredDeadline(Date.now() + 5 * 60_000);
