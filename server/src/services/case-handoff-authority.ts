@@ -74,10 +74,16 @@ export async function restoreCaseHandoffActor(db: Db, row: Handoff, issue: Issue
     const access = await boardAuthService(db).resolveBoardAccess(row.actorId);
     if (!access.user) throw forbidden("Handoff original user is unavailable");
     if (source === "cloud_tenant" && !access.companyIds.includes(row.companyId)) throw forbidden("Handoff original user is not a current company member");
+    let restrictedKeyCompany: { keyCompanyId: string | null } | null = null;
     if (source === "board_key") {
       if (!context.keyId) throw forbidden("Handoff board key context is unavailable");
       const [key] = await db.select().from(boardApiKeys).where(and(eq(boardApiKeys.id, context.keyId), eq(boardApiKeys.userId, row.actorId), isNull(boardApiKeys.revokedAt)));
       if (!key || (key.expiresAt && key.expiresAt.getTime() <= Date.now())) throw forbidden("Handoff board key was revoked or expired");
+      // Same rule as the auth middleware: a restricted key never inherits instance-admin authority.
+      if (key.companyId || key.lockedProfile || key.scopes) {
+        if (key.companyId && key.companyId !== row.companyId) throw forbidden("Handoff board key is scoped to another company");
+        restrictedKeyCompany = { keyCompanyId: key.companyId };
+      }
     }
     if (source === "session") {
       if (!context.sessionId) throw forbidden("Handoff board session context is unavailable");
@@ -88,7 +94,10 @@ export async function restoreCaseHandoffActor(db: Db, row: Handoff, issue: Issue
     const isInstanceAdmin = source === "cloud_tenant" ? await isCurrentCloudOwnerInstanceAdmin(db, row.actorId, cloudAuthority)
       : source !== "mcp_oauth" && access.isInstanceAdmin;
     if (source === "cloud_tenant" && !isCurrentCloudTenantAuthority(row.actorId, cloudAuthority)) throw forbidden("Current Cloud tenant authority is unavailable");
-    return { type: "board", userId: row.actorId, source, companyIds: access.companyIds, isInstanceAdmin };
+    return { type: "board", userId: row.actorId, source, companyIds: access.companyIds,
+      ...(restrictedKeyCompany
+        ? { isInstanceAdmin: false, ignoreInstanceAdmin: true, ...restrictedKeyCompany }
+        : { isInstanceAdmin }) };
   }
   if (!["agent_key", "agent_jwt", "mcp_oauth"].includes(source)) throw forbidden("Handoff agent authority is unavailable");
   if ((source === "agent_jwt" && context.runId !== row.sourceRunId) ||

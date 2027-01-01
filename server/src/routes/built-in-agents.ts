@@ -6,6 +6,8 @@ import { forbidden, notFound } from "../errors.js";
 import { accessService, instanceSettingsService, logActivity } from "../services/index.js";
 import { builtInAgentService } from "../services/built-in-agents.js";
 import { authorizationDeniedDetails } from "../services/authorization.js";
+import { changedAgentProfileFields } from "../services/change-consent-gate.js";
+import { builtInAgentProfileDefaults } from "../lib/built-in-agent-metadata.js";
 import { assertBoard, assertCompanyAccess, COMPANY_BUDGETS_PAGE, getActorInfo } from "./authz.js";
 import type { BuiltInAgentState } from "../services/built-in-agents.js";
 
@@ -93,13 +95,28 @@ export function builtInAgentRoutes(db: Db) {
     throw forbidden(decision.explanation, authorizationDeniedDetails(decision));
   }
 
+  // A reset writes the default name, role, title and capabilities. Profile
+  // changes to another agent are not open to agent callers, so an agent may
+  // reset only while the reset leaves the profile as it is.
+  async function assertResetKeepsAgentProfile(req: Request, companyId: string, key: string) {
+    if (req.actor.type !== "agent") return;
+    const { agent, definition } = await svc.get(companyId, key);
+    if (!agent) return;
+    const changed = Object.keys(changedAgentProfileFields({ ...agent }, builtInAgentProfileDefaults(definition)));
+    if (changed.length === 0) return;
+    throw forbidden(
+      `Agent callers cannot reset a changed agent profile (${changed.join(", ")}). `
+        + 'Ask a board user, or reset other resources only, without "agent".',
+    );
+  }
+
   async function assertCanControlBuiltInRoutine(req: Request, companyId: string) {
     assertCompanyAccess(req, companyId);
     if (req.actor.type !== "board") {
       throw forbidden("Only board operators can control built-in routines.");
     }
     if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) return;
-    const allowed = await access.canUser(companyId, req.actor.userId, "tasks:assign");
+    const allowed = await access.canUser(companyId, req.actor, "tasks:assign");
     if (!allowed) {
       throw forbidden("Missing permission: tasks:assign");
     }
@@ -218,6 +235,10 @@ export function builtInAgentRoutes(db: Db) {
     const key = req.params.key as string;
     await assertBuiltInAgentsEnabled();
     await assertCanProvisionBuiltInAgents(req, companyId);
+    const resources: string[] | undefined = req.body.resources;
+    if (!resources || resources.includes("agent")) {
+      await assertResetKeepsAgentProfile(req, companyId, key);
+    }
     const state = await svc.reset(companyId, key, req.body, req.actor);
     await logBuiltInAgentMutation(req, {
       companyId,

@@ -134,7 +134,7 @@ export function responsibilityAutomationRoutes(
   async function assertBoardCanAssignTasks(req: Request, companyId: string) {
     if (req.actor.type !== "board") return;
     if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) return;
-    const allowed = await access.canUser(companyId, req.actor.userId, "tasks:assign");
+    const allowed = await access.canUser(companyId, req.actor, "tasks:assign");
     if (!allowed) throw forbidden("Missing permission: tasks:assign");
   }
 

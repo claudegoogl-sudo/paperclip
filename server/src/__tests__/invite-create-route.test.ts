@@ -160,8 +160,8 @@ describe("POST /companies/:companyId/invites", () => {
       .send({ allowedJoinTypes: "both" });
 
     expect(res.status).toBe(201);
-    expect(canUserMock).not.toHaveBeenCalledWith("company-1", "inviter-1", "joins:approve");
-    expect(canUserMock).not.toHaveBeenCalledWith("company-1", "inviter-1", "users:manage_permissions");
+    expect(canUserMock).not.toHaveBeenCalledWith("company-1", expect.objectContaining({ userId: "inviter-1" }), "joins:approve");
+    expect(canUserMock).not.toHaveBeenCalledWith("company-1", expect.objectContaining({ userId: "inviter-1" }), "users:manage_permissions");
   });
 
   it("does not require human membership permissions for agent-only invitations", async () => {
@@ -170,8 +170,8 @@ describe("POST /companies/:companyId/invites", () => {
       .send({ allowedJoinTypes: "agent", humanRole: "owner" });
 
     expect(res.status).toBe(201);
-    expect(canUserMock).not.toHaveBeenCalledWith("company-1", "inviter-1", "joins:approve");
-    expect(canUserMock).not.toHaveBeenCalledWith("company-1", "inviter-1", "users:manage_permissions");
+    expect(canUserMock).not.toHaveBeenCalledWith("company-1", expect.objectContaining({ userId: "inviter-1" }), "joins:approve");
+    expect(canUserMock).not.toHaveBeenCalledWith("company-1", expect.objectContaining({ userId: "inviter-1" }), "users:manage_permissions");
   });
 
   it.each(["admin", "owner"])("prevents Operators from inviting %s members", async (humanRole) => {
@@ -193,7 +193,7 @@ describe("POST /companies/:companyId/invites", () => {
       .send({ allowedJoinTypes: "human", humanRole: "owner" });
 
     expect(res.status).toBe(403);
-    expect(canUserMock).toHaveBeenCalledWith("company-1", "inviter-1", "users:manage_permissions");
+    expect(canUserMock).toHaveBeenCalledWith("company-1", expect.objectContaining({ userId: "inviter-1" }), "users:manage_permissions");
     expect(insertMock).not.toHaveBeenCalled();
   });
 
@@ -204,7 +204,7 @@ describe("POST /companies/:companyId/invites", () => {
       .send({ allowedJoinTypes: "human", humanRole: "owner" });
 
     expect(res.status).toBe(201);
-    expect(canUserMock).toHaveBeenCalledWith("company-1", "inviter-1", "joins:approve");
-    expect(canUserMock).toHaveBeenCalledWith("company-1", "inviter-1", "users:manage_permissions");
+    expect(canUserMock).toHaveBeenCalledWith("company-1", expect.objectContaining({ userId: "inviter-1" }), "joins:approve");
+    expect(canUserMock).toHaveBeenCalledWith("company-1", expect.objectContaining({ userId: "inviter-1" }), "users:manage_permissions");
   });
 });

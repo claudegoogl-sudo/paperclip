@@ -43,3 +43,18 @@ export function builtInAgentMarkersEqual(left: BuiltInAgentMarker | null, right:
   if (!left || !right) return false;
   return left.key === right.key && JSON.stringify(left.featureKeys) === JSON.stringify(right.featureKeys);
 }
+
+/** The profile values that a reset of a built-in agent writes. */
+export function builtInAgentProfileDefaults(definition: {
+  displayName: string;
+  defaultRole: string;
+  defaultTitle?: string | null;
+  shortPurpose: string;
+}) {
+  return {
+    name: definition.displayName,
+    role: definition.defaultRole,
+    title: definition.defaultTitle ?? null,
+    capabilities: definition.shortPurpose,
+  };
+}

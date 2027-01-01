@@ -380,7 +380,9 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
     assertBoardOrAgent(req);
     assertCompanyAccess(req, companyId);
     if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) return;
-    if (connectionRequestUserId(req) && await access.canUser(companyId, connectionRequestUserId(req)!, permissionKey)) return;
+    // A board actor carries its key restrictions. An agent asks for the person it acts for.
+    const subject = req.actor.type === "board" ? req.actor : connectionRequestUserId(req);
+    if (connectionRequestUserId(req) && await access.canUser(companyId, subject, permissionKey)) return;
     throw forbidden(`Missing permission: ${permissionKey}`);
   }
 

@@ -48,6 +48,18 @@ export function touchesAgentProfileChangeConsentFields(patchData: Record<string,
   );
 }
 
+/**
+ * The profile fields whose value changes when `next` replaces `current`. A
+ * missing value counts as null, because that is what the write stores.
+ */
+export function changedAgentProfileFields(current: Record<string, unknown>, next: Record<string, unknown>) {
+  return Object.fromEntries(
+    AGENT_PROFILE_CHANGE_CONSENT_FIELDS
+      .filter((key) => (next[key] ?? null) !== (current[key] ?? null))
+      .map((key) => [key, next[key] ?? null]),
+  );
+}
+
 function readNonEmptyString(value: unknown) {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }

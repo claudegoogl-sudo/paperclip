@@ -5,8 +5,11 @@ type SmokeInput = {
   companyId: string;
   issueId: string;
   assigneeAgentId?: string | null;
+  /**
+   * Only the invoking agent (or a managed agent) is accepted by the host. An API
+   * route has no invoking agent, so it leaves this empty.
+   */
   actorAgentId?: string | null;
-  actorUserId?: string | null;
   actorRunId?: string | null;
 };
 
@@ -74,7 +77,6 @@ const plugin = definePlugin({
       const billingCode = `plugin-smoke:${input.issueId}`;
       const actor = {
         actorAgentId: input.actorAgentId ?? null,
-        actorUserId: input.actorUserId ?? null,
         actorRunId: input.actorRunId ?? null,
       };
       const blocker = await ctx.issues.create({
@@ -192,7 +194,7 @@ const plugin = definePlugin({
       };
     });
 
-    ctx.actions.register("initialize-smoke", async (params) => {
+    ctx.actions.register("initialize-smoke", async (params, context) => {
       const companyId = stringField(params.companyId);
       const issueId = stringField(params.issueId);
       if (!companyId || !issueId) throw new Error("companyId and issueId are required");
@@ -201,9 +203,9 @@ const plugin = definePlugin({
         companyId,
         issueId,
         assigneeAgentId: stringField(params.assigneeAgentId),
-        actorAgentId: stringField(params.actorAgentId),
-        actorUserId: stringField(params.actorUserId),
-        actorRunId: stringField(params.actorRunId),
+        // Host-authenticated, never from `params`.
+        actorAgentId: context.actor.type === "agent" ? context.actor.agentId : null,
+        actorRunId: context.actor.runId,
       });
     });
   },
@@ -225,8 +227,6 @@ const plugin = definePlugin({
           companyId: input.companyId,
           issueId: input.params.issueId,
           assigneeAgentId: stringField(body?.assigneeAgentId),
-          actorAgentId: input.actor.agentId ?? null,
-          actorUserId: input.actor.userId ?? null,
           actorRunId: input.actor.runId ?? null,
         }),
       };

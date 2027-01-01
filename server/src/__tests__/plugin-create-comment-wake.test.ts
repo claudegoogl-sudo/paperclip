@@ -14,6 +14,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { buildHostServices } from "../services/plugin-host-services.js";
+import { withPluginInteractionOrigin } from "../services/plugin-interaction-context.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -143,13 +144,14 @@ describeEmbeddedPostgres("plugin issues.createComment wake + identifier resoluti
     const services = buildHostServices(db, "plugin-record-id", "paperclip.messenger", createEventBusStub());
     // A compromised/buggy worker smuggles a board user id alongside its own agent
     // id. The host must ignore the user id entirely — no "user"-attributed comment.
-    const comment = await services.issues.createComment({
-      issueId,
-      body: "relayed from operator",
-      companyId,
-      authorAgentId: agentId,
-      authorUserId: spoofedUserId,
-    } as any);
+    const comment = await withPluginInteractionOrigin({ companyId, agentId }, () =>
+      services.issues.createComment({
+        issueId,
+        body: "relayed from operator",
+        companyId,
+        authorAgentId: agentId,
+        authorUserId: spoofedUserId,
+      } as any));
 
     const [stored] = await db.select().from(issueComments).where(eq(issueComments.id, comment.id));
     expect(stored?.authorType).toBe("agent");

@@ -54,8 +54,10 @@ describe("agent interaction mutation boundaries", () => {
       forPlugin: () => ({ emit: vi.fn(), subscribe: vi.fn(), clear: vi.fn() }),
     } as any);
     try {
-      await expect(services.issues.createComment({ companyId: f.companyId, issueId: f.issueId,
-        body: "Blocked plugin reply", authorAgentId: f.sender })).rejects.toMatchObject(denied("canReceiveCommentsFromAgents"));
+      // The sender is the invoking agent, so the host accepts it as the author.
+      await expect(withPluginInteractionOrigin({ companyId: f.companyId, agentId: f.sender }, () =>
+        services.issues.createComment({ companyId: f.companyId, issueId: f.issueId,
+          body: "Blocked plugin reply", authorAgentId: f.sender }))).rejects.toMatchObject(denied("canReceiveCommentsFromAgents"));
       expect(await db.select().from(issueComments).where(eq(issueComments.issueId, f.issueId))).toEqual([]);
     } finally { services.dispose(); }
   });

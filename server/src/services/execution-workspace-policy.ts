@@ -7,6 +7,7 @@ import type {
   SharedWorkspaceConcurrency,
 } from "@paperclipai/shared";
 import { asString, parseObject } from "../adapters/utils.js";
+import { filterTaskAdapterConfigForRun } from "./task-adapter-overrides.js";
 
 export type ParsedExecutionWorkspaceMode = Exclude<ExecutionWorkspaceMode, "inherit" | "reuse_existing">;
 
@@ -404,13 +405,16 @@ interface ParsedIssueAssigneeAdapterOverrides {
   useProjectWorkspace: boolean | null;
 }
 
+/**
+ * The only reader of the stored task override for run configuration. It returns
+ * the allow-listed adapter keys only; see `task-adapter-overrides.ts`.
+ */
 export function parseIssueAssigneeAdapterOverrides(
   raw: unknown,
+  issueId: string | null = null,
 ): ParsedIssueAssigneeAdapterOverrides | null {
   const parsed = parseObject(raw);
-  const parsedAdapterConfig = Object.fromEntries(
-    Object.entries(parseObject(parsed.adapterConfig)).filter(([key]) => key !== "homeMode"),
-  );
+  const parsedAdapterConfig = filterTaskAdapterConfigForRun(parseObject(parsed.adapterConfig), issueId);
   const adapterConfig =
     Object.keys(parsedAdapterConfig).length > 0 ? parsedAdapterConfig : null;
   const useProjectWorkspace =

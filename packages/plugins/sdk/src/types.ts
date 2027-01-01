@@ -1629,10 +1629,30 @@ export interface PluginIssueDocumentsClient {
   delete(issueId: string, key: string, companyId: string): Promise<void>;
 }
 
+/**
+ * Who a plugin issue write is attributed to. The host checks every id a plugin
+ * sends and rejects the whole call (nothing is written, nobody is woken) when a
+ * check fails. Omit an id, or pass `null`, to name nobody. While the worker
+ * handles an agent's tool call or `performAction`, the host still records that
+ * agent as the creator of a new issue and the author of a new comment, whatever
+ * ids the plugin sends.
+ */
 export interface PluginIssueMutationActor {
-  /** Agent that initiated the plugin operation, when the plugin is acting from an agent run. */
+  /**
+   * Agent that initiated the plugin operation. The host accepts only:
+   * - the agent of the current invocation (the agent whose tool call or
+   *   `performAction` the worker is handling), in the same company, or
+   * - an agent this plugin manages in that company (`ctx.agents.managed`).
+   *
+   * A scoped API route (`onApiRequest`) has no invoking agent, so only a managed
+   * agent is accepted there.
+   */
   actorAgentId?: string | null;
-  /** Board/user that initiated the plugin operation, when known. */
+  /**
+   * Board user that initiated the plugin operation. Requires the
+   * `issue.comments.create_human_attributed` capability, and the user must be an
+   * active, non-viewer member of the company.
+   */
   actorUserId?: string | null;
   /** Heartbeat run that initiated the operation. Required for checkout-aware agent actions. */
   actorRunId?: string | null;
@@ -1926,7 +1946,8 @@ export interface PluginIssueAttachmentContent {
  * - `issue.comments.read` for `listComments`
  * - `issue.attachments.read` for `listAttachments`
  * - `issue.comments.create` for `createComment`
- * - `issue.comments.create_human_attributed` for `createComment` calls that pass `actorUserId`
+ * - `issue.comments.create_human_attributed` for `createComment`, `create`, `update`, `relations.*`,
+ *   `requestWakeup` and `requestWakeups` calls that pass `actorUserId` (not for `respondInteraction`)
  * - `issue.interactions.create` for `createInteraction`, `suggestTasks`, `askUserQuestions`, `requestConfirmation`, and `requestCheckboxConfirmation`
  * - `issue.interactions.read` for `listInteractions`
  * - `issue.interactions.respond` for `respondInteraction`
@@ -1975,6 +1996,7 @@ export interface PluginIssuesClient {
     executionWorkspaceSettings?: Record<string, unknown> | null;
     actor?: PluginIssueMutationActor;
   }): Promise<Issue>;
+  /** Update an issue. The host rejects a patch with any field outside this type. */
   update(
     issueId: string,
     patch: Partial<Pick<
@@ -2000,6 +2022,7 @@ export interface PluginIssuesClient {
     companyId: string,
     actor?: PluginIssueMutationActor,
   ): Promise<Issue>;
+  /** `actorAgentId` follows the rule on {@link PluginIssueMutationActor.actorAgentId}. */
   assertCheckoutOwner(input: {
     issueId: string;
     companyId: string;
@@ -2055,8 +2078,11 @@ export interface PluginIssuesClient {
   /**
    * Post a comment on an issue.
    *
-   * Pass `authorAgentId` to attribute the comment to the plugin's own agent
-   * identity (requires `issue.comments.create`, the default).
+   * Pass `authorAgentId` to attribute the comment to an agent (requires
+   * `issue.comments.create`). The host accepts only the agent of the current
+   * invocation or an agent this plugin manages in the company, and rejects any
+   * other id. Outside an agent invocation, omit it for a comment with no agent
+   * author. Inside one, the invoking agent is the author.
    *
    * Pass `actorUserId` to attribute the comment to a real human instead —
    * for example, relaying a paired chat user's reply back into the issue
@@ -2098,6 +2124,12 @@ export interface PluginIssuesClient {
       attachmentIds?: string[];
     },
   ): Promise<IssueComment>;
+  /**
+   * Create an interaction card on an issue. `options.authorAgentId` follows the
+   * same rule as in `createComment`: the agent of the current invocation or an
+   * agent this plugin manages. This also applies to `suggestTasks`,
+   * `askUserQuestions`, `requestConfirmation`, and `requestCheckboxConfirmation`.
+   */
   createInteraction(
     issueId: string,
     interaction: CreateIssueThreadInteractionInput,
@@ -2549,6 +2581,11 @@ export interface PluginAuthorizationClient {
       principalType: PrincipalType;
       principalId: string;
       grants: Array<{ permissionKey: PermissionKey; scope?: Record<string, unknown> | null }>;
+      /**
+       * Board user recorded as the grantor. Requires
+       * `issue.comments.create_human_attributed`, and the user must be an
+       * active, non-viewer member of the company. Omit it to record no user.
+       */
       grantedByUserId?: string | null;
     }): Promise<PrincipalPermissionGrant[]>;
   };
