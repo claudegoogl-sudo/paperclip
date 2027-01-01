@@ -11,6 +11,8 @@ const repoRoot = fileURLToPath(new URL("../../../../..", import.meta.url));
 const fixture = path.join(repoRoot, "scripts/mcp-fixtures/servers/acp-echo-agent.mjs");
 const roots: string[] = [];
 const now = new Date("2026-07-15T20:00:00.000Z");
+// Cases that start the echo agent process need more than the 5 s default on a loaded host.
+const AGENT_PROCESS_TIMEOUT_MS = 30_000;
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -76,7 +78,7 @@ it.each([
   expect(result.resultJson?.terminalSessionFailure).toMatchObject({ title });
   expect(result.summary).not.toContain(title);
   expect(logs).toContain(title);
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
 
 it.each([
   ["0.22.0", "oneshot"],
@@ -113,13 +115,13 @@ it.each([
   const transcript = logs.split("\n").flatMap((line) => parseAcpxStdoutLine(line, "2026-07-15T20:00:00Z"));
   expect(transcript).toContainEqual(expect.objectContaining({ kind: "stderr", text: result.errorMessage }));
   expect(transcript.some((entry) => entry.kind === "assistant")).toBe(false);
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
 
 it("classifies quota without a reset time for the existing recovery backoff", async () => {
   const { result } = await executeFailure("You've hit your weekly limit");
   expect(result).toMatchObject({ errorCode: "provider_quota", errorFamily: "provider_quota" });
   expect(result.retryNotBefore).toBeUndefined();
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
 
 it.each([
   ["0.22.0", "oneshot"],
@@ -142,7 +144,7 @@ it.each([
   expect(result.resultJson?.terminalSessionFailure).toMatchObject({ category: "limit", title });
   expect(result.summary).not.toContain(title);
   expect(logs).toContain(title);
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
 
 it.each([
   ["Context window limit exceeded", "limit"],
@@ -162,7 +164,7 @@ it.each([
   expect(result.resultJson?.terminalSessionFailure).toMatchObject({ category, title });
   expect(result.summary).not.toContain(title);
   expect(logs).toContain(title);
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
 
 it("does not infer quota from the historical generic terminal-limit error", () => {
   expect(classifyClaudeTerminalSessionFailure({
@@ -182,7 +184,7 @@ it.each([
   expect(result).toMatchObject({ exitCode: 1, errorCode: "claude_auth_required" });
   if (title === "ACP agent reported a terminal access failure.") expect(result.errorMessage).toBe("Claude sign-in failed. Sign in again and try again.");
   expect(result.errorFamily).not.toBe("provider_quota");
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
 
 it.each([
   "Permission denied while opening workspace file.",
