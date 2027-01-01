@@ -60,7 +60,7 @@ import {
 import { hasConversationContinuationPolicy } from "../conversation-continuation.js";
 import { logger } from "../../middleware/logger.js";
 import { failRunnerGoalAction } from "../runner-goals.js";
-import { evaluateAgentInvokability } from "../agent-invokability.js";
+import { evaluateAgentInvokability, evaluateAgentInvokabilityFromDb } from "../agent-invokability.js";
 import { supportsUnscopedTimerHeartbeat } from "../heartbeat-policy.js";
 import type { Db } from "@paperclipai/db";
 import type { issueService } from "../issues.js";
@@ -132,6 +132,20 @@ export function formatIssueIdentifierLink(
 
 const EXECUTION_REVIEW_PARTICIPANT_RECOVERY_RETRY_REASON =
   "execution_review_participant_recovery";
+
+const TEMPORARY_AGENT_BLOCKS = ["paused", "pending_approval"];
+
+// Fork: a dispatch refusal that ends without a change to the task. A scheduled
+// monitor waits it out instead of being cleared. Upstream clears it.
+function temporaryMonitorRefusalReason(err: HttpError) {
+  const details = parseObject(err.details);
+  if (TEMPORARY_AGENT_BLOCKS.includes(String(details.reason))) return "agent_not_invokable";
+  // Only the invocation budget gate refuses with a budget scope.
+  if (["company", "agent", "project"].includes(String(details.scopeType)) && readNonEmptyString(details.scopeId)) {
+    return "budget_blocked";
+  }
+  return null;
+}
 
 // Construction only binds dependencies. Scheduler calls retain the existing queue admission gates.
 export function createHeartbeatScheduling(
@@ -926,6 +940,12 @@ export function createHeartbeatScheduling(
           const targetAgent = await getAgent(targetAgentId);
           if (!targetAgent)
             throw conflict("The quota recovery agent is unavailable.");
+          // The retry scheduler reports a paused agent as a plain "not
+          // scheduled". Refuse here, so that the monitor can wait.
+          const invokability = await evaluateAgentInvokabilityFromDb(db, targetAgent);
+          if (!invokability.invokable && TEMPORARY_AGENT_BLOCKS.includes(invokability.reason)) {
+            throw conflict(invokability.message, { reason: invokability.reason });
+          }
           const scheduled = await scheduleBoundedRetryForRun(
             sourceRun,
             targetAgent,
@@ -1041,6 +1061,16 @@ export function createHeartbeatScheduling(
       return { outcome: "triggered" as const };
     } catch (err) {
       if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
+        const temporaryReason = input.clearOnClientError ? temporaryMonitorRefusalReason(err) : null;
+        if (temporaryReason) {
+          await releaseIssueMonitorWithDiagnostic(claimed, input, {
+            action: "issue.monitor_deferred",
+            reason: temporaryReason,
+            httpStatus: err.status,
+            timeoutAt: parseMonitorDate(monitor?.timeoutAt ?? null),
+          });
+          return { outcome: "skipped" as const, reason: temporaryReason };
+        }
         if (input.clearOnClientError) {
           await db.transaction(async tx => {
             await notifyIssueReviewState(tx, { companyId: claimed.companyId, issueId: claimed.id });

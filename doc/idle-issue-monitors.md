@@ -25,6 +25,29 @@ worker retains its pending request without repeatedly reading monitor tables.
 After an explicit drain stop or TTL expiry, a bounded in-memory retry resumes
 that request. Shutdown cancels local timers; restart reconstructs durable work.
 
+## Temporary refusals
+
+A scheduled tick can find that the wake is not allowed now. The monitor stays
+scheduled when the refusal ends by itself or by an operator action on the agent
+or budget:
+
+| Refusal | `issue.monitor_deferred` reason |
+| --- | --- |
+| The agent is `paused` or `pending_approval` | `agent_not_invokable` |
+| The budget gate refuses (company, agent, or project scope) | `budget_blocked` |
+
+The scheduler releases its claim and tries again with a backoff from 30 seconds
+to 60 minutes. The attempt count does not change. After the block ends, the next
+try queues the wake, so the wake can be up to 60 minutes late.
+
+Other client errors, for example a `terminated` agent or an invalid reporting
+chain, still clear the monitor with `dispatch_skipped` and record
+`issue.monitor_skipped`. The manual "Check now" action and the `timeoutAt` and
+`maxAttempts` limits did not change.
+
+This differs from upstream Paperclip, which also clears the monitor for a paused
+agent. Keep this behavior in upstream syncs.
+
 ## Supported writers
 
 Use Paperclip's API and services to create or change monitor work. These writers
