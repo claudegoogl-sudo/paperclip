@@ -121,6 +121,7 @@ import { logger } from "../middleware/logger.js";
 import { requireAgentActorSource, requirePluginBoardActorSource } from "./actor-source.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { accessService } from "./access.js";
+import { assertTaskAdapterOverridesAllowed } from "./task-adapter-overrides.js";
 import {
   authorizationService,
   canActorReadIssuePrivacy,
@@ -2884,6 +2885,8 @@ export function buildHostServices(
         assertPluginIssueFields("issues.create", params, PLUGIN_ISSUE_CREATE_FIELDS);
         await requirePluginIssueActor(companyId, params);
         const { actorAgentId, actorUserId, actorRunId, originKind, surfaceVisibility, ...issueInput } = params;
+        // A plugin is not a board user, also when it names one as the actor.
+        assertTaskAdapterOverridesAllowed((issueInput as { assigneeAdapterOverrides?: unknown }).assigneeAdapterOverrides);
         const normalizedOriginKind = normalizePluginOriginKind(
           surfaceVisibility === "plugin_operation" && !originKind
             ? pluginOperationIssueOriginKind(pluginKey)
@@ -2941,6 +2944,8 @@ export function buildHostServices(
         delete patch.actorAgentId;
         delete patch.actorUserId;
         delete patch.actorRunId;
+        // The patch field list refuses this field today. This check stays in case the list gets it.
+        assertTaskAdapterOverridesAllowed(patch.assigneeAdapterOverrides);
         if (patch.originKind !== undefined) {
           patch.originKind = normalizePluginOriginKind(patch.originKind);
         }

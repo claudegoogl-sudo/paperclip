@@ -346,6 +346,7 @@ import {
 } from "./cross-company-issue-access.js";
 import {
   assertNoAgentHostWorkspaceCommandMutation,
+  assertNonBoardTaskAdapterOverridesAllowed,
   collectIssueWorkspaceCommandPaths,
 } from "./workspace-command-authz.js";
 import { shouldWakeAssigneeOnCheckout } from "./issues-checkout-wakeup.js";
@@ -13882,6 +13883,7 @@ export function issueRoutes(
         req,
         collectIssueWorkspaceCommandPaths(req.body),
       );
+      assertNonBoardTaskAdapterOverridesAllowed(req, req.body.assigneeAdapterOverrides);
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
         req,
@@ -14501,6 +14503,7 @@ export function issueRoutes(
         req,
         collectIssueWorkspaceCommandPaths(req.body),
       );
+      assertNonBoardTaskAdapterOverridesAllowed(req, req.body.assigneeAdapterOverrides);
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
         req,
@@ -14830,6 +14833,7 @@ export function issueRoutes(
           req,
           collectIssueWorkspaceCommandPaths(childBody),
         );
+        assertNonBoardTaskAdapterOverridesAllowed(req, childBody.assigneeAdapterOverrides);
         if (childBody.assigneeAgentId || childBody.assigneeUserId) {
           await assertCanAssignTasks(req, sourceIssue.companyId, {
             projectId: childBody.projectId ?? sourceIssue.projectId ?? null,
@@ -15687,6 +15691,7 @@ export function issueRoutes(
         req,
         collectIssueWorkspaceCommandPaths(req.body),
       );
+      assertNonBoardTaskAdapterOverridesAllowed(req, req.body.assigneeAdapterOverrides);
 
       if (req.actor.type === "agent" && req.body.onBehalfOfUserId != null) {
         await auditAgentIssueCommentAttributionSpoof({

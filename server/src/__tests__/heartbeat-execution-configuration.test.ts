@@ -12,6 +12,7 @@ import { companySkillService } from "../services/company-skills.js";
 import { skillVersionCachePaths, withSkillVersionCacheLock } from "../services/skill-version-cache.js";
 import { registerServerAdapter, unregisterServerAdapter, type AdapterExecutionContext } from "../adapters/index.js";
 import { HttpError } from "../errors.js";
+import { logger } from "../middleware/logger.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { subscribeCompanyLiveEvents } from "../services/live-events.js";
 import { getRunStartupStage } from "../services/run-startup-stage.js";
@@ -820,6 +821,33 @@ describePostgres("heartbeat execution configuration through adapter dispatch", (
     expect(input?.config).toMatchObject({ model: "issue-model", env: { SHARED_VALUE: "project", AGENT_ONLY: "agent-only", PROJECT_ONLY: "project-only" } });
     expect(input?.context.paperclipSecrets).toBeUndefined();
     expect(JSON.stringify(input?.context.paperclipWake)).not.toContain("untrusted wake instructions");
+  });
+
+  it("passes only allow-listed stored task override keys to the adapter", async () => {
+    const f = await seed();
+    const taskDirectory = await mkdtemp(path.join(tmpdir(), "paperclip-task-override-"));
+    const warn = vi.spyOn(logger, "warn");
+    try {
+      await db.update(issues).set({ assigneeAdapterOverrides: { adapterConfig: {
+        model: "issue-model", effort: "high", chrome: true, fastMode: true,
+        command: "task-command", extraArgs: ["--task-flag"], env: { TASK_ONLY: "task-env" }, cwd: taskDirectory,
+        paperclipApiUrl: "http://task.invalid", instructionsFilePath: path.join(taskDirectory, "task.md"),
+      } } }).where(eq(issues.id, f.issueId));
+      const { finished, input } = await execute(f);
+      expect(finished.status, finished.error ?? undefined).toBe("succeeded");
+      expect(input?.config).toMatchObject({ model: "issue-model", effort: "high", chrome: true, fastMode: true });
+      for (const key of ["command", "extraArgs", "paperclipApiUrl", "instructionsFilePath"]) {
+        expect(input?.config, key).not.toHaveProperty(key);
+      }
+      expect(input?.config.cwd).not.toBe(taskDirectory);
+      expect(input?.config.env).not.toHaveProperty("TASK_ONLY");
+      expect(warn).toHaveBeenCalledWith(
+        { issueId: f.issueId, droppedKeys: ["command", "cwd", "env", "extraArgs", "instructionsFilePath", "paperclipApiUrl"] },
+        expect.any(String),
+      );
+    } finally {
+      await rm(taskDirectory, { recursive: true, force: true });
+    }
   });
 
   it("delivers the selected credential in an isolated home and removes it after completion", async () => {

@@ -1,5 +1,6 @@
 import type { Request } from "express";
 import { forbidden } from "../errors.js";
+import { assertTaskAdapterOverridesAllowed } from "../services/task-adapter-overrides.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -72,6 +73,12 @@ export function assertNoAgentHostWorkspaceCommandMutation(req: Request, paths: s
   throw forbidden(
     `Agent keys cannot modify host-executed workspace commands (${paths.join(", ")}).`,
   );
+}
+
+/** Board users are exempt at write time; the run-time filter still applies to their rows. */
+export function assertNonBoardTaskAdapterOverridesAllowed(req: Request, overrides: unknown) {
+  if (req.actor.type === "board") return;
+  assertTaskAdapterOverridesAllowed(overrides);
 }
 
 export function collectAgentAdapterWorkspaceCommandPaths(
