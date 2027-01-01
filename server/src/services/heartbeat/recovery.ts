@@ -145,7 +145,7 @@ import type { agentInstructionWorkingCopyService } from "../agent-instruction-wo
 import type { createHeartbeatRunState } from "./run-state.js";
 import { failedRunRetryBudgetSpent, type HeartbeatRetryDependencies, type createHeartbeatRetries } from "./retries.js";
 import { serverRestartBudgetSpent } from "../execution-recovery-attempt.js";
-import type { CancelRunOptions } from "./run-control.js";
+import type { CancelRunOptions, RecordedProcessStop, stopRecordedRunProcess } from "./run-control.js";
 import { requestRestartInterruptedTurnRetry } from "./restart-interrupted-turn.js";
 import { isYieldingRunStarts, RUN_START_YIELD_RECHECK_MS } from "../run-start-handover.js";
 
@@ -208,6 +208,8 @@ export interface HeartbeatRecoveryDependencies extends Pick<HeartbeatRetryDepend
     expectedProcessStartedAt?: Date | number | null;
     runId?: string;
   }) => Promise<unknown>;
+  stopRecordedRunProcess: typeof stopRecordedRunProcess;
+  stopCancelledRunProcess: (runId: string) => Promise<{ outcome: RecordedProcessStop }>;
   setRunStatus: (runId: string, status: string, patch?: Partial<typeof heartbeatRuns.$inferInsert>) => Promise<HeartbeatRun | null>;
   setRunStatusFromLive: (runId: string, status: string, fromStatuses: string[], patch?: Partial<typeof heartbeatRuns.$inferInsert>,
     failureReport?: undefined, cancellationCondition?: SQL, options?: { onlyWhileNativeLeaseLapsed?: true }) => Promise<{
@@ -429,6 +431,8 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
     activeRunExecutionPromises,
     cancelHeartbeatNativeRun,
     terminateHeartbeatRunProcess,
+    stopRecordedRunProcess,
+    stopCancelledRunProcess,
     setRunStatusIfRunning,
     mergeRunStopMetadataForAgent,
     setWakeupStatus,
@@ -1426,6 +1430,9 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
       } finally {
         if (!control && runningProcesses.get(run.id) === running) runningProcesses.delete(run.id);
       }
+      // No live handle here (the adapter keeps its own process registry): stop
+      // what the run recorded before it is marked interrupted and retried.
+      if (!running && !control && run.runtimeMode === "legacy") await stopRecordedRunProcess(run);
 
       const persistedCancellationResult =
         run.runtimeMode === "native"
@@ -3324,6 +3331,12 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
       native: scope => resumeRetryableNativeProcessSessions(scope),
       question: recoverQuestionCancellationRequests,
       active: scope => recoverActiveExecutions(scope),
+      cancelledProcess: async scope => {
+        const { outcome } = await stopCancelledRunProcess(scope.runId!);
+        if (outcome === "alive") scope.onDeferredDeadline(Date.now() + 30_000);
+        // An identity that cannot be proven rarely changes: look less often.
+        else if (outcome === "unprovable") scope.onDeferredDeadline(Date.now() + 5 * 60_000);
+      },
       settled: async scope => {
         if (!scope.runId || activeRunExecutions.has(scope.runId) || runningProcesses.has(scope.runId)
           || adapterExecutionControls.has(scope.runId)) {

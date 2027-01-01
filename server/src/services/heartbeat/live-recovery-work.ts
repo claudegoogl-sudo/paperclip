@@ -3,6 +3,7 @@ import { legacyWorkspaceRecoveryNotMigrated } from "../legacy-workspace-recovery
 import { settledNativeProcessCandidates } from "../native-local-process-stop.js";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { agents, environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
+import { currentProcessSpaceHash } from "../controller-process-identity.js";
 import type { createDeliveryWorkCoordinator } from "../delivery-work-coordinator.js";
 import { DELIVERY_QUEUES, type DeliveryQueue } from "../delivery-work-notifications.js";
 import type { LiveResourceRecoveryScope, LiveRunRecoveryScope } from "../live-run-recovery-notifications.js";
@@ -21,12 +22,18 @@ type Scope = LiveRunRecoveryScope & LiveResourceRecoveryScope;
 type Entry = { id: string; companyId: string; runId?: string | null; dueAt: number };
 type CheckScope = { companyId: string; runId?: string; leaseId?: string; agentId?: string;
   onDeferredDeadline(at: number): void; onError(error: unknown): void };
-type RunKind = "native" | "question" | "active" | "settled";
+type RunKind = "native" | "question" | "active" | "settled" | "cancelledProcess";
+
+/** How long a cancelled run's recorded process is still looked for. */
+const CANCELLED_PROCESS_LOOKBACK_MS = 24 * 60 * 60_000;
+/** The Stop itself signals first; this check only follows up. */
+const CANCELLED_PROCESS_GRACE_MS = 15_000;
 
 export function registerLiveRecoveryWork(db: Db, coordinator: ReturnType<typeof createDeliveryWorkCoordinator>, owner: {
   native(scope: CheckScope): Promise<unknown>;
   question(scope: CheckScope): Promise<unknown>;
   active(scope: CheckScope): Promise<unknown>;
+  cancelledProcess(scope: CheckScope): Promise<unknown>;
   settled(scope: CheckScope): Promise<unknown>;
   orphanLease(scope: CheckScope): Promise<unknown>;
   shutdown(scope: CheckScope): Promise<unknown>;
@@ -78,6 +85,21 @@ export function registerLiveRecoveryWork(db: Db, coordinator: ReturnType<typeof 
           const page = await loadSettled(scope, cursor);
           if (page.complete) cursors.delete(key); else cursors.set(key, page.rows.at(-1)!.id);
           return { complete: page.complete, rows: applySettledOutcomes(key, scope, page.rows, page.complete) };
+        } else if (kind === "cancelledProcess") {
+          // Only cancelled runs: a finished run's recorded PID is never signalled.
+          const candidates = await db.select({ id: heartbeatRuns.id, companyId: heartbeatRuns.companyId,
+            finishedAt: heartbeatRuns.finishedAt }).from(heartbeatRuns).where(and(
+              scope ? eq(heartbeatRuns.companyId, scope.companyId) : undefined,
+              scope?.runId ? eq(heartbeatRuns.id, scope.runId) : undefined,
+              cursor ? gt(heartbeatRuns.id, cursor) : undefined,
+              eq(heartbeatRuns.status, "cancelled"), eq(heartbeatRuns.runtimeMode, "legacy"),
+              or(isNotNull(heartbeatRuns.processPid), isNotNull(heartbeatRuns.processGroupId)),
+              eq(heartbeatRuns.processHostHash, currentProcessSpaceHash()),
+              gt(heartbeatRuns.finishedAt, new Date(Date.now() - CANCELLED_PROCESS_LOOKBACK_MS)),
+              sql`coalesce(${heartbeatRuns.resultJson}->'executionCancellation'->>'state', '') <> 'acknowledged'`,
+            )).orderBy(asc(heartbeatRuns.id)).limit(100);
+          rows = candidates.map(row => ({ id: row.id, companyId: row.companyId,
+            dueAt: row.finishedAt!.getTime() + CANCELLED_PROCESS_GRACE_MS }));
         } else {
           const candidates = await db.select({ id: heartbeatRuns.id, companyId: heartbeatRuns.companyId,
             nextAttemptAt: nativeRunFinalizations.nextAttemptAt, leaseExpiresAt: nativeRunFinalizations.leaseExpiresAt })
@@ -196,6 +218,7 @@ export function registerLiveRecoveryWork(db: Db, coordinator: ReturnType<typeof 
   const workers = [register(DELIVERY_QUEUES.nativeProcessSessions, "native"),
     register(DELIVERY_QUEUES.nativeQuestionCancellations, "question"),
     register(DELIVERY_QUEUES.activeExecutionRecovery, "active"),
+    register(DELIVERY_QUEUES.cancelledRunProcesses, "cancelledProcess"),
     register(DELIVERY_QUEUES.settledNativeProcesses, "settled"),
     register(DELIVERY_QUEUES.orphanActiveLeases, "orphanLease"),
     register(DELIVERY_QUEUES.legacyShutdownSettlement, "shutdown"),
