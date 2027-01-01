@@ -475,9 +475,11 @@ describePg("decisionService", () => {
   });
 
   it.each([
-    { restricted: true, recovered: "failed" },
-    { restricted: false, recovered: "executed" },
-  ])("recovers a decision with the authority of the credential that made it (restricted key: $restricted)", async ({ restricted, recovered }) => {
+    { credential: "restricted board key", limits: { source: "board_key" as const, ignoreInstanceAdmin: true }, recovered: "failed" },
+    // A cloud tenant never gets the role from the table, also when a stale row exists.
+    { credential: "cloud tenant", limits: { source: "cloud_tenant" as const, isInstanceAdmin: false }, recovered: "failed" },
+    { credential: "session", limits: {}, recovered: "executed" },
+  ])("recovers a decision with the authority of the credential that made it ($credential)", async ({ limits, recovered }) => {
     process.env.PAPERCLIP_DECISIONS_RECOVERY_GRACE_MS = "0";
     const assigneeAgentId = randomUUID();
     await db.insert(agents).values({ id: assigneeAgentId, companyId, name: "Assignee", role: "engineer", status: "active", adapterType: "codex_local", adapterConfig: {}, runtimeConfig: {}, permissions: {} });
@@ -489,8 +491,7 @@ describePg("decisionService", () => {
     await db.update(companyMemberships).set({ membershipRole: "viewer" }).where(eq(companyMemberships.principalId, decidedByUserId));
     await db.insert(instanceUserRoles).values({ userId: decidedByUserId, role: "instance_admin" });
     try {
-      const userActor = restricted ? { ...boardActor(), source: "board_key" as const, ignoreInstanceAdmin: true } : boardActor();
-      await service().decide({ id: created.id, optionId: "yes", decidedByUserId, userActor });
+      await service().decide({ id: created.id, optionId: "yes", decidedByUserId, userActor: { ...boardActor(), ...limits } });
       // A crash before the effect was recorded: recovery runs it from the saved decision.
       await db.delete(decisionEffectExecutions);
       await db.update(decisions).set({ executionStatus: "running", updatedAt: new Date(Date.now() - 1_000) }).where(eq(decisions.id, created.id));

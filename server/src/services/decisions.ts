@@ -730,8 +730,10 @@ export function decisionService(db: Db, options: DecisionServiceOptions) {
     const [claimed] = await writeDecisionChange(db, async tx => tx.update(decisions).set({ status: "decided", executionStatus: "running", chosenOptionId: input.optionId, inputValues: values,
       decidedByUserId: input.decidedByUserId, decidedAt: new Date(), updatedAt: new Date(), metadata: { ...metadata,
         decideIdempotencyKey: input.idempotencyKey ?? null,
-        // A restricted board key decided: recovery must not act as instance admin.
-        ...(input.userActor.ignoreInstanceAdmin ? { decidedIgnoringInstanceAdmin: true } : {}),
+        // Recovery must not give more than this request had. A restricted key, a cloud
+        // tenant and an MCP grant never read the instance-admin role table.
+        ...(input.userActor.ignoreInstanceAdmin || input.userActor.source === "cloud_tenant" || input.userActor.source === "mcp_oauth"
+          ? { decidedIgnoringInstanceAdmin: true } : {}),
         ...(current.continuationPolicy === "wake_origin_agent" ? { continuationPending: true } : {}),
         ...(input.dismissed ? { dismissed: true, dismissReason: input.dismissReason ?? null } : {}) } })
       .where(and(eq(decisions.id, current.id), eq(decisions.status, "open"))).returning(), { companyId: current.companyId, sourceId: current.id });
