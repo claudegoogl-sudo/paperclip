@@ -1543,15 +1543,21 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
         eq(heartbeatRuns.status, "cancelled"),
         sql`${heartbeatRuns.processPid} is not distinct from ${run.processPid}`,
         sql`${heartbeatRuns.processGroupId} is not distinct from ${run.processGroupId}`);
-      const record = async (receipt: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
-        const [updated] = await db.update(heartbeatRuns).set({
+      const record = (receipt: Record<string, unknown>, extra: Record<string, unknown> = {}) => db.transaction(async tx => {
+        const [updated] = await tx.update(heartbeatRuns).set({
           resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify(extra)}::jsonb
             || jsonb_build_object('executionCancellation',
               coalesce(${heartbeatRuns.resultJson}->'executionCancellation', '{}'::jsonb) || ${JSON.stringify(receipt)}::jsonb)`,
           updatedAt: new Date(),
         }).where(sameProcess).returning();
+        // An earlier hint can have seen "acknowledged" and dropped the run.
+        // The periodic check sends itself no hint: it keeps its own deadline.
+        if (updated && receipt.state === "requested" && !stopOptions.fromPeriodicCheck) {
+          await notifyDeliveryWork(tx, DELIVERY_QUEUES.cancelledRunProcesses,
+            JSON.stringify({ companyId: run.companyId, runId: run.id }));
+        }
         return updated ?? null;
-      };
+      });
       const previous = parseObject(run.resultJson?.executionCancellation);
       const requested = {
         state: "requested",
@@ -1583,12 +1589,8 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
           return { run: updated, outcome };
         }
       }
-      if (outcome === "alive" || outcome === "unprovable") {
-        if (!receiptReopened && previous.state !== "requested") await record(requested);
-        if (!stopOptions.fromPeriodicCheck) {
-          await db.transaction(tx => notifyDeliveryWork(tx, DELIVERY_QUEUES.cancelledRunProcesses,
-            JSON.stringify({ companyId: run.companyId, runId: run.id })));
-        }
+      if ((outcome === "alive" || outcome === "unprovable") && !receiptReopened && previous.state !== "requested") {
+        await record(requested);
       }
       return { run: await getRun(runId, { unsafeFullResultJson: true }), outcome };
     } catch (err) {

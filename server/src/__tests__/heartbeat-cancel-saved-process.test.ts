@@ -465,6 +465,60 @@ describePostgres("a Stop reaches an adapter process that has no live handle (PLA
       expect(alive(-child.pid!)).toBe(false);
     });
 
+    /** The first receipt write of a Stop fails once, as on a lost connection. */
+    async function failFirstStopReceipt(runId: string) {
+      await db.execute(sql.raw(`
+        create sequence stop_receipt_failure;
+        create function fail_first_stop_receipt() returns trigger language plpgsql as $$
+        begin
+          if nextval('stop_receipt_failure') = 1 then raise exception 'injected receipt failure'; end if;
+          return new;
+        end $$;
+        create trigger fail_first_stop_receipt before update of result_json on heartbeat_runs for each row
+          when (old.id = '${runId}' and old.status = 'cancelled'
+            and new.result_json->'executionCancellation'->>'state' = 'requested')
+          execute function fail_first_stop_receipt();`));
+      return async () => {
+        await db.execute(sql.raw(`drop trigger fail_first_stop_receipt on heartbeat_runs;
+          drop function fail_first_stop_receipt(); drop sequence stop_receipt_failure;`));
+      };
+    }
+    const failedStops = (warn: { mock: { calls: unknown[][] } }) => warn.mock.calls
+      .filter(([, message]) => message === "failed to stop the process of a cancelled run").length;
+
+    it.each(["the Stop", "the late spawn"] as const)("tries again when %s fails on the database", async path => {
+      const warn = vi.spyOn(logger, "warn");
+      let restore: (() => Promise<void>) | undefined;
+      try {
+        await startCheck();
+        let runId: string, group: number;
+        if (path === "the Stop") {
+          const run = await recorded();
+          runId = run.runId;
+          group = run.child.pid!;
+          restore = await failFirstStopReceipt(runId);
+          await heartbeat.cancelRun(runId);
+        } else {
+          const beforeOnSpawn = deferred();
+          const started = await startRun(await seed(), { beforeOnSpawn });
+          runId = started.runId;
+          await started.probe.reachedIdentityGate.promise;
+          group = started.probe.child!.pid!;
+          restore = await failFirstStopReceipt(runId);
+          await heartbeat.cancelRun(runId);
+          beforeOnSpawn.resolve();
+        }
+        await vi.waitFor(() => expect(failedStops(warn)).toBe(1), { timeout: 10_000, interval: 50 });
+        expect(alive(-group)).toBe(true);
+        await vi.waitFor(async () => expect(stopState(await row(runId))).toBe("acknowledged"),
+          { timeout: 30_000, interval: 200 });
+        expect(alive(-group)).toBe(false);
+      } finally {
+        warn.mockRestore();
+        await restore?.();
+      }
+    });
+
     it("does not repeat an unprovable check before its retry deadline", async () => {
       const { child, runId } = await recorded({ status: "cancelled", finishedAt: new Date(Date.now() - 60_000),
         processStartedAt: new Date(Date.now() + 3_600_000) });
