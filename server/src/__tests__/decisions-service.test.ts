@@ -17,6 +17,7 @@ import {
   decisions,
   decisionTargetIssues,
   heartbeatRuns,
+  instanceUserRoles,
   issueComments,
   issueRelations,
   issues,
@@ -471,6 +472,34 @@ describePg("decisionService", () => {
     await db.update(companyMemberships).set({ membershipRole: "viewer" }).where(eq(companyMemberships.principalId, decidedByUserId));
     const result = await service().decide({ id: created.id, optionId: "yes", decidedByUserId, userActor: boardActor() });
     expect(result.executions[0]).toMatchObject({ status: "failed", error: "deny_decision_intersection" });
+  });
+
+  it.each([
+    { restricted: true, recovered: "failed" },
+    { restricted: false, recovered: "executed" },
+  ])("recovers a decision with the authority of the credential that made it (restricted key: $restricted)", async ({ restricted, recovered }) => {
+    process.env.PAPERCLIP_DECISIONS_RECOVERY_GRACE_MS = "0";
+    const assigneeAgentId = randomUUID();
+    await db.insert(agents).values({ id: assigneeAgentId, companyId, name: "Assignee", role: "engineer", status: "active", adapterType: "codex_local", adapterConfig: {}, runtimeConfig: {}, permissions: {} });
+    const created = await service().create({
+      companyId, actor: agentActor(), agentId, runId, title: "Assign?", body: "Body",
+      options: [{ id: "yes", label: "Yes", effects: [{ type: "assign_issue", targetIssueId, staleness: "lenient", assigneeAgentId }] }],
+    });
+    // Only the instance-admin role lets this viewer assign.
+    await db.update(companyMemberships).set({ membershipRole: "viewer" }).where(eq(companyMemberships.principalId, decidedByUserId));
+    await db.insert(instanceUserRoles).values({ userId: decidedByUserId, role: "instance_admin" });
+    try {
+      const userActor = restricted ? { ...boardActor(), source: "board_key" as const, ignoreInstanceAdmin: true } : boardActor();
+      await service().decide({ id: created.id, optionId: "yes", decidedByUserId, userActor });
+      // A crash before the effect was recorded: recovery runs it from the saved decision.
+      await db.delete(decisionEffectExecutions);
+      await db.update(decisions).set({ executionStatus: "running", updatedAt: new Date(Date.now() - 1_000) }).where(eq(decisions.id, created.id));
+      expect(await service().recoverEffects()).toEqual({ resumed: 1 });
+      const [execution] = await db.select().from(decisionEffectExecutions).where(eq(decisionEffectExecutions.decisionId, created.id));
+      expect(execution?.status).toBe(recovered);
+    } finally {
+      await db.delete(instanceUserRoles).where(eq(instanceUserRoles.userId, decidedByUserId));
+    }
   });
 
   it("fails closed when the origin responsible user loses visibility", async () => {
