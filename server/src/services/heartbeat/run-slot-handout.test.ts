@@ -52,7 +52,7 @@ function stubDb(agentIds: string[]) {
 
 function handOutDeps(overrides: Partial<Parameters<typeof createRunSlotHandOut>[1]> = {}) {
   return {
-    configured: false,
+    ownsHandOut: false,
     isOpen: async () => true,
     isBlocked: async () => false,
     dispatch: vi.fn(async () => []),
@@ -71,16 +71,28 @@ function handOutDeps(overrides: Partial<Parameters<typeof createRunSlotHandOut>[
 }
 
 describe("run slot hand-out", () => {
-  it("runs through the instance that can execute any agent, whichever instance asks", async () => {
+  it("runs through the instance the server named, whichever instance asks", async () => {
     const db = stubDb(["agent"]);
-    const configured = handOutDeps({ configured: true });
-    createRunSlotHandOut(db, configured);
-    const bare = handOutDeps();
+    const owner = handOutDeps({ ownsHandOut: true });
+    createRunSlotHandOut(db, owner);
+    const other = handOutDeps();
 
-    await createRunSlotHandOut(db, bare).handOut({ attachSetupRequest: true });
+    await createRunSlotHandOut(db, other).handOut({ attachSetupRequest: true });
 
-    expect(configured.dispatch).toHaveBeenCalledWith("agent", expect.anything());
-    expect(bare.dispatch).not.toHaveBeenCalled();
+    expect(owner.dispatch).toHaveBeenCalledWith("agent", expect.anything());
+    expect(other.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("runs through the asking instance when no instance is named", async () => {
+    const db = stubDb(["agent"]);
+    const earlier = handOutDeps();
+    createRunSlotHandOut(db, earlier);
+    const asking = handOutDeps();
+
+    await createRunSlotHandOut(db, asking).handOut({ attachSetupRequest: true });
+
+    expect(asking.dispatch).toHaveBeenCalledWith("agent", expect.anything());
+    expect(earlier.dispatch).not.toHaveBeenCalled();
   });
 
   it("leaves an agent that fails out of the hand-out and still serves the others", async () => {

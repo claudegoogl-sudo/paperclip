@@ -108,15 +108,15 @@ const HAND_OUT_KEY = "host:run-slot-hand-out";
 // what the running one did for its agent.
 type Outcome = { claimed: HeartbeatRun[]; errors: Map<string, unknown> };
 const waitingCallers = new Set<Outcome>();
-// A hand-out starts other agents' runs, so it runs through an instance that can execute any of
-// them (one built with the plugin worker manager), whichever instance asked for it.
+// A hand-out starts other agents' runs. A server names one instance for that (the one that can
+// execute any agent's run); with none named, the instance that asks runs the hand-out.
 type HandOutPass = (request: HandOutRequest, signal: AbortSignal) => Promise<void>;
-const configuredPassByDb = new WeakMap<Db, HandOutPass>();
+const ownerPassByDb = new WeakMap<Db, HandOutPass>();
 const handOutsSinceAgedByDb = new WeakMap<Db, number>();
 
 export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, deps: {
-  /** Whether this instance can execute any agent's run. */
-  configured: boolean;
+  /** True for the one instance of a server that runs the hand-outs of all instances. */
+  ownsHandOut: boolean;
   /** False while this server starts no runs (shutdown, task drain). */
   isOpen: () => Promise<boolean>;
   /** A usage-limit park or an instance admission hold: nothing starts. */
@@ -300,7 +300,7 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
     }
   }
 
-  if (deps.configured) configuredPassByDb.set(db, runHandOut);
+  if (deps.ownsHandOut) ownerPassByDb.set(db, runHandOut);
 
   async function requestHandOut(request: Partial<HandOutRequest>) {
     const outcome: Outcome = { claimed: [], errors: new Map() };
@@ -315,7 +315,7 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
           requested: new Set([...current.requested, ...next.requested]),
           only: current.only && next.only ? new Set([...current.only, ...next.only]) : null,
         }),
-        run: async (merged, signal) => ({ value: await (configuredPassByDb.get(db) ?? runHandOut)(merged, signal) }),
+        run: async (merged, signal) => ({ value: await (ownerPassByDb.get(db) ?? runHandOut)(merged, signal) }),
         track: deps.track,
       });
       return outcome;

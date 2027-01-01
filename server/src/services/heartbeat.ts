@@ -878,6 +878,8 @@ export interface HeartbeatServiceOptions {
     stage: "claim" | "dispatch";
   }) => Promise<void>;
   pluginWorkerManager?: PluginWorkerManager;
+  /** Fork: this instance runs the run slot hand-outs of the server (see run-slot-handout.ts). */
+  ownsRunSlotHandOut?: boolean;
   environmentRuntime?: HeartbeatEnvironmentRuntime;
   runtimeEnv?: Record<string, string | undefined>;
   /**

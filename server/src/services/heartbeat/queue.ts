@@ -252,7 +252,7 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
     "resolveSessionBeforeForWakeup" | "hasResolvablePriorSessionWorkspaceForWake">,
   Pick<HeartbeatRecoveryDependencies, "setRunStatusFromLive"> {
   sweepPendingCleanupLeases: ReturnType<typeof createHeartbeatRecovery>["sweepPendingCleanupLeases"];
-  options: Pick<HeartbeatServiceOptions, "beforeChatControlRecoveryCheck" | "pluginWorkerManager">;
+  options: Pick<HeartbeatServiceOptions, "beforeChatControlRecoveryCheck" | "ownsRunSlotHandOut">;
   issuesSvc: Pick<ReturnType<typeof issueService>, "getDependencyReadiness" | "listDependencyReadiness" | "updateForCompany">;
   treeControlSvc: Pick<ReturnType<typeof issueTreeControlService>, "getActivePauseHoldGate">;
   budgets: Pick<ReturnType<typeof budgetService>, "getInvocationBlock">;
@@ -2580,7 +2580,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     dispatch: (agentId, request) => dispatchQueuedRuns(agentId, request),
     probeSlots: () => hostRunAdmission.probe(),
     recordDeferral: (agentId, details) => hostRunAdmission.recordProbeDeferral(agentId, details),
-    configured: Boolean(options.pluginWorkerManager),
+    ownsHandOut: options.ownsRunSlotHandOut === true,
     getAgent,
     getAgentInvokability,
     maxConcurrentRuns: agent => parseHeartbeatPolicy(agent).maxConcurrentRuns,
