@@ -23,6 +23,7 @@ import { projectRoutes } from "../routes/projects.js";
 import { companySkillService } from "../services/company-skills.js";
 import { readCustomerSuccessResource } from "../services/customer-success-inspection.js";
 import { buildHostServices } from "../services/plugin-host-services.js";
+import { workspaceRootPolicy } from "../services/workspace-root-policy.js";
 import { workspaceFileResourceService } from "../services/workspace-file-resources.js";
 import type { StorageService } from "../storage/types.js";
 import {
@@ -196,6 +197,15 @@ describeEmbeddedPostgres("limit which folders can be a workspace root", () => {
     ...[".ssh", ".aws", ".claude", ".prime", ".codex", ".config", ".gnupg", ".docker", ".kube"].map(
       (name) => [`the ${name} folder`, () => folder(path.join(home, name))] as const,
     ),
+    ["another hidden folder in the home folder", () => folder(path.join(home, ".example-tool"))],
+    ["a folder deep inside a hidden folder", () => folder(path.join(home, ".example-store", "share", "tool"))],
+    ["the target of a hidden folder that is a link", async () => {
+      const target = await folder(path.join(base, "linked-target"));
+      await fs.mkdir(home, { recursive: true });
+      await fs.symlink(target, path.join(home, ".example-linked")).catch(() => undefined);
+      return target;
+    }],
+    ["a system folder", async () => "/etc"],
   ] as Array<readonly [string, () => Promise<string>]>)("refuses %s", async (_label, make) => {
     const graph = await seed(await make());
     await expectRefused(graph.issueId, "project", "notes.txt");
@@ -233,10 +243,14 @@ describeEmbeddedPostgres("limit which folders can be a workspace root", () => {
       path.join(base, "outside"),
       path.join(home, "code", "app"),
       path.join(home, ".paperclip-worktrees", "task-one"),
+      path.join(home, "code", "app", ".paperclip", "worktrees", "branch"),
     ]) {
       await folder(dir);
       const project = await seed(dir);
       await expectReadable(project.issueId, "project");
+      const stored = await request(app()).patch(`/api/projects/${project.projectId}/workspaces/${project.workspaceId}`)
+        .send({ cwd: dir });
+      expect(stored.status).toBe(200);
       const execution = await seed(null, { cwd: dir });
       await expectReadable(execution.issueId, "execution");
     }
@@ -301,6 +315,64 @@ describeEmbeddedPostgres("limit which folders can be a workspace root", () => {
       .send({ cwd: null });
     expect(cleared.status).toBe(200);
     expect(cleared.body.cwd).toBeNull();
+  });
+
+  it("refuses to store a hidden or system folder", async () => {
+    const graph = await seed(await folder(path.join(base, "write-kinds")));
+    for (const cwd of [
+      await folder(path.join(home, ".example-tool")),
+      await folder(path.join(home, ".example-store", "share", "tool")),
+      "/etc",
+    ]) {
+      const added = await request(app()).post(`/api/projects/${graph.projectId}/workspaces`).send({ name: "x", cwd });
+      expect(added.status).toBe(422);
+      expect(JSON.stringify(added.body)).toContain(DENIED);
+    }
+  });
+
+  it("refuses the temp folder of the server and allows folders below it", async () => {
+    const temp = await folder(path.join(base, "server-temp"));
+    const below = await folder(path.join(temp, "job"));
+    const previous = os.tmpdir();
+    vi.stubEnv("TMPDIR", temp);
+    try {
+      const graph = await seed(temp);
+      await expectRefused(graph.issueId, "project", "notes.txt");
+      const stored = await request(app()).post(`/api/projects/${graph.projectId}/workspaces`)
+        .send({ name: "x", cwd: temp });
+      expect(stored.status).toBe(422);
+      await expectReadable((await seed(below)).issueId, "project");
+    } finally {
+      vi.stubEnv("TMPDIR", previous);
+    }
+  });
+
+  it("does not take a file as a workspace root", async () => {
+    const file = path.join(await folder(path.join(base, "single-file")), "notes.txt");
+    const graph = await seed(await folder(path.join(base, "single-file-current")), { cwd: null });
+    const server = app();
+    const workspaces = `/api/projects/${graph.projectId}/workspaces`;
+    expect((await request(server).post(workspaces).send({ name: "x", cwd: file })).status).toBe(422);
+    expect((await request(server).patch(`${workspaces}/${graph.workspaceId}`).send({ cwd: file })).status).toBe(422);
+    expect((await request(server).patch(`/api/execution-workspaces/${graph.executionWorkspaceId}`).send({ cwd: file }))
+      .status).toBe(422);
+
+    await seed(file);
+    await expect(companySkillService(db).importFromSource(companyId, file)).rejects.toMatchObject({
+      details: { code: "skill_workspace_boundary_denied" },
+    });
+  });
+
+  it("keeps the folders of a service home below a system folder usable", async () => {
+    vi.stubEnv("HOME", "/var/lib/example-service");
+    try {
+      const policy = workspaceRootPolicy(db);
+      expect(await policy.isAllowed("/var/lib/example-service/code/app", companyId)).toBe(true);
+      expect(await policy.isAllowed("/var/lib/example-service/.example-tool", companyId)).toBe(false);
+      expect(await policy.isAllowed("/var/lib/example-other", companyId)).toBe(false);
+    } finally {
+      vi.stubEnv("HOME", home);
+    }
   });
 
   it("gives plugins no path for a refused folder", async () => {

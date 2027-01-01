@@ -24,6 +24,10 @@ export const DENIED_WORKSPACE_ROOT_CODE = "denied_workspace_root";
 const CREDENTIAL_FOLDERS = [".ssh", ".aws", ".claude", ".prime", ".codex", ".config", ".gnupg", ".docker", ".kube"];
 const CREDENTIAL_FOLDER_VARIABLES = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GNUPGHOME", "DOCKER_CONFIG", "XDG_CONFIG_HOME"];
 const SYSTEM_FOLDERS = ["/proc", "/sys", "/dev", "/run/secrets"];
+// A service account can live below one of these (`/var/lib/<user>`, `/root`). Folders in that home stay usable.
+const OPERATING_SYSTEM_FOLDERS = ["/etc", "/run", "/root", "/var/lib", "/var/log"];
+const SHARED_TEMP_FOLDERS = ["/tmp", "/var/tmp"];
+const ALLOWED_HIDDEN_HOME_FOLDER = ".paperclip-worktrees";
 const COMPANY_MANAGED_FOLDERS = ["projects", "isolated-workspaces", "isolated-workspace-attempts", "isolated-repository-sources"];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -50,6 +54,29 @@ async function physicalPath(value: string) {
   return path.resolve(value);
 }
 
+/** Whether the first part of `root` below `home` is a hidden folder. */
+function belowHiddenFolder(home: string, root: string) {
+  if (!within(home, root)) return false;
+  const [first] = path.relative(home, root).split(path.sep);
+  return first.startsWith(".") && first !== ALLOWED_HIDDEN_HOME_FOLDER;
+}
+
+/** Targets of hidden home folders that are links. Their real path does not show that they are hidden. */
+async function linkedHiddenFolders(homes: string[]) {
+  const targets: string[] = [];
+  for (const home of homes) {
+    for (const name of await fs.readdir(home).catch(() => [])) {
+      const entry = path.join(home, name);
+      if (!belowHiddenFolder(home, entry) || !(await fs.lstat(entry).catch(() => null))?.isSymbolicLink()) continue;
+      const target = await fs.realpath(entry).catch(() => null);
+      // A link to a folder that holds a home would refuse every folder in that home.
+      if (!target || homes.some((other) => within(target, other))) continue;
+      if ((await fs.stat(target).catch(() => null))?.isDirectory()) targets.push(target);
+    }
+  }
+  return targets;
+}
+
 function physicalPaths(values: Array<string | null | undefined>) {
   return Promise.all(values.filter((value): value is string => Boolean(value?.trim()))
     .map((value) => physicalPath(resolveHomeAwarePath(value))));
@@ -70,9 +97,12 @@ async function loadProtectedPaths() {
   const paperclipHomes = await physicalPaths([resolvePaperclipHomeDir(), resolvePaperclipInstanceRoot()]);
   const instanceRoot = await physicalPath(resolvePaperclipInstanceRoot());
   const worktreesDir = env.PAPERCLIP_WORKTREES_DIR?.trim();
+  const accountHomes = await physicalPaths(homes);
   return {
     paperclipHomes,
-    notContained: [...paperclipHomes, ...await physicalPaths(homes)],
+    homes: accountHomes,
+    notContained: [...paperclipHomes, ...accountHomes, ...await physicalPaths([os.tmpdir(), ...SHARED_TEMP_FOLDERS])],
+    operatingSystem: await physicalPaths(OPERATING_SYSTEM_FOLDERS),
     data: await physicalPaths([
       ...SYSTEM_FOLDERS,
       resolvePaperclipConfigPath(),
@@ -88,12 +118,15 @@ async function loadProtectedPaths() {
     ]),
     companyFolders: await physicalPaths(COMPANY_MANAGED_FOLDERS.map((name) => path.join(instanceRoot, name))),
     agentFolder: await physicalPath(path.join(instanceRoot, "workspaces")),
-    private: await physicalPaths([
-      ...homes.flatMap((home) => [...CREDENTIAL_FOLDERS, ".paperclip"].map((name) => path.join(home, name))),
-      ...CREDENTIAL_FOLDER_VARIABLES.map((name) => env[name]),
-      ...[worktreesDir, ...homes.map((home) => path.join(home, ".paperclip-worktrees"))]
-        .map((dir) => dir ? path.join(expandHomePrefix(dir), "instances") : null),
-    ]),
+    private: [
+      ...await linkedHiddenFolders(accountHomes),
+      ...await physicalPaths([
+        ...homes.flatMap((home) => [...CREDENTIAL_FOLDERS, ".paperclip"].map((name) => path.join(home, name))),
+        ...CREDENTIAL_FOLDER_VARIABLES.map((name) => env[name]),
+        ...[worktreesDir, ...homes.map((home) => path.join(home, ALLOWED_HIDDEN_HOME_FOLDER))]
+          .map((dir) => dir ? path.join(expandHomePrefix(dir), "instances") : null),
+      ]),
+    ],
   };
 }
 
@@ -103,6 +136,9 @@ export function workspaceRootPolicy(db: Pick<Db, "select">) {
 
   async function decide(root: string, companyId: string): Promise<boolean> {
     const protectedPaths = await (loaded ??= loadProtectedPaths());
+    // A path that does not exist yet can be stored. The read check decides again when it exists.
+    const stats = await fs.stat(root).catch(() => null);
+    if (stats && !stats.isDirectory()) return false;
     if (protectedPaths.notContained.some((target) => within(root, target))) return false;
     if (protectedPaths.data.some((target) => overlaps(root, target))) return false;
 
@@ -120,6 +156,10 @@ export function workspaceRootPolicy(db: Pick<Db, "select">) {
     }
     if ([...protectedPaths.companyFolders, protectedPaths.agentFolder].some((folder) => within(root, folder))) return false;
     if (protectedPaths.paperclipHomes.some((home) => within(home, root))) return false;
+    if (protectedPaths.homes.some((home) => belowHiddenFolder(home, root))) return false;
+    const inOwnHome = (folder: string) =>
+      protectedPaths.homes.some((home) => within(folder, home) && within(home, root));
+    if (protectedPaths.operatingSystem.some((folder) => overlaps(root, folder) && !inOwnHome(folder))) return false;
     return !protectedPaths.private.some((target) => overlaps(root, target));
   }
 

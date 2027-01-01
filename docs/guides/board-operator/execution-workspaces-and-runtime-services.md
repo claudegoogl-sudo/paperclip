@@ -53,8 +53,9 @@ A workspace root is a local folder that Paperclip reads for its users. The serve
 
 Allowed:
 
-- A folder outside the server user's home folder, for example `/srv/repos/app`.
-- A folder below the server user's home folder that the list below does not name, for example `~/code/app`.
+- A folder outside the server user's home folder and outside the system folders below, for example `/srv/repos/app`.
+- A folder below the server user's home folder whose first part does not start with a dot, for example `~/code/app`.
+- A folder below `~/.paperclip-worktrees`, except its `instances` folder.
 - A folder that Paperclip manages for the same company: project folders, isolated workspaces and agent workspaces.
 
 Not allowed:
@@ -62,8 +63,11 @@ Not allowed:
 - The server user's home folder, the Paperclip home folder, and every folder that contains one of them.
 - Any other folder inside the Paperclip home folder, including managed folders of another company.
 - Server data that the configuration puts elsewhere: config file, secrets key, database, backups, storage and logs. A folder that contains one of these is also not allowed.
-- Credential folders of the server user: `.ssh`, `.aws`, `.claude`, `.prime`, `.codex`, `.config`, `.gnupg`, `.docker`, `.kube`, and `.paperclip`.
-- The `instances` folder of local worktree instances, and `/proc`, `/sys`, `/dev` and `/run/secrets`.
+- Hidden folders of the server user: every folder whose first part below the home folder starts with a dot, such as `.ssh`, `.aws` or `.config`. If such a hidden folder is a link, its target is also not allowed. A hidden folder deeper down is fine, for example `~/code/app/.paperclip/worktrees/<branch>`.
+- System folders: `/etc`, `/run`, `/root`, `/var/lib`, `/var/log`, `/proc`, `/sys` and `/dev`. If the server user's home folder is below one of `/etc`, `/run`, `/root`, `/var/lib` or `/var/log`, the folders in that home follow the home folder rules.
+- The temp folder of the server, `/tmp` and `/var/tmp` themselves, and every folder that contains one of them. Folders below them are allowed.
+- The `instances` folder of local worktree instances.
+- A file. A workspace root must be a folder. A path that does not exist yet can be stored.
 
 Paperclip compares real paths, so a symbolic link does not change the result.
 
