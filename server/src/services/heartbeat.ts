@@ -3990,6 +3990,11 @@ export function heartbeatService(
               // the prompt only after this callback resolves. Either this read or
               // that Stop's own write returns both facts.
               if (persisted?.status === "cancelled") await runControl.stopLateSpawnOfCancelledRun(processRunId);
+              // The same holds for a shutdown that already interrupted the run.
+              else if (persisted?.status === "interrupted" && persisted.errorCode === "server_shutdown_interrupted") {
+                await stopRecordedRunProcess(persisted)
+                  .catch((err) => logger.warn({ err, runId: processRunId }, "failed to stop a late process of an interrupted run"));
+              }
               return persisted;
             },
             recordCurrentHeartbeatRunRuntimeProgress,

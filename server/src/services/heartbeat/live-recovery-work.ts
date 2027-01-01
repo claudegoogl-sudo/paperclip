@@ -26,6 +26,8 @@ type RunKind = "native" | "question" | "active" | "settled" | "cancelledProcess"
 
 /** How long a cancelled run's recorded process is still looked for. */
 const CANCELLED_PROCESS_LOOKBACK_MS = 24 * 60 * 60_000;
+/** A run with a process never lives this long; bounds the unscoped reload. */
+const CANCELLED_PROCESS_MAX_RUN_AGE_MS = 7 * 24 * 60 * 60_000;
 /** The Stop itself signals first; this check only follows up. */
 const CANCELLED_PROCESS_GRACE_MS = 15_000;
 
@@ -90,9 +92,12 @@ export function registerLiveRecoveryWork(db: Db, coordinator: ReturnType<typeof 
           const candidates = await db.select({ id: heartbeatRuns.id, companyId: heartbeatRuns.companyId,
             finishedAt: heartbeatRuns.finishedAt }).from(heartbeatRuns).where(and(
               scope ? eq(heartbeatRuns.companyId, scope.companyId) : undefined,
-              scope?.runId ? eq(heartbeatRuns.id, scope.runId) : undefined,
+              // The reload has no company or run scope: the age bound and the
+              // literal status let heartbeat_runs_retention_idx serve it.
+              scope?.runId ? eq(heartbeatRuns.id, scope.runId)
+                : gt(heartbeatRuns.createdAt, new Date(Date.now() - CANCELLED_PROCESS_MAX_RUN_AGE_MS)),
               cursor ? gt(heartbeatRuns.id, cursor) : undefined,
-              eq(heartbeatRuns.status, "cancelled"), eq(heartbeatRuns.runtimeMode, "legacy"),
+              sql`${heartbeatRuns.status} = 'cancelled'`, eq(heartbeatRuns.runtimeMode, "legacy"),
               or(isNotNull(heartbeatRuns.processPid), isNotNull(heartbeatRuns.processGroupId)),
               eq(heartbeatRuns.processHostHash, currentProcessSpaceHash()),
               gt(heartbeatRuns.finishedAt, new Date(Date.now() - CANCELLED_PROCESS_LOOKBACK_MS)),

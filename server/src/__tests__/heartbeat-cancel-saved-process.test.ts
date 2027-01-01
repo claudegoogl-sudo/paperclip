@@ -315,6 +315,19 @@ describePostgres("a Stop reaches an adapter process that has no live handle (PLA
     expect((await row(runId)).status).toBe("interrupted");
   });
 
+  it("stops a process saved after a graceful server shutdown interrupted the run", async () => {
+    const f = await seed();
+    const beforeOnSpawn = deferred();
+    const { runId, probe } = await startRun(f, { beforeOnSpawn });
+    await probe.reachedIdentityGate.promise;
+    await heartbeat.drainRunningRunsForShutdown("SIGTERM", new Date(), [runId]);
+    expect((await row(runId)).processPid).toBeNull();
+    beforeOnSpawn.resolve();
+    await vi.waitFor(() => expect(alive(-probe.child!.pid!)).toBe(false), { timeout: 10_000, interval: 50 });
+    expect(probe.prompted).toBe(false);
+    expect((await row(runId)).status).toBe("interrupted");
+  });
+
   /** A run row with a real process and no executor, as after a server restart. */
   async function recorded(
     patch: Partial<typeof heartbeatRuns.$inferInsert> = {},

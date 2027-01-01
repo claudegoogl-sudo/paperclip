@@ -1431,10 +1431,6 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
       } finally {
         if (!control && runningProcesses.get(run.id) === running) runningProcesses.delete(run.id);
       }
-      // No live handle here (the adapter keeps its own process registry): stop
-      // what the run recorded before it is marked interrupted and retried.
-      if (!running && !control && run.runtimeMode === "legacy") await stopRecordedRunProcess(run);
-
       const persistedCancellationResult =
         run.runtimeMode === "native"
           ? await getRun(run.id).then((current) =>
@@ -1459,6 +1455,14 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
         },
       );
       if (interruptedStatus.updated && interruptedStatus.run) interruptedRunIds.push(run.id);
+      // No live handle here (the adapter keeps its own process registry): stop
+      // what the written row records, before the retry is queued. The status is
+      // written first, so the exit cannot settle the run as failed. A spawn
+      // saved after this write sees the interrupted row and stops itself.
+      if (!running && !control && interruptedStatus.updated && interruptedStatus.run?.runtimeMode === "legacy") {
+        await stopRecordedRunProcess(interruptedStatus.run)
+          .catch((err) => logger.warn({ err, runId: run.id }, "failed to stop the process of an interrupted run"));
+      }
       const finishInterruptedRun = async () => {
         if (control) {
           await control.settled;
