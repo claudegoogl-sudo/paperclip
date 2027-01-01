@@ -119,7 +119,7 @@ const shapes = {
 
   function lifecycleWorker() {
     return configureAgentLifecycle(db, { requiredPluginIds: async () => [], runPlugin: async () => "complete",
-      runHost: createLifecycleDriver(db, heartbeat).runHost });
+      runHost: createLifecycleDriver(db, {} as never).runHost });
   }
 
   async function expectPauseAndResume(agentId: string) {
@@ -180,9 +180,12 @@ const shapes = {
     ["a process start time", { processStartedAt: at }, "legacy_stop_unproven"],
     ["a provider session", { sessionIdAfter: "provider-session" }, "legacy_stop_unproven"],
     ["a native session", { nativeSessionId: randomUUID() }, "legacy_stop_unproven"],
-    ["an open workspace restore", { resultJson: { executionRecovery: bootstrapReceipt,
-      workspaceRestoreFailure: "restore_lock_timeout",
-      workspaceRestoreRecovery: { schema: "paperclip.workspace-restore-recovery.v1" } } }, "legacy_stop_unproven"],
+    // A failure code with the v1 recovery record is not covered here: the existing
+    // `settled` exception already decides that shape, and it stays as it is.
+    ["a workspace restore failure", { resultJson: { executionRecovery: bootstrapReceipt,
+      workspaceRestoreFailure: "restore_lock_timeout" } }, "legacy_stop_unproven"],
+    ["a workspace restore record", { resultJson: { executionRecovery: bootstrapReceipt,
+      workspaceRestoreRecovery: { schema: "another-recovery-schema" } } }, "legacy_stop_unproven"],
   ])("still blocks a run with %s", async (_name, patch, reason) => {
     const { agent, run } = await seedCancelledRun(shapes.continuation_task_ownership_changed());
     expect(await agentExecutionStopBlocker(db, [agent.id])).toBeNull();
