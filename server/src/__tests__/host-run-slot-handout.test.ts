@@ -361,6 +361,32 @@ describeEmbeddedPostgres("ranked hand-out of free host run slots", { timeout: 12
     }
   });
 
+  it("AC6: queued runs start after an instance admission hold ends by time, with no new wake", async () => {
+    const heartbeat = await buildHeartbeat(2);
+    const companyId = await seedCompany();
+    const holdUntil = new Date(Date.now() + 15_000);
+    await heartbeat.setInstanceAdmissionHold({ holdUntil, reason: "test", actorType: "system", actorId: null });
+    const runIds = [await queueRun(await seedAgent(companyId)), await queueRun(await seedAgent(companyId))];
+    const coordinator = createDeliveryWorkCoordinator({ owner: db, canRun: () => true,
+      canReconcile: () => true, onError: (error) => { throw error; } });
+    try {
+      const worker = heartbeat.registerRunDispatchWork(coordinator, () => true);
+      await worker.ready;
+      for (const runId of runIds) expect(await statusOf(runId)).toBe("queued");
+
+      await vi.waitFor(async () => expect(await runningRuns()).toHaveLength(2), { timeout: 75_000, interval: 250 });
+
+      const started = await db.select({ startedAt: heartbeatRuns.startedAt }).from(heartbeatRuns)
+        .where(inArray(heartbeatRuns.id, runIds));
+      for (const { startedAt } of started) {
+        expect(startedAt!.getTime()).toBeGreaterThanOrEqual(holdUntil.getTime());
+        expect(startedAt!.getTime()).toBeLessThan(holdUntil.getTime() + 60_000);
+      }
+    } finally {
+      await coordinator.stop();
+    }
+  });
+
   it("AC7: with no free slot the periodic check claims nothing and writes no deferral warning", async () => {
     const heartbeat = await buildHeartbeat(1);
     const companyId = await seedCompany();

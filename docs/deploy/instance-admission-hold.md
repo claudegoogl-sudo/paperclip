@@ -53,7 +53,7 @@ curl -sS -X DELETE "$PAPERCLIP_URL/api/instance/admission-hold" \
   -H "Authorization: Bearer $BOARD_TOKEN"
 ```
 
-If step 3 never runs, the hold expires at `holdUntil`. The next scheduler tick then starts the queued runs.
+If step 3 never runs, the hold expires at `holdUntil`. No event is needed: the scheduler offers queued runs again every 45 seconds, so they start within 60 seconds after `holdUntil` when a host run slot is free.
 
 ## Observability
 
