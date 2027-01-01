@@ -150,13 +150,37 @@ Task adapter override keys use an allow-list:
 |---|---|---|
 | `model`, `thinking`, `effort`, `modelReasoningEffort`, `reasoningEffort`, `variant` | Yes | Yes |
 | `chrome`, `fastMode` (boolean) | No (`403`) | Yes, when the value is a boolean |
+| `homeMode`, and `env` with a shell helper or prepared harness home key | No. The issue routes return `400`, not `403`, also for a board user | No |
 | Any other key | No (`403`) | No, also when a board user set it |
 
-The values of the first row are strings of at most 200 characters, with no control characters and no leading `-`. Another value returns `400` for an agent or plugin and is not applied to a run. `useProjectWorkspace` and `null` are allowed.
+The values of the first row are strings of at most 200 characters, with no control characters and no leading `-`. In `model`, no part between `/` characters can start with `-`. Another value returns `400` for an agent or plugin and is not applied to a run. `useProjectWorkspace` and `null` are allowed.
 
-The request schema runs before this check. It refuses `adapterConfig.homeMode`, and some `env` keys (shell helpers and prepared harness homes), with `400` for every caller of the issue routes.
+The request schema of the issue routes runs before the allow-list check. That is why the keys in the `400` row never get to it. A plugin create has no request schema, so the allow-list refuses these keys with `403`.
 
 This applies to every write: create, child create, accepted-plan decompositions, update and plugin create. A plugin update cannot set the field at all. A refused request stores nothing. The error names the keys, not the values. Set all other adapter settings on the agent. A run that skips a stored key writes a server warning with the issue id and the key names.
+
+### Task workspace settings
+
+`executionWorkspaceSettings` chooses the workspace of one task:
+
+```json
+{ "executionWorkspaceSettings": { "mode": "isolated_workspace", "workspaceStrategy": { "type": "git_worktree", "baseRef": "origin/main" } } }
+```
+
+An agent or plugin can set only these keys:
+
+- `mode`
+- `sharedWorkspaceConcurrency`
+- `workspaceStrategy.type`
+- `workspaceStrategy.baseRef`
+- `workspaceStrategy.branchTemplate`
+- `workspaceStrategy.existingBranch`
+
+The ref and branch values cannot start with `-` and cannot have control characters (`400`). `null` is accepted for the whole field (it clears it), for `workspaceStrategy` and for its ref and branch keys. Any other key returns `403`, for example `environmentId`, `networkEgress`, `workspaceRuntime` and `workspaceStrategy.worktreeParentDir`. Only a board user can set those.
+
+This applies to create, child create, accepted-plan decompositions, update, a [routine run](routines.md#manual-run), and plugin create and update. Safe import does not accept the field. A refused request stores nothing. The error names the keys, not the values. Board writes do not change, and a run uses the stored settings as before.
+
+An update replaces the whole field. An agent that sends back a stored value with other keys gets `403`: send only the keys above, or leave the field out.
 
 ## Update Issue
 

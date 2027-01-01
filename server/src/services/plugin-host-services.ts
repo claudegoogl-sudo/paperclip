@@ -122,6 +122,7 @@ import { requireAgentActorSource, requirePluginBoardActorSource } from "./actor-
 import { getTelemetryClient } from "../telemetry.js";
 import { accessService } from "./access.js";
 import { assertTaskAdapterOverridesAllowed } from "./task-adapter-overrides.js";
+import { assertTaskWorkspaceSettingsAllowed } from "./task-workspace-settings.js";
 import {
   authorizationService,
   canActorReadIssuePrivacy,
@@ -2887,6 +2888,7 @@ export function buildHostServices(
         const { actorAgentId, actorUserId, actorRunId, originKind, surfaceVisibility, ...issueInput } = params;
         // A plugin is not a board user, also when it names one as the actor.
         assertTaskAdapterOverridesAllowed((issueInput as { assigneeAdapterOverrides?: unknown }).assigneeAdapterOverrides);
+        assertTaskWorkspaceSettingsAllowed((issueInput as { executionWorkspaceSettings?: unknown }).executionWorkspaceSettings);
         const normalizedOriginKind = normalizePluginOriginKind(
           surfaceVisibility === "plugin_operation" && !originKind
             ? pluginOperationIssueOriginKind(pluginKey)
@@ -2946,6 +2948,7 @@ export function buildHostServices(
         delete patch.actorRunId;
         // The patch field list refuses this field today. This check stays in case the list gets it.
         assertTaskAdapterOverridesAllowed(patch.assigneeAdapterOverrides);
+        assertTaskWorkspaceSettingsAllowed(patch.executionWorkspaceSettings);
         if (patch.originKind !== undefined) {
           patch.originKind = normalizePluginOriginKind(patch.originKind);
         }

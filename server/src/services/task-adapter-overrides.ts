@@ -23,16 +23,26 @@ export const TASK_ADAPTER_OVERRIDE_MAX_VALUE_LENGTH = 200;
 const PATH_PREFIX = "assigneeAdapterOverrides";
 const CONTROL_CHARACTER = /\p{Cc}/u;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// A leading "-" (also after whitespace, which adapters trim) would read as a CLI flag.
-function isOverrideValue(value: unknown): value is string {
+/**
+ * A task value that can reach a command line: no control character, and no
+ * leading "-" (also after whitespace, which readers trim) that would read as a
+ * flag.
+ */
+export function isSafeTaskArgument(value: unknown): value is string {
   return typeof value === "string"
-    && value.length <= TASK_ADAPTER_OVERRIDE_MAX_VALUE_LENGTH
     && !CONTROL_CHARACTER.test(value)
     && !value.trimStart().startsWith("-");
+}
+
+function isOverrideValue(key: string, value: unknown): value is string {
+  if (typeof value !== "string" || value.length > TASK_ADAPTER_OVERRIDE_MAX_VALUE_LENGTH) return false;
+  // Some adapters split "provider/model" and pass each part as its own argument.
+  const parts = key === "model" ? value.split("/") : [value];
+  return parts.every(isSafeTaskArgument);
 }
 
 /** Key names are caller input: bound them before they go into an error or a log line. */
@@ -40,7 +50,7 @@ function printableKeys(keys: string[]): string[] {
   return keys.sort().slice(0, 20).map((key) => key.replace(/\p{Cc}/gu, "").slice(0, 64));
 }
 
-function describeKeys(keys: string[]) {
+export function describeKeys(keys: string[]) {
   return printableKeys(keys).join(", ");
 }
 
@@ -69,7 +79,7 @@ export function assertTaskAdapterOverridesAllowed(overrides: unknown): void {
         if (configValue === undefined) continue;
         const path = `${PATH_PREFIX}.adapterConfig.${configKey}`;
         if (!TASK_ADAPTER_OVERRIDE_KEYS.has(configKey)) refused.push(path);
-        else if (!isOverrideValue(configValue)) invalid.push(path);
+        else if (!isOverrideValue(configKey, configValue)) invalid.push(path);
       }
     } else {
       refused.push(`${PATH_PREFIX}.${key}`);
@@ -100,7 +110,7 @@ export function filterTaskAdapterConfigForRun(
   for (const [key, value] of Object.entries(adapterConfig)) {
     const allowed = BOARD_UI_SWITCH_KEYS.has(key)
       ? typeof value === "boolean"
-      : TASK_ADAPTER_OVERRIDE_KEYS.has(key) && isOverrideValue(value);
+      : TASK_ADAPTER_OVERRIDE_KEYS.has(key) && isOverrideValue(key, value);
     if (allowed) kept[key] = value;
     else dropped.push(key);
   }

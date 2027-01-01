@@ -1,6 +1,7 @@
 import type { Request } from "express";
 import { forbidden } from "../errors.js";
 import { assertTaskAdapterOverridesAllowed } from "../services/task-adapter-overrides.js";
+import { assertTaskWorkspaceSettingsAllowed } from "../services/task-workspace-settings.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -79,6 +80,12 @@ export function assertNoAgentHostWorkspaceCommandMutation(req: Request, paths: s
 export function assertNonBoardTaskAdapterOverridesAllowed(req: Request, overrides: unknown) {
   if (req.actor.type === "board") return;
   assertTaskAdapterOverridesAllowed(overrides);
+}
+
+/** Board users are exempt: they set paths, commands, network access and environments on purpose. */
+export function assertNonBoardTaskWorkspaceSettingsAllowed(req: Request, settings: unknown) {
+  if (req.actor.type === "board") return;
+  assertTaskWorkspaceSettingsAllowed(settings);
 }
 
 export function collectAgentAdapterWorkspaceCommandPaths(

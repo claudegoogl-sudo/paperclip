@@ -23,6 +23,7 @@ import { instanceSettingsService as experimentSettings } from "../services/insta
 import { dashboardOwner } from "./responsibility-owner.js";
 import { responsibilitiesDisabledError } from "../services/responsibilities-disabled.js";
 import { agentPersonInCompany } from "./agent-person-authz.js";
+import { assertNonBoardTaskWorkspaceSettingsAllowed } from "./workspace-command-authz.js";
 import { assertCompanyAccess, getAccessibleResource, getActorInfo, hasCompanyAccess } from "./authz.js";
 import { badRequest, forbidden, unauthorized, unprocessable, unsupportedMediaType } from "../errors.js";
 import { getTelemetryClient } from "../telemetry.js";
@@ -860,6 +861,8 @@ export function routineRoutes(
     await assertBoardCanAssignTasks(req, routine.companyId);
     // Starting another agent's routine starts that agent's work, as an assignment does.
     await assertAgentCanAssign(req, routine, routine.assigneeAgentId === req.actor.agentId);
+    // A routine run creates a task, so its workspace settings follow the task rules.
+    assertNonBoardTaskWorkspaceSettingsAllowed(req, req.body.executionWorkspaceSettings);
     const input = req.actor.type === "agent" ? { ...req.body, source: "manual" as const } : req.body;
     const run = await svc.runRoutine(routine.id, input, {
       agentId: req.actor.type === "agent" ? req.actor.agentId : null,
