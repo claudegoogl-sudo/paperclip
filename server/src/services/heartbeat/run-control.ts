@@ -1542,7 +1542,8 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
       const sameProcess = and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.companyId, run.companyId),
         eq(heartbeatRuns.status, "cancelled"),
         sql`${heartbeatRuns.processPid} is not distinct from ${run.processPid}`,
-        sql`${heartbeatRuns.processGroupId} is not distinct from ${run.processGroupId}`);
+        sql`${heartbeatRuns.processGroupId} is not distinct from ${run.processGroupId}`,
+        sql`${heartbeatRuns.processStartedAt} is not distinct from ${run.processStartedAt?.toISOString() ?? null}::timestamptz`);
       const record = (receipt: Record<string, unknown>, extra: Record<string, unknown> = {}) => db.transaction(async tx => {
         const [updated] = await tx.update(heartbeatRuns).set({
           resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify(extra)}::jsonb

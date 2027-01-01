@@ -362,7 +362,8 @@ describePostgres("a Stop reaches an adapter process that has no live handle (PLA
     expect(stopState(await row(runId))).toBe(expected);
   });
 
-  it("never signals the server's process group", async () => {
+  // The server's own group is read from /proc.
+  it.skipIf(process.platform !== "linux")("never signals the server's process group", async () => {
     const group = hostProcessGroupId()!;
     expect(group).toBeGreaterThan(1);
     const original = process.kill.bind(process);

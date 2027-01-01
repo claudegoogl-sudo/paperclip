@@ -119,10 +119,17 @@ local run the server then stops the process:
   it spawns with `onSpawn`. Without that report the server cannot stop it.
 
 `resultJson.executionCancellation.state` is `acknowledged` only when the process
-group is proven gone. While it is `requested`, a periodic check tries again (for
-24 hours after the cancel). The server log then shows
-`recorded run process is not confirmed stopped`. After a successful stop it shows
-`cancelled run process is stopped`.
+group is proven gone. A periodic check tries the other cancelled runs again. It
+takes a run only when all of these are true:
+
+- it is a legacy run with a saved process or process group of this host,
+- it was cancelled less than 24 hours ago,
+- after a server restart, it was also created less than 7 days ago.
+
+It cannot retry a run without a saved process. A Stop that does not end the
+process logs `recorded run process is not confirmed stopped`, or
+`failed to stop the process of a cancelled run` when a database call failed. A
+Stop of a saved process that succeeds logs `cancelled run process is stopped`.
 
 
 In local/dev setups, full logs are stored on disk under the configured run-log path.
