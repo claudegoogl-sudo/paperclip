@@ -511,8 +511,10 @@ describePostgres("a Stop reaches an adapter process that has no live handle (PLA
         }
         await vi.waitFor(() => expect(failedStops(warn)).toBe(1), { timeout: 10_000, interval: 50 });
         expect(alive(-group)).toBe(true);
+        // The late spawn sends the second hint for one run. The worker reloads
+        // one run at most every 30 s, so the retry can take that long.
         await vi.waitFor(async () => expect(stopState(await row(runId))).toBe("acknowledged"),
-          { timeout: 30_000, interval: 200 });
+          { timeout: 45_000, interval: 200 });
         expect(alive(-group)).toBe(false);
       } finally {
         warn.mockRestore();
