@@ -88,6 +88,7 @@ function builtInState(overrides: Record<string, unknown> = {}) {
       companyId,
       name: "Briefs Agent",
       role: "general",
+      capabilities: "Prepares concise operational briefs.",
       status: "idle",
       adapterType: "codex_local",
       adapterConfig: { model: "gpt-5.4" },
@@ -445,6 +446,38 @@ describe("built-in agent routes", () => {
       action: "built_in_agent.reset",
       entityId: agentId,
     }));
+  });
+
+  it("refuses an agent reset that would change the profile, but resets other resources", async () => {
+    const changed = builtInState();
+    mockBuiltInAgentService.get.mockResolvedValue(
+      builtInState({ agent: { ...changed.agent, title: "Board title" } }),
+    );
+    const app = await createApp({ type: "agent", agentId: "manager-agent", companyId, source: "agent_key" });
+    const url = `/api/companies/${companyId}/built-in-agents/briefs/reset`;
+
+    for (const body of [{}, { resources: ["agent"] }]) {
+      const res = await request(app).post(url).send(body);
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+    }
+    expect(mockBuiltInAgentService.reset).not.toHaveBeenCalled();
+
+    const other = await request(app).post(url).send({ resources: ["skill"] });
+    expect(other.status, JSON.stringify(other.body)).toBe(200);
+    expect(mockBuiltInAgentService.reset).toHaveBeenCalledWith(companyId, "briefs", { resources: ["skill"] }, expect.anything());
+  });
+
+  it("lets a board user reset a changed profile", async () => {
+    const changed = builtInState();
+    mockBuiltInAgentService.get.mockResolvedValue(
+      builtInState({ agent: { ...changed.agent, title: "Board title" } }),
+    );
+    const app = await createApp({ type: "board", userId: "board-user", isInstanceAdmin: true, companyIds: [companyId] });
+
+    const res = await request(app).post(`/api/companies/${companyId}/built-in-agents/briefs/reset`).send({});
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(mockBuiltInAgentService.reset).toHaveBeenCalled();
   });
 
   it("denies agent actors from provisioning across company boundaries", async () => {
