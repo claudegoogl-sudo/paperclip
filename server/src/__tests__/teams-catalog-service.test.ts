@@ -38,6 +38,12 @@ vi.mock("../services/activity-log.js", () => ({
   logActivity: vi.fn(),
 }));
 
+const mockAgentHoldsSkillWrite = vi.hoisted(() => vi.fn());
+vi.mock("../services/skill-write-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/skill-write-authority.js")>()),
+  agentHoldsSkillWrite: mockAgentHoldsSkillWrite,
+}));
+
 const {
   collectCatalogTeamSkillPreparations,
   listCatalogTeams,
@@ -319,6 +325,31 @@ describe("teamsCatalogService", () => {
         expect.stringContaining("catalog unavailable"),
       ]),
     );
+  });
+
+  it("names the installing agent for the skill-write hand-over rule, and nobody for a board install", async () => {
+    const svc = teamsCatalogService(testDb as any);
+    mockAgentHoldsSkillWrite.mockResolvedValue(true);
+
+    await svc.installCatalogTeam("company-1", "core-exec-team", { actor: { actorType: "agent", actorId: "agent-9", agentId: "agent-9" } });
+    expect(mockCompanyPortabilityService.importBundle.mock.calls.at(-1)![2])
+      .toMatchObject({ skillWriteActor: { agentId: "agent-9", companyId: "company-1" } });
+
+    await svc.installCatalogTeam("company-1", "core-exec-team", { actor: { actorType: "user", actorId: "board-user" } });
+    expect(mockCompanyPortabilityService.importBundle.mock.calls.at(-1)![2]).not.toHaveProperty("skillWriteActor");
+  });
+
+  it("refuses an install that writes skills for an agent that cannot write them, before any write", async () => {
+    const svc = teamsCatalogService(testDb as any);
+    mockAgentHoldsSkillWrite.mockResolvedValue(false);
+
+    await expect(svc.installCatalogTeam("company-1", "core-exec-team", { actor: { actorType: "agent", actorId: "agent-9", agentId: "agent-9" } }))
+      .rejects.toMatchObject({ status: 403, message: "Missing permission: skills:create" });
+
+    expect(mockAgentHoldsSkillWrite).toHaveBeenCalledWith(testDb, "company-1", "agent-9");
+    expect(mockCompanyPortabilityService.importBundle).not.toHaveBeenCalled();
+    expect(mockCompanySkillService.installFromCatalog).not.toHaveBeenCalled();
+    expect(mockCompanySkillService.importFromSource).not.toHaveBeenCalled();
   });
 
   it("injects safe claude_local adapter defaults for every bundled agent when no overrides are supplied", async () => {

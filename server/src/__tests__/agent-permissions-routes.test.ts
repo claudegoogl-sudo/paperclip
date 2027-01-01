@@ -40,6 +40,12 @@ const baseAgent = {
   updatedAt: new Date("2026-03-19T00:00:00.000Z"),
 };
 
+const mockAgentHoldsSkillWrite = vi.hoisted(() => vi.fn());
+vi.mock("../services/skill-write-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/skill-write-authority.js")>()),
+  agentHoldsSkillWrite: mockAgentHoldsSkillWrite,
+}));
+
 const mockAgentService = vi.hoisted(() => ({
   getById: vi.fn(),
   getConfigRevision: vi.fn(),
@@ -291,7 +297,7 @@ describe("agent permission routes", () => {
       vi.importActual<typeof import("../routes/agents.js")>("../routes/agents.js"),
     ]);
     return { errorHandler, agentRoutes };
-  });
+  }, 120_000);
 
   function createApp(actor: Record<string, unknown>, dbOptions: { requireBoardApprovalForNewAgents?: boolean } = {}) {
     const { errorHandler, agentRoutes } = routeModules.value;
@@ -2287,6 +2293,30 @@ describe("agent permission routes", () => {
     }
     expect(mockAgentService.updatePermissions).not.toHaveBeenCalled();
     expect(mockAccessService.setPrincipalPermission).not.toHaveBeenCalled();
+  });
+
+  it("does not let a CEO without skill writes turn them on, and lets one that holds them", async () => {
+    const ceo = { ...baseAgent, id: "ceo-agent", role: "ceo", permissions: { canCreateAgents: true, canCreateSkills: false } };
+    const worker = { ...baseAgent, permissions: { canCreateAgents: false, canCreateSkills: false } };
+    mockAgentService.getById.mockImplementation(async (id: string) => (id === ceo.id ? ceo : id === worker.id ? worker : null));
+    mockAgentService.updatePermissions.mockResolvedValue({ ...worker, permissions: { canCreateAgents: false, canCreateSkills: true } });
+    mockAccessService.decide.mockResolvedValue({ allowed: true, reason: "allow_test", explanation: "Allowed in test." });
+    const app = await createApp({ type: "agent", agentId: ceo.id, companyId, runId: "run-1", source: "agent_jwt" });
+    const patch = (target: string) => requestApp(app, (baseUrl) => request(baseUrl)
+      .patch(`/api/agents/${target}/permissions`)
+      .send({ canCreateAgents: false, canCreateSkills: true, canAssignTasks: false }));
+
+    mockAgentHoldsSkillWrite.mockResolvedValue(false);
+    for (const target of [ceo.id, worker.id]) {
+      const res = await patch(target);
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.error).toContain("Missing permission: skills:create");
+    }
+    expect(mockAgentService.updatePermissions).not.toHaveBeenCalled();
+
+    mockAgentHoldsSkillWrite.mockResolvedValue(true);
+    const allowed = await patch(worker.id);
+    expect(allowed.status, JSON.stringify(allowed.body)).toBe(200);
   });
 
   it("records the board user who saves a CEO's hiring as off", async () => {

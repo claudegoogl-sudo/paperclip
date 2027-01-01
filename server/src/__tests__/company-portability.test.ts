@@ -126,6 +126,12 @@ const remoteAgentProfileSvc = {
   requireQualified: vi.fn(),
 };
 
+const mockAgentHoldsSkillWrite = vi.hoisted(() => vi.fn());
+vi.mock("../services/skill-write-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/skill-write-authority.js")>()),
+  agentHoldsSkillWrite: mockAgentHoldsSkillWrite,
+}));
+
 vi.mock("../services/companies.js", () => ({
   companyService: () => companySvc,
 }));
@@ -2110,6 +2116,104 @@ describe("company portability", () => {
       "user-1",
       { targetAgentIds: ["agent-imported"] },
     );
+  });
+
+  it("drops a packaged skills:create grant when the requesting agent cannot write skills, and says so", async () => {
+    const portability = companyPortabilityService({} as any);
+    agentSvc.list.mockResolvedValue([]);
+    agentSvc.create.mockImplementation(async (_companyId: string, input: Record<string, unknown>) => ({
+      id: "agent-imported",
+      name: input.name,
+      adapterType: input.adapterType,
+      adapterConfig: input.adapterConfig,
+      runtimeConfig: input.runtimeConfig,
+      status: input.status,
+    }));
+
+    accessSvc.setPrincipalPermission.mockClear();
+    mockAgentHoldsSkillWrite.mockResolvedValue(false);
+    const skillWriteActor = { agentId: "installer", companyId: "company-1" };
+
+    const result = await portability.importBundle({
+      source: {
+        type: "inline",
+        files: {
+          "COMPANY.md": [
+            "---",
+            "name: Import",
+            "includes:",
+            "  - agents/coder/AGENTS.md",
+            "---",
+            "",
+          ].join("\n"),
+          "agents/coder/AGENTS.md": [
+            "---",
+            "name: Coder",
+            "slug: coder",
+            "kind: agent",
+            "---",
+            "",
+            "# Coder",
+            "",
+          ].join("\n"),
+          ".paperclip.yaml": [
+            "schema: paperclip/v1",
+            "agents:",
+            "  coder:",
+            "    adapter:",
+            "      type: codex_local",
+            "      config: {}",
+            "    permissionGrants:",
+            "      - permissionKey: agents:suggest-changes",
+            "      - permissionKey: skills:create",
+            "        scope:",
+            "          targetAgentIds:",
+            "            - agent-imported",
+            "",
+          ].join("\n"),
+        },
+      },
+      include: {
+        company: false,
+        agents: true,
+        projects: false,
+        issues: false,
+      },
+      target: {
+        mode: "existing_company",
+        companyId: "company-1",
+      },
+      collisionStrategy: "rename",
+    }, "user-1", { mode: "agent_safe", sourceCompanyId: "company-1", skillWriteActor });
+
+    expect(mockAgentHoldsSkillWrite).toHaveBeenCalledWith(expect.anything(), "company-1", "installer");
+    expect(agentSvc.create.mock.calls.at(-1)![2]).toMatchObject({ skillWriteActor });
+    const granted = accessSvc.setPrincipalPermission.mock.calls.map((call) => call[3]);
+    expect(granted).toContain("agents:suggest-changes");
+    expect(granted).not.toContain("skills:create");
+    expect(result.warnings).toContain("Did not grant skills:create to Coder: the importing agent cannot write company skills.");
+  });
+
+  it("refuses a packaged skill from a requesting agent that cannot write skills, before any write", async () => {
+    const portability = companyPortabilityService({} as any);
+    agentSvc.list.mockResolvedValue([]);
+    mockAgentHoldsSkillWrite.mockResolvedValue(false);
+    companySkillSvc.importPackageFiles.mockClear();
+    agentSvc.create.mockClear();
+
+    await expect(portability.importBundle({
+      source: { type: "inline", files: {
+        "COMPANY.md": ["---", "name: Import", "---", ""].join("\n"),
+        "skills/helper/SKILL.md": ["---", "name: helper", "---", "", "# Helper", ""].join("\n"),
+      } },
+      include: { company: false, agents: false, projects: false, issues: false, skills: true },
+      target: { mode: "existing_company", companyId: "company-1" },
+      collisionStrategy: "rename",
+    }, "user-1", { mode: "agent_safe", sourceCompanyId: "company-1", skillWriteActor: { agentId: "installer", companyId: "company-1" } }))
+      .rejects.toMatchObject({ status: 403, message: "Missing permission: skills:create" });
+
+    expect(companySkillSvc.importPackageFiles).not.toHaveBeenCalled();
+    expect(agentSvc.create).not.toHaveBeenCalled();
   });
 
   it("removes import secrets created before a later import failure", async () => {

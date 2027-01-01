@@ -14,7 +14,7 @@ import { authorizationService, type AuthorizationActor } from './authorization.j
 import { skillSourceGitHubReader } from './skill-source-github-access.js';
 import { skillSourceService, type SkillSourceContext } from './skill-sources.js';
 import { scanGitHubSkillsWithPackageFallback } from './github-skill-source.js';
-import { companySkillPolicyService } from './company-skill-policy.js';
+import { agentLacksSkillWritePermission, companySkillPolicyService } from './company-skill-policy.js';
 import { persistActivity, publishActivity } from './activity-log.js';
 import type { ActivityPublication } from './activity-log.js';
 import { currentSkillActor, skillAccessService } from './skill-access.js';
@@ -138,6 +138,8 @@ export async function skillSourceSetupContext(db: Db, setup: Setup): Promise<Ski
     authorize: async (action, resource) => {
       const platform = await access.decide({ actor, action: 'skill_config:update', resource: { type: 'company', companyId: setup.companyId } });
       if (!platform.allowed && !['deny_no_grant', 'deny_missing_consent', 'deny_missing_grant'].includes(platform.reason)) throw forbidden('Automatic skill updates are unavailable for the setup identity.');
+      // A source set up by an agent stops syncing when that agent loses skill-write permission.
+      if (!platform.allowed && agentLacksSkillWritePermission(principal)) throw forbidden('The agent who connected this source no longer has permission to write company skills.');
       if (resource.skillId) await skillAccessService(db, actor).assertSkill(setup.companyId, resource.skillId);
       const decision = await policies.evaluate({ companyId: setup.companyId, principal, action, resource });
       if (!decision.allowed) throw forbidden('Automatic skill updates are denied by company policy.');

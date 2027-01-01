@@ -91,11 +91,13 @@ export type CreateAgentData = Omit<typeof agents.$inferInsert, "companyId" | "li
 export type AgentConfigurationRecord = typeof agents.$inferSelect;
 export const AGENT_CONFIGURATION_FIELDS = [...CONFIG_REVISION_FIELDS, "permissions"] as const;
 export type AgentConfigurationPatch = Partial<Pick<typeof agents.$inferInsert, typeof AGENT_CONFIGURATION_FIELDS[number]>>;
-export type AgentHireRecord = Pick<typeof agents.$inferSelect, "id" | "companyId" | "adapterType" | "adapterConfig" | "permissions" | "metadata" | "status">;
+export type AgentHireRecord = Pick<typeof agents.$inferSelect, "id" | "companyId" | "role" | "adapterType" | "adapterConfig" | "permissions" | "metadata" | "status">;
 
 export interface CreateAgentOptions {
   createdByAgentId?: string | null;
   createdByAgentCompanyId?: string;
+  /** The requesting agent of a hire that is not attributed to one (catalog team install). Used only for the skill-write hand-over rule. */
+  skillWriteActor?: { agentId: string; companyId: string };
   interactionTexts?: readonly string[];
   initialBudgetPolicyUserId?: string;
   setupOnly?: boolean;

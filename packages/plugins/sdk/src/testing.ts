@@ -509,6 +509,23 @@ function isInCompany<T extends { companyId: string | null | undefined }>(
   return Boolean(record && record.companyId === companyId);
 }
 
+/** Mirrors the host: an omitted `canCreateSkills` is on only for a ceo or cto that is not low-trust. */
+function managedAgentCanCreateSkills(declaration: { role?: string | null; permissions?: Record<string, unknown> | null }): boolean {
+  const permissions = declaration.permissions;
+  if (typeof permissions?.canCreateSkills === "boolean") return permissions.canCreateSkills;
+  const role = declaration.role?.trim().toLowerCase();
+  return (role === "ceo" || role === "cto") && !isLowTrustDeclaration(permissions);
+}
+
+/** Same signals as the host's `permissionsImplyLowTrust`. */
+function isLowTrustDeclaration(permissions: Record<string, unknown> | null | undefined): boolean {
+  const record = (value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  const policy = record(permissions?.authorizationPolicy);
+  return [permissions?.trustPreset, policy?.trustPreset, record(permissions?.reviewPreset)?.id, record(policy?.reviewPreset)?.id]
+    .includes("low_trust_review") || record(policy?.trustBoundary) !== null;
+}
+
 /**
  * Create an in-memory host harness for plugin worker tests.
  *
@@ -2376,7 +2393,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
             pausedAt: null,
             permissions: {
               canCreateAgents: Boolean(declaration.permissions?.canCreateAgents),
-              canCreateSkills: declaration.permissions?.canCreateSkills !== false,
+              canCreateSkills: managedAgentCanCreateSkills(declaration),
             },
             lastHeartbeatAt: null,
             metadata: managedAgentMetadata(agentKey),
@@ -2417,7 +2434,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
               pausedAt: null,
               permissions: {
                 canCreateAgents: Boolean(declaration.permissions?.canCreateAgents),
-                canCreateSkills: declaration.permissions?.canCreateSkills !== false,
+                canCreateSkills: managedAgentCanCreateSkills(declaration),
               },
               lastHeartbeatAt: null,
               metadata: managedAgentMetadata(agentKey),
@@ -2441,7 +2458,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
             budgetMonthlyCents: declaration.budgetMonthlyCents ?? 0,
             permissions: {
               canCreateAgents: Boolean(declaration.permissions?.canCreateAgents),
-              canCreateSkills: declaration.permissions?.canCreateSkills !== false,
+              canCreateSkills: managedAgentCanCreateSkills(declaration),
             },
             metadata: managedAgentMetadata(agentKey, resolved.agent.metadata),
             updatedAt: new Date(),

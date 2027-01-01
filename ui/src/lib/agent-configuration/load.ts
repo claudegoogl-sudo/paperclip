@@ -71,7 +71,7 @@ export async function loadAgentConfiguration(id: string, companyId: string) {
     spec: {
       ...agentConfigurationSpec(core), adapterConfig,
       permissions: {
-        canCreateAgents: Boolean(agent.permissions.canCreateAgents), canCreateSkills: agent.permissions.canCreateSkills !== false,
+        canCreateAgents: Boolean(agent.permissions.canCreateAgents), canCreateSkills: agent.permissions.canCreateSkills === true,
         canAssignTasks: Boolean(agent.access?.canAssignTasks), trustPreset: agent.permissions.trustPreset ?? "standard",
         ...(agent.permissions.authorizationPolicy ? { authorizationPolicy: agent.permissions.authorizationPolicy } : {}),
       },

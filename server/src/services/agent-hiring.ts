@@ -10,6 +10,8 @@ import { normalizePaperclipRunnerAdapterConfig } from "@paperclipai/adapter-util
 import { agents, toolConnectionInstalls, principalPermissionGrants, type Db } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
 import { unprocessable } from "../errors.js";
+import { currentPluginInteractionOrigin } from "./plugin-interaction-context.js";
+import { agentHoldsSkillWrite, skillWriteHandOverDenied } from "./skill-write-authority.js";
 import { agentRecordQueries, isPlainRecord, configPatchFromApprovalPayload, normalizeRuntimeConfigForNewAgent,
   deduplicateAgentName, type CreateAgentData, type CreateAgentOptions, type AgentConfigurationPatch, type AgentHireRecord } from "../lib/agent-records.js";
 import { CEO_HIRING_DENIAL_KEY, normalizeAgentPermissions, permissionsImplyLowTrust, NEW_STANDARD_AGENT_DEFAULT_GRANT_KEYS,
@@ -53,7 +55,18 @@ export async function prepareAgentHire(db: Db, companyId: string, input: CreateA
   // Only the permissions control records a CEO hiring restriction.
   const requestedPermissions = data.permissions && typeof data.permissions === "object" && !Array.isArray(data.permissions)
     ? Object.fromEntries(Object.entries(data.permissions).filter(([key]) => key !== CEO_HIRING_DENIAL_KEY)) : data.permissions;
-  const normalizedPermissions = normalizeAgentPermissions(requestedPermissions, { context: "create" });
+  const normalizedPermissions = normalizeAgentPermissions(requestedPermissions, { context: "create", skillRole: role });
+  // An agent cannot hire skill-write authority it does not hold itself. An
+  // importing agent lives in its own company, not in the company it hires into.
+  const origin = currentPluginInteractionOrigin();
+  const hiringAgentId = origin?.agentId ?? options?.createdByAgentId ?? options?.skillWriteActor?.agentId;
+  const hiringAgentCompanyId = origin?.companyId ?? options?.createdByAgentCompanyId ?? options?.skillWriteActor?.companyId ?? companyId;
+  if (hiringAgentId && normalizedPermissions.canCreateSkills && !(await agentHoldsSkillWrite(db, hiringAgentCompanyId, hiringAgentId))) {
+    if ((requestedPermissions as { canCreateSkills?: unknown } | null | undefined)?.canCreateSkills === true) {
+      throw skillWriteHandOverDenied();
+    }
+    normalizedPermissions.canCreateSkills = false;
+  }
   const adapterType = data.adapterType ?? "process";
   const rawAdapterConfig = isPlainRecord(data.adapterConfig)
     ? await secretService(db).normalizeAdapterConfigForPersistence(companyId, data.adapterConfig, { adapterType })
@@ -142,7 +155,12 @@ export async function prepareAgentHireApproval(txDb: Db, existing: AgentHireReco
   if (patch.permissions !== undefined) {
     // The pending-approval activation replays the original hire
     // request, so the new-agent creation default applies.
-    patch.permissions = normalizeAgentPermissions(preserveAgentInteractionPermissions(existing.permissions, patch.permissions), { context: "create" });
+    patch.permissions = normalizeAgentPermissions(preserveAgentInteractionPermissions(existing.permissions, patch.permissions), { context: "create", skillRole: (patch.role as string | undefined) ?? existing.role });
+    // Activation never turns skill writes on beyond what the hire stored: the
+    // requester can resubmit the payload, and a resubmission is not a grant.
+    if (!normalizeAgentPermissions(existing.permissions, { role: existing.role }).canCreateSkills) {
+      (patch.permissions as { canCreateSkills: boolean }).canCreateSkills = false;
+    }
   }
   if (hasApprovedAdapterConfig) {
     await agentCredentialService(txDb).enforceClaudeOAuthBindingClaim(txDb, {

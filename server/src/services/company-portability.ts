@@ -123,6 +123,7 @@ import {
 } from "./native-runtime/provider-profile.js";
 import { managedAgentProfileService } from "./managed-agent-profiles.js";
 import { CEO_HIRING_DENIAL_KEY, ceoHiringDenial } from "../lib/agent-permissions.js";
+import { agentHoldsSkillWrite, skillWriteHandOverDenied } from "./skill-write-authority.js";
 import { remoteAgentProfileService } from "./remote-agent-profiles.js";
 
 const EXPORT_READ_CONCURRENCY = 8;
@@ -767,6 +768,8 @@ type ImportMode = "board_full" | "agent_safe";
 type ImportBehaviorOptions = {
   actorAgentId?: string | null;
   actorAgentCompanyId?: string | null;
+  /** The requesting agent when the import itself is not attributed to it (catalog team install). Limits only skill-write hand-over. */
+  skillWriteActor?: { agentId: string; companyId: string };
   interactionTransaction?: boolean;
   interactionPublications?: ActivityPublication[];
   mode?: ImportMode;
@@ -5313,9 +5316,19 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
       await access.setPrincipalPermission(companyId, "agent", agent.id, "agents:create", false, null);
       return updated;
     };
-    const importedGrants = (agent: { role: string }, manifestAgent: { permissions?: unknown; permissionGrants?: PortableAgentPermissionGrant[] }) =>
-      (manifestAgent.permissionGrants ?? []).filter(grant =>
-        !(agent.role === "ceo" && grant.permissionKey === "agents:create" && ceoHiringDenial(manifestAgent.permissions)));
+    const skillWriter = actorAgentId
+      ? { agentId: actorAgentId, companyId: actorAgentCompanyId }
+      : options?.skillWriteActor;
+    const actorMayGrantSkillWrite = !skillWriter || Boolean(skillWriter.companyId
+      && await agentHoldsSkillWrite(db, skillWriter.companyId, skillWriter.agentId));
+    const importedGrants = (agent: { role: string; name: string }, manifestAgent: { permissions?: unknown; permissionGrants?: PortableAgentPermissionGrant[] }) =>
+      (manifestAgent.permissionGrants ?? []).filter(grant => {
+        if (grant.permissionKey === "skills:create" && !actorMayGrantSkillWrite) {
+          warnings.push(`Did not grant skills:create to ${agent.name}: the importing agent cannot write company skills.`);
+          return false;
+        }
+        return !(agent.role === "ceo" && grant.permissionKey === "agents:create" && ceoHiringDenial(manifestAgent.permissions));
+      });
     const mode = resolveImportMode(options);
     const plan = await buildPreview(input, options);
     if (plan.preview.errors.length > 0) {
@@ -5323,6 +5336,11 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
     }
     if (options?.assertCanCreateAgents && plan.preview.plan.agentPlans.some((entry) => entry.action === "create")) {
       await options.assertCanCreateAgents();
+    }
+    // Packaged skills are company-skill writes too. Refuse before any write.
+    if (!actorMayGrantSkillWrite && (plan.include.skills || plan.include.agents)
+      && Object.keys(pickTextFiles(plan.source.files)).some((filePath) => path.posix.basename(filePath).toLowerCase() === "skill.md")) {
+      throw skillWriteHandOverDenied("This package writes company skills, and the importing agent cannot write them.");
     }
     if (
       mode === "agent_safe"
@@ -5836,7 +5854,8 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
             runner: agentRunner(patch.adapterType),
             ...automationPausePatch,
             status: pauseAutomations ? "paused" : "idle",
-          }, { createdByUserId: actorUserId, createdByAgentId: actorAgentId, createdByAgentCompanyId: actorAgentCompanyId ?? undefined });
+          }, { createdByUserId: actorUserId, createdByAgentId: actorAgentId, createdByAgentCompanyId: actorAgentCompanyId ?? undefined,
+            skillWriteActor: options?.skillWriteActor });
           created = await applyImportedCeoHiringDenial(targetCompany.id, created, manifestAgent.permissions) ?? created;
           await access.ensureMembership(targetCompany.id, "agent", created.id, "member", "active");
           await access.setPrincipalPermission(

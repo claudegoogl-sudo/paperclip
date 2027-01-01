@@ -9,6 +9,7 @@ import { latestFailedRunsByAgent } from "@paperclipai/shared";
 import { agentConfigurationSpec } from "@paperclipai/shared";
 import { agentConfigurationRevision, restoreAgentConfigurationRedactions } from "../lib/agent-configuration-revision.js";
 import { CEO_HIRING_DENIAL_KEY, ceoHiringDenial, normalizeAgentPermissions } from "../lib/agent-permissions.js";
+import { agentHoldsSkillWrite, skillWriteHandOverDenied } from "../services/skill-write-authority.js";
 import { prepareRuntimeSettingsPatch } from "../services/agent-runtime-settings.js";
 import { completeSetupTokenAiConnection } from "../services/setup-token-ai-connection.js";
 import { connectionManagementService, continuingConnectionManagement } from "../services/connection-management.js";
@@ -5442,6 +5443,12 @@ export function agentRoutes(
       if (typeof req.body.canCreateAgents === "boolean" && req.body.canCreateAgents !== savedCanCreateAgents) {
         await assertCanCreateAgentsForCompany(req, existing.companyId, { hiring: true });
       }
+      // Same rule for skill writes: a CEO the board turned off cannot restore it.
+      if (req.body.canCreateSkills === true
+        && !normalizeAgentPermissions(existing.permissions, { role: existing.role }).canCreateSkills
+        && !(await agentHoldsSkillWrite(db, existing.companyId, actorAgent.id))) {
+        throw skillWriteHandOverDenied();
+      }
     } else {
       await assertBoardCanManageAgentsForCompany(req, existing.companyId);
     }
@@ -5492,7 +5499,7 @@ export function agentRoutes(
       entityId: agent.id,
       details: {
         canCreateAgents: agent.permissions?.canCreateAgents ?? false,
-        canCreateSkills: agent.permissions?.canCreateSkills ?? true,
+        canCreateSkills: agent.permissions?.canCreateSkills ?? false,
         canAssignTasks: effectiveCanAssignTasks,
         trustPreset: agent.permissions?.trustPreset ?? "standard",
       },

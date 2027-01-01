@@ -16,7 +16,6 @@ const expectedNewAgentGrantKeys: PermissionKey[] = ([
   "agents:read",
   "agents:configure",
   "agents:suggest-changes",
-  "skills:create",
   "skills:suggest-changes",
   "tools:manage_connections",
   "tools:manage_profiles",

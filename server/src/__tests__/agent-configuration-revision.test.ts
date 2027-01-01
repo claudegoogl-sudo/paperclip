@@ -44,12 +44,19 @@ describe("agent configuration revisions and redactions", () => {
   });
 
   it("normalizes raw and presented rows and ignores live bookkeeping", () => {
-    expect(agentConfigurationRevision({ ...agent, appearance: resolveAgentAppearance(null, agent.id), permissions: { canCreateAgents: false, canCreateSkills: true } }))
+    expect(agentConfigurationRevision({ ...agent, appearance: resolveAgentAppearance(null, agent.id), permissions: { canCreateAgents: false, canCreateSkills: false } }))
       .toBe(agentConfigurationRevision(agent));
     const runtimeChange = { ...agent, status: "running", spentMonthlyCents: 100, updatedAt: new Date() };
     expect(agentConfigurationRevision(runtimeChange)).toBe(agentConfigurationRevision(agent));
     for (const patch of [{ name: "Renamed" }, { budgetMonthlyCents: 2 }, { adapterConfig: { ...agent.adapterConfig, model: "new" } }]) {
       expect(agentConfigurationRevision({ ...agent, ...patch })).not.toBe(agentConfigurationRevision(agent));
+    }
+  });
+
+  it("hashes a CEO row the same before and after API normalization", () => {
+    const presented = { ...agent, role: "ceo" as const, permissions: { canCreateAgents: true, canCreateSkills: true } };
+    for (const permissions of [{}, { canCreateAgents: false }]) {
+      expect(agentConfigurationRevision({ ...presented, permissions })).toBe(agentConfigurationRevision(presented));
     }
   });
 

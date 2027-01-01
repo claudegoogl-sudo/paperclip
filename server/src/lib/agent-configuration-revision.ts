@@ -5,9 +5,13 @@ import { REDACTED_EVENT_VALUE } from "../redaction.js";
 import { unprocessable } from "../errors.js";
 import { resolveDecisionSigningSecret } from "../services/decision-signing.js";
 
+/**
+ * Read-only, so it applies every role rule (`role`), like the presented row does:
+ * a raw row and a presented row of the same agent must hash the same.
+ */
 export function agentConfigurationRevision(agent: AgentConfigurationSource & { permissions: Record<string, unknown> }) {
   return createHmac("sha256", resolveDecisionSigningSecret()).update("agent-configuration-v1:").update(canonicalAgentConfiguration({
-    id: agent.id, ...agentConfigurationSpec(agent), permissions: normalizeAgentPermissions(agent.permissions),
+    id: agent.id, ...agentConfigurationSpec(agent), permissions: normalizeAgentPermissions(agent.permissions, { role: agent.role }),
   })).digest("hex");
 }
 

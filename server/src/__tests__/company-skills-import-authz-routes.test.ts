@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { eq } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -112,7 +113,13 @@ describeEmbeddedPostgres("company skill import authorization routes", () => {
     return skillDir;
   }
 
-  async function seedGrantedAgentWithResponsibleUser() {
+  async function seedGrantedAgentWithResponsibleUser(options: {
+    role?: string;
+    permissions?: Record<string, unknown>;
+    grant?: boolean;
+    suggestGrant?: boolean;
+  } = {}) {
+    const { role = "ceo", permissions = { canCreateSkills: false }, grant = true, suggestGrant = false } = options;
     const [company] = await db.insert(companies).values({
       name: "Company Skill Import Authz",
       issuePrefix: `IA${randomUUID().replace(/-/g, "").slice(0, 6)}`,
@@ -122,11 +129,11 @@ describeEmbeddedPostgres("company skill import authorization routes", () => {
     const [agent] = await db.insert(agents).values({
       companyId,
       name: "Skill Import Agent",
-      role: "ceo",
+      role,
       adapterType: "codex_local",
       adapterConfig: {},
       runtimeConfig: {},
-      permissions: { canCreateSkills: false },
+      permissions,
     }).returning();
     const agentId = agent!.id;
 
@@ -157,14 +164,26 @@ describeEmbeddedPostgres("company skill import authorization routes", () => {
         membershipRole: "operator",
       },
     ]);
-    await db.insert(principalPermissionGrants).values({
-      companyId,
-      principalType: "agent",
-      principalId: agentId,
-      permissionKey: "skills:create",
-      scope: null,
-      grantedByUserId: null,
-    });
+    if (grant) {
+      await db.insert(principalPermissionGrants).values({
+        companyId,
+        principalType: "agent",
+        principalId: agentId,
+        permissionKey: "skills:create",
+        scope: null,
+        grantedByUserId: null,
+      });
+    }
+    if (suggestGrant) {
+      await db.insert(principalPermissionGrants).values({
+        companyId,
+        principalType: "agent",
+        principalId: agentId,
+        permissionKey: "skills:suggest-changes",
+        scope: null,
+        grantedByUserId: null,
+      });
+    }
 
     const runId = randomUUID();
     await db.insert(heartbeatRuns).values({
@@ -207,6 +226,116 @@ describeEmbeddedPostgres("company skill import authorization routes", () => {
       action: "company.skills_imported",
       entityType: "company",
       entityId: companyId,
+    });
+  });
+
+  describe("default-deny for agent keys without a skill grant", () => {
+    async function seedExistingSkill(companyId: string) {
+      const [skill] = await db.insert(companySkills).values({
+        companyId,
+        key: `company/${companyId}/existing-skill`,
+        slug: "existing-skill",
+        name: "Existing Skill",
+        markdown: "# Existing Skill\n",
+        sourceType: "local_path",
+      }).returning();
+      return skill!;
+    }
+
+    function agentCall(seed: Awaited<ReturnType<typeof seedGrantedAgentWithResponsibleUser>>) {
+      const token = createLocalAgentJwt(seed.agent.id, seed.companyId, seed.agent.adapterType, seed.runId, seed.responsibleUserId);
+      expect(token).toBeTruthy();
+      return {
+        post: (url: string) => request(authenticatedApp()).post(url).set("Authorization", `Bearer ${token}`).set("X-Paperclip-Run-Id", seed.runId),
+        patch: (url: string) => request(authenticatedApp()).patch(url).set("Authorization", `Bearer ${token}`).set("X-Paperclip-Run-Id", seed.runId),
+        del: (url: string) => request(authenticatedApp()).delete(url).set("Authorization", `Bearer ${token}`).set("X-Paperclip-Run-Id", seed.runId),
+        get: (url: string) => request(authenticatedApp()).get(url).set("Authorization", `Bearer ${token}`).set("X-Paperclip-Run-Id", seed.runId),
+      };
+    }
+
+    for (const [label, permissions] of [["empty permissions", {}], ["explicit canCreateSkills=false", { canCreateSkills: false }]] as const) {
+      it(`403s every skill write for an engineer agent with ${label} and no skills:create grant`, async () => {
+        const seed = await seedGrantedAgentWithResponsibleUser({ role: "engineer", permissions, grant: false });
+        const skillDir = await writeSkillFixture(seed.companyId);
+        const skill = await seedExistingSkill(seed.companyId);
+        const call = agentCall(seed);
+        const base = `/api/companies/${seed.companyId}/skills`;
+
+        const attempts = [
+          ["POST import", call.post(`${base}/import`).send({ source: skillDir })],
+          ["POST install-catalog", call.post(`${base}/install-catalog`).send({ catalogSkillId: "paperclipai:bundled:software-development:review" })],
+          ["POST create", call.post(base).send({ name: "Injected", slug: "injected", markdown: "# Injected" })],
+          ["PATCH skill", call.patch(`${base}/${skill.id}`).send({ description: "rewritten" })],
+          ["PATCH skill file", call.patch(`${base}/${skill.id}/files`).send({ path: "SKILL.md", content: "# rewritten" })],
+          ["DELETE skill", call.del(`${base}/${skill.id}`)],
+        ] as const;
+        for (const [name, pending] of attempts) {
+          const res = await pending;
+          expect(res.status, `${name}: ${JSON.stringify(res.body)}`).toBe(403);
+          expect(res.body.error, name).toBe("Missing permission: skills:create");
+          expect(res.body.code, name).toBe("skill_permission_missing");
+        }
+
+        // Nothing was written: the skill is intact and no import landed.
+        const rows = await db.select().from(companySkills);
+        expect(rows.map((row) => row.slug)).toEqual(["existing-skill"]);
+        expect(rows[0]!.markdown).toBe("# Existing Skill\n");
+      });
+    }
+
+    it("403s an engineer that holds only the default skills:suggest-changes grant (no consent, no canCreateSkills)", async () => {
+      const seed = await seedGrantedAgentWithResponsibleUser({ role: "engineer", permissions: {}, grant: false, suggestGrant: true });
+      const skillDir = await writeSkillFixture(seed.companyId);
+      const call = agentCall(seed);
+      const res = await call.post(`/api/companies/${seed.companyId}/skills/import`).send({ source: skillDir });
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.code).toBe("skill_permission_missing");
+      expect(await db.select().from(companySkills)).toHaveLength(0);
+    });
+
+    it("keeps read routes open for an agent without a skill grant", async () => {
+      const seed = await seedGrantedAgentWithResponsibleUser({ role: "engineer", permissions: { canCreateSkills: true }, grant: false });
+      const skillDir = await writeSkillFixture(seed.companyId);
+      const call = agentCall(seed);
+      const base = `/api/companies/${seed.companyId}/skills`;
+      // A real imported skill, so the detail and comments routes can serve it.
+      const imported = await call.post(`${base}/import`).send({ source: skillDir });
+      expect(imported.status, JSON.stringify(imported.body)).toBe(201);
+      const skillId = imported.body.imported[0].id as string;
+      await db.update(agents).set({ permissions: {} }).where(eq(agents.id, seed.agent.id));
+      expect((await call.post(`${base}/import`).send({ source: skillDir })).status).toBe(403);
+
+      const list = await call.get(base);
+      expect(list.status, JSON.stringify(list.body)).toBe(200);
+      const detail = await call.get(`${base}/${skillId}`);
+      expect(detail.status, JSON.stringify(detail.body)).toBe(200);
+      expect(detail.body.id).toBe(skillId);
+      const comments = await call.get(`${base}/${skillId}/comments`);
+      expect(comments.status, JSON.stringify(comments.body)).toBe(200);
+      expect(comments.body).toEqual([]);
+    });
+
+    it("lets an agent with explicit canCreateSkills=true and no grant import a skill", async () => {
+      const seed = await seedGrantedAgentWithResponsibleUser({ role: "engineer", permissions: { canCreateSkills: true }, grant: false });
+      const skillDir = await writeSkillFixture(seed.companyId);
+      const res = await agentCall(seed).post(`/api/companies/${seed.companyId}/skills/import`).send({ source: skillDir });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+    });
+
+    it("lets a cto or ceo agent with empty permissions and no grant import a skill (role default)", async () => {
+      for (const role of ["cto", "ceo"]) {
+        const seed = await seedGrantedAgentWithResponsibleUser({ role, permissions: {}, grant: false });
+        const skillDir = await writeSkillFixture(seed.companyId);
+        const res = await agentCall(seed).post(`/api/companies/${seed.companyId}/skills/import`).send({ source: skillDir });
+        expect(res.status, `${role}: ${JSON.stringify(res.body)}`).toBe(201);
+      }
+    });
+
+    it("lets an engineer with a skills:create grant import even when canCreateSkills=false", async () => {
+      const seed = await seedGrantedAgentWithResponsibleUser({ role: "engineer", permissions: { canCreateSkills: false }, grant: true });
+      const skillDir = await writeSkillFixture(seed.companyId);
+      const res = await agentCall(seed).post(`/api/companies/${seed.companyId}/skills/import`).send({ source: skillDir });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
     });
   });
 });

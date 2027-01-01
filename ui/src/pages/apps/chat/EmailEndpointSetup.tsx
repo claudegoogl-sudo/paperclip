@@ -263,7 +263,7 @@ function EmailEndpointSetupForm({ companyId }: { companyId: string }) {
     mutationFn: () => agentsApi.updatePermissions(agentId, {
       ...permissions,
       canCreateAgents: permissions.canCreateAgents ?? false,
-      canCreateSkills: permissions.canCreateSkills ?? true,
+      canCreateSkills: permissions.canCreateSkills ?? false,
       canAssignTasks: agentDetail.data?.access?.canAssignTasks ?? false,
     }, companyId),
     onSuccess: () => {
