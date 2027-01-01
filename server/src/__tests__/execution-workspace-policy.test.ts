@@ -27,6 +27,21 @@ describe("execution workspace policy helpers", () => {
     expect(parseIssueAssigneeAdapterOverrides({ adapterConfig: { homeMode: "preconfigured", model: "task-model" } }))
       .toEqual({ adapterConfig: { model: "task-model" }, useProjectWorkspace: null });
   });
+  it("keeps only allow-listed task override keys and boolean chrome from stored rows", () => {
+    const allowed = {
+      model: "m", thinking: "high", effort: "high", modelReasoningEffort: "high", reasoningEffort: "high", variant: "high",
+      chrome: true, fastMode: true,
+    };
+    expect(parseIssueAssigneeAdapterOverrides({
+      adapterConfig: { ...allowed, command: "c", env: { A: "b" }, workspaceStrategy: { type: "project_primary" } },
+    })).toEqual({ adapterConfig: allowed, useProjectWorkspace: null });
+    expect(parseIssueAssigneeAdapterOverrides({ adapterConfig: { command: "c" } })).toBeNull();
+    expect(parseIssueAssigneeAdapterOverrides({
+      adapterConfig: { model: "--flag", effort: 3, chrome: "yes", fastMode: "true" },
+      useProjectWorkspace: false,
+    })).toEqual({ adapterConfig: null, useProjectWorkspace: false });
+  });
+
   it("defaults new issue settings from enabled project policy", () => {
     expect(
       defaultIssueExecutionWorkspaceSettingsForProject({

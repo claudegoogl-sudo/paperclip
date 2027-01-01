@@ -5909,6 +5909,47 @@ describe("company portability", () => {
     expect(routineSvc.createTrigger).not.toHaveBeenCalled();
   });
 
+  it("refuses task adapter overrides on an import by an agent actor", async () => {
+    const portability = companyPortabilityService({} as any);
+
+    await expect(portability.importBundle({
+      source: {
+        type: "inline",
+        files: {
+          "COMPANY.md": "---\nname: Import\nincludes:\n  - agents/ceo/AGENTS.md\n  - projects/app/PROJECT.md\n  - tasks/review/TASK.md\n---\n",
+          "agents/ceo/AGENTS.md": "---\nname: CEO\nslug: ceo\nrole: ceo\n---\n\nLead.",
+          "projects/app/PROJECT.md": "---\nname: App\nslug: app\n---\n\n# App\n",
+          "tasks/review/TASK.md": "---\nname: Review\nslug: review\nproject: app\nassignee: ceo\nrecurring: true\n---\n\nReview.",
+          ".paperclip.yaml": [
+            "schema: paperclip/v1",
+            "tasks:",
+            "  review:",
+            "    assigneeAdapterOverrides:",
+            "      adapterConfig:",
+            "        command: task-command",
+            "",
+          ].join("\n"),
+        },
+      },
+      include: {
+        company: false,
+        agents: true,
+        projects: true,
+        issues: true,
+      },
+      target: {
+        mode: "existing_company",
+        companyId: "company-1",
+      },
+      collisionStrategy: "rename",
+    }, "user-1", {
+      mode: "agent_safe",
+      sourceCompanyId: "company-1",
+    })).rejects.toThrow("Safe import does not allow task review assigneeAdapterOverrides.");
+
+    expect(issueSvc.importIssues).not.toHaveBeenCalled();
+  });
+
   it("imports new agents as active while preserving future hire approval settings", async () => {
     const portability = companyPortabilityService({} as any);
     const exported = await exportCompanyAndAgents(portability);

@@ -13,6 +13,7 @@ import {
   companyMemberships,
   createDb,
   heartbeatRuns,
+  instanceUserRoles,
   issueAccessGrants,
   issueComments,
   issueReferenceMentions,
@@ -96,6 +97,7 @@ describeEmbeddedPostgres("issue access grant and locked edge routes", { concurre
     await db.delete(agentApiKeys);
     await db.delete(agents);
     await db.delete(companyMemberships);
+    await db.delete(instanceUserRoles);
     await db.delete(authUsers);
     await db.delete(companies);
   });
@@ -393,6 +395,28 @@ describeEmbeddedPostgres("issue access grant and locked edge routes", { concurre
         }),
       }),
     ]);
+  }, 20_000);
+
+  it("gives a restricted board key no privacy management from the instance-admin role", async () => {
+    const fixture = await seedFixture();
+    await db.insert(instanceUserRoles).values({ userId: fixture.memberId, role: "instance_admin" });
+    const openProject = await db.insert(projects).values({
+      companyId: fixture.companyId,
+      name: "Open project",
+      status: "planned",
+    }).returning().then((rows) => rows[0]!);
+    const restrictedApp = await createApp(db, {
+      ...boardActor(fixture.companyId, fixture.memberId),
+      source: "board_key",
+      ignoreInstanceAdmin: true,
+    });
+
+    await request(restrictedApp).get(`/api/issues/${fixture.openIssue.id}/access-grants`).expect(403);
+    await request(restrictedApp)
+      .post(`/api/projects/${openProject.id}/access-members`)
+      .send({ subjectType: "user", subjectId: fixture.sharedUserId })
+      .expect(403);
+    expect(await db.select().from(projectAccessMembers)).toEqual([]);
   }, 20_000);
 
   it("auto-grants child-subtree access on assignment and keeps it sticky until revoke", async () => {

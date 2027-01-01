@@ -33,6 +33,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { buildHostServices } from "../services/plugin-host-services.js";
+import { withPluginInteractionOrigin } from "../services/plugin-interaction-context.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
 
@@ -269,17 +270,18 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
 
 
     const services = buildHostServices(db, "plugin-record-id", "paperclip.missions", createEventBusStub());
-    const issue = await services.issues.create({
-      companyId,
-      title: "Plugin child issue",
-      status: "todo",
-      assigneeAgentId: agentId,
-      billingCode: "mission:alpha",
-      originId: "mission-alpha",
-      blockedByIssueIds: [blockerIssueId],
-      actorAgentId: agentId,
-      actorRunId: originRunId,
-    });
+    const issue = await withPluginInteractionOrigin({ companyId, agentId, runId: originRunId }, () =>
+      services.issues.create({
+        companyId,
+        title: "Plugin child issue",
+        status: "todo",
+        assigneeAgentId: agentId,
+        billingCode: "mission:alpha",
+        originId: "mission-alpha",
+        blockedByIssueIds: [blockerIssueId],
+        actorAgentId: agentId,
+        actorRunId: originRunId,
+      }));
 
     const [stored] = await db.select().from(issues).where(eq(issues.id, issue.id));
     expect(stored?.originKind).toBe("plugin:paperclip.missions");
@@ -659,12 +661,13 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
 
     const services = buildHostServices(db, "plugin-record-id", "paperclip.missions", createEventBusStub());
     await expect(
-      services.issues.assertCheckoutOwner({
-        issueId,
-        companyId,
-        actorAgentId: agentId,
-        actorRunId: runId,
-      }),
+      withPluginInteractionOrigin({ companyId, agentId, runId }, () =>
+        services.issues.assertCheckoutOwner({
+          issueId,
+          companyId,
+          actorAgentId: agentId,
+          actorRunId: runId,
+        })),
     ).resolves.toMatchObject({
       issueId,
       status: "in_progress",

@@ -2664,6 +2664,7 @@ export function heartbeatService(
         issueContext && issueContext.assigneeAgentId === agent.id
           ? parseIssueAssigneeAdapterOverrides(
               issueContext.assigneeAdapterOverrides,
+              issueContext.id,
             )
           : null;
       const experimentalInstanceSettings =

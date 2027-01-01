@@ -78,7 +78,9 @@ export interface ClaudeLoginContext {
 export interface UpdateAgentOptions {
   responsibleUserId?: string | null;
   expectedConfigurationRevision?: string;
-  expectedConfiguration?: Pick<AgentConfigurationRecord, "adapterType" | "adapterConfig" | "runtimeConfig" | "defaultEnvironmentId">;
+  /** The write fails with a conflict when a named field differs from the stored value. */
+  expectedConfiguration?: Partial<Pick<AgentConfigurationRecord,
+    "adapterType" | "adapterConfig" | "runtimeConfig" | "defaultEnvironmentId" | "name" | "role" | "title" | "capabilities">>;
   recordRevision?: RevisionMetadata;
   allowBuiltInAgentMetadata?: boolean;
   allowPendingApprovalConfigUpdate?: boolean;

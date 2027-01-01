@@ -19,6 +19,7 @@ import {
   createToken,
   containsRedactedMarker,
   configPatchFromSnapshot,
+  type AgentConfigurationRecord,
 } from "../lib/agent-records.js";
 import { createAgentLifecycle } from "./agent-lifecycle.js";
 
@@ -116,6 +117,10 @@ export function agentService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
       id: string,
       revisionId: string,
       actor: { agentId?: string | null; userId?: string | null },
+      options: {
+        /** Reject the write with a conflict if the stored profile differs. */
+        expectedProfile?: Pick<AgentConfigurationRecord, "name" | "role" | "title" | "capabilities">;
+      } = {},
     ) => {
       const revision = await db
         .select()
@@ -128,7 +133,14 @@ export function agentService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
       }
 
       const patch = configPatchFromSnapshot(revision.afterConfig);
+      const { expectedProfile } = options;
       return updateAgent(id, patch, {
+        ...(expectedProfile ? { expectedConfiguration: {
+          name: expectedProfile.name,
+          role: expectedProfile.role,
+          title: expectedProfile.title,
+          capabilities: expectedProfile.capabilities,
+        } } : {}),
         recordRevision: {
           createdByAgentId: actor.agentId ?? null,
           createdByUserId: actor.userId ?? null,

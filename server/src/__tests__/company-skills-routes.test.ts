@@ -895,7 +895,7 @@ describe("company skill mutation permissions", () => {
       action: "skill_config:update",
       resource: { type: "company", companyId: "company-1" },
     }));
-    expect(mockAccessService.canUser).not.toHaveBeenCalledWith("company-1", "board-user", "agents:create");
+    expect(mockAccessService.canUser).not.toHaveBeenCalledWith("company-1", expect.objectContaining({ userId: "board-user" }), "agents:create");
     expect(mockCompanySkillService.createLocalSkill).toHaveBeenCalled();
     expect(mockCompanySkillService.importFromSource).toHaveBeenCalled();
     expect(mockCompanySkillService.installFromCatalog).toHaveBeenCalled();
@@ -917,7 +917,7 @@ describe("company skill mutation permissions", () => {
       action: "skill_config:update",
       resource: { type: "company", companyId: "company-1" },
     }));
-    expect(mockAccessService.canUser).not.toHaveBeenCalledWith("company-1", "board-user", "agents:create");
+    expect(mockAccessService.canUser).not.toHaveBeenCalledWith("company-1", expect.objectContaining({ userId: "board-user" }), "agents:create");
     expect(mockCompanySkillService.importFromSource).toHaveBeenCalled();
   });
 

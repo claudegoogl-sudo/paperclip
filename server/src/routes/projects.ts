@@ -14,7 +14,7 @@ import { normalizeProjectRepositoryUrl, resolveProjectRepositorySelection } from
 import { toolAccessService } from "../services/tool-access.js";
 import { Router, type Request, type Response } from "express";
 import type { Db } from "@paperclipai/db";
-import { agents, authUsers, companyMemberships, instanceUserRoles, projectAccessMembers } from "@paperclipai/db";
+import { agents, authUsers, companyMemberships, projectAccessMembers } from "@paperclipai/db";
 import { inArray } from "drizzle-orm";
 import {
   addProjectAccessMemberSchema,
@@ -193,9 +193,6 @@ export function projectRoutes(db: Db) {
     if (actor.type === "board" && actor.userId) {
       if (actor.source === "local_implicit" || actor.isInstanceAdmin) return true;
       if (actor.userId === project.privacyOwnerUserId || actor.userId === project.personalOwnerUserId) return true;
-      const instanceAdmin = actor.source !== "cloud_tenant" && await db.select({ id: instanceUserRoles.id }).from(instanceUserRoles)
-        .where(and(eq(instanceUserRoles.userId, actor.userId), eq(instanceUserRoles.role, "instance_admin"))).limit(1).then(rows => rows.length > 0);
-      if (instanceAdmin) return true;
       const membership = await db.select({ role: companyMemberships.membershipRole }).from(companyMemberships)
         .where(and(eq(companyMemberships.companyId, project.companyId), eq(companyMemberships.principalType, "user"),
           eq(companyMemberships.principalId, actor.userId), eq(companyMemberships.status, "active"))).limit(1);

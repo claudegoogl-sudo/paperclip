@@ -79,6 +79,8 @@ export type EmailActor = {
   agentId?: string;
   runId?: string;
   localImplicit?: boolean;
+  /** Set for a restricted board key: the user's instance-admin role must not apply. */
+  ignoreInstanceAdmin?: boolean;
 };
 type Endpoint = typeof chatEndpoints.$inferSelect;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -522,7 +524,7 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
             eq(instanceUserRoles.role, "instance_admin"),
           ),
         );
-      if (!membership || (membership.membershipRole === "viewer" && !admin))
+      if (!membership || (membership.membershipRole === "viewer" && (!admin || actor.ignoreInstanceAdmin)))
         throw forbidden("Board user no longer has company write access");
     }
     if (!actor.userId && !actor.agentId)

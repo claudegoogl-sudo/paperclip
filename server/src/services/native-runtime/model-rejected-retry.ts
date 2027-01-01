@@ -47,7 +47,7 @@ export async function rejectedModelRetryRefusal(db: Pick<Db, "select">, input: {
     eq(heartbeatRuns.errorCode, "native_provider_model_rejected")));
   const rejectedModel = modelOf({ model: failed?.rejectedModel });
   if (!rejectedModel) return null;
-  const overrideConfig = issue?.assigneeAgentId === agent.id ? parseIssueAssigneeAdapterOverrides(issue.assigneeAdapterOverrides)?.adapterConfig ?? null : null;
+  const overrideConfig = issue?.assigneeAgentId === agent.id ? parseIssueAssigneeAdapterOverrides(issue.assigneeAdapterOverrides, issue.id)?.adapterConfig ?? null : null;
   const override = modelOf(overrideConfig);
   const configured = effectiveModel(record(agent.adapterConfig), record(overrideConfig), agent.companyId);
   if (configured !== rejectedModel) return null;

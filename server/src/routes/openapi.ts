@@ -1525,6 +1525,8 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "GET /api/agents/{id}/runtime-state",
   "POST /api/agents/{id}/runtime-state/reset-session",
   "GET /api/agents/{id}/task-sessions",
+  // The onboarding seed is board-only (assertBoard in routes/onboarding-seed.ts).
+  "POST /api/companies/{companyId}/onboarding-seed",
   // Budget changes are board-only (assertBoard in routes/costs.ts).
   "POST /api/companies/{companyId}/budgets/policies",
   "POST /api/companies/{companyId}/budget-incidents/{incidentId}/resolve",

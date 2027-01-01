@@ -44,7 +44,7 @@ export function companySkillPolicyRoutes(db: Db) {
     assertSkillPolicyCompanyAccess(req, companyId);
     if (req.actor.type === "board") {
       if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) return;
-      if (await access.canUser(companyId, req.actor.userId, "users:manage_permissions")) return;
+      if (await access.canUser(companyId, req.actor, "users:manage_permissions")) return;
     } else if (
       req.actor.type === "agent"
       && req.actor.agentId
