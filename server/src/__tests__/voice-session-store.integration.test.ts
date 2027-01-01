@@ -2204,12 +2204,13 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     } finally { await chat.shutdown(); }
   });
 
+  const sessionActor = (userId: string) => ({ type: "board" as const, source: "session" as const, userId });
   async function phoneToolFixture() {
     const f = await nativeServiceFixture();
     await instanceSettingsService(db).updateExperimental({ enableChatConnectors: true });
     const [endpoint] = await db.select().from(chatEndpoints).where(eq(chatEndpoints.id, f.endpointId));
     await db.insert(principalPermissionGrants).values({companyId: f.companyId, principalType: "user", principalId: f.callerId, permissionKey: "agents:configure"});
-    await db.transaction(tx => syncSpekoVoiceTools(tx, endpoint, f.callerId));
+    await db.transaction(tx => syncSpekoVoiceTools(tx, endpoint, sessionActor(f.callerId)));
     await f.service.saveCallbackPreference(f.companyId, f.endpointId, f.request.caller, { phoneNumber: "+12015551234", enabled: true });
     const runId = randomUUID();
     await db.insert(heartbeatRuns).values({ id: runId, companyId: f.companyId, agentId: f.agentId, status: "running", contextSnapshot: { issueId: f.issueId } });
@@ -2224,10 +2225,10 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     for (const enabled of [false, true]) await f.service.saveCallbackPreference(f.companyId, f.endpointId, f.request.caller, {phoneNumber: "+12015551234", enabled});
     expect(await db.select().from(toolConnectionInstalls).where(eq(toolConnectionInstalls.connectionId, f.connectionId))).toHaveLength(0);
     expect(await db.select().from(toolProfileBindings).where(eq(toolProfileBindings.targetId, f.agentId))).toHaveLength(0);
-    await expect(db.transaction(tx => syncSpekoVoiceTools(tx, endpoint, f.callerId))).rejects.toMatchObject({status: 403});
+    await expect(db.transaction(tx => syncSpekoVoiceTools(tx, endpoint, sessionActor(f.callerId)))).rejects.toMatchObject({status: 403});
     expect(await db.select().from(toolConnectionInstalls).where(eq(toolConnectionInstalls.connectionId, f.connectionId))).toHaveLength(0);
     await db.insert(principalPermissionGrants).values({companyId: f.companyId, principalType: "user", principalId: f.callerId, permissionKey: "agents:configure"});
-    await db.transaction(tx => syncSpekoVoiceTools(tx, endpoint, f.callerId));
+    await db.transaction(tx => syncSpekoVoiceTools(tx, endpoint, sessionActor(f.callerId)));
     expect(await db.select().from(toolConnectionInstalls).where(eq(toolConnectionInstalls.connectionId, f.connectionId))).toHaveLength(1);
   });
   it("delivers Speko guidance to existing agents only while the connection remains assigned and enabled", async () => {
@@ -2344,7 +2345,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
 
     // Refresh via owner sync restores the message schema; credentials inside message are redacted before egress.
     const [endpoint] = await db.select().from(chatEndpoints).where(eq(chatEndpoints.id, f.endpointId));
-    await db.transaction(tx => syncSpekoVoiceTools(tx, endpoint!, f.callerId, true));
+    await db.transaction(tx => syncSpekoVoiceTools(tx, endpoint!, sessionActor(f.callerId), true));
     await executeSpekoVoiceTool(db, f.gatewaySession, f.endpointId, { message: "Deploy ready. Do not leak sk-ant-api03-1234567890abcdef1234567890abcdef!" }, randomUUID());
     const sent = f.transport.createPhoneSession.mock.calls[0]![0] as unknown as { firstMessage?: string; systemPrompt: string };
     expect(sent.firstMessage).not.toContain("sk-ant-api03");

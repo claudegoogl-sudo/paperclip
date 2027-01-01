@@ -3476,7 +3476,6 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
     get slackRegistration() { return slackRegistration; },
     get githubWizard() { return githubWizard; },
     get nativeBotIdentityClaimBarrier() { return options.nativeBotIdentityClaimBarrier; },
-    get allowLocalVoiceBoard() { return options.allowLocalVoiceBoard; },
   });
   const { slackRegistration, verifySlackRequestUrl, sendSlackTestMessage } = createSlackSetupServices(db, {
     endpointRecord, ensurePrincipal, withCredentialMutationLease, resolveCredentials,

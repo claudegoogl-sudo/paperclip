@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { forbidden, HttpError } from "../../errors.js";
-import { authorizationService } from "../authorization.js";
+import { authorizationService, type AuthorizationActor } from "../authorization.js";
+import { responsibleConnectionUser } from "../connection-management.js";
 import { captureRunIdentity } from "../run-identity.js";
 import { boundRunIssueId } from "../run-task-binding.js";
 import { chatVoiceCallbacks, instanceUserRoles, companyMemberships } from "@paperclipai/db";
@@ -93,15 +94,16 @@ import type {
 export async function syncSpekoVoiceTools(
   tx: Parameters<Parameters<Db["transaction"]>[0]>[0],
   endpoint: typeof chatEndpoints.$inferSelect,
-  userId: string,
+  actor: AuthorizationActor,
   enabled = true,
-  allowLocalBoard = false,
 ) {
-  const [admin] = await tx.select({id: instanceUserRoles.id}).from(instanceUserRoles)
-    .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")));
+  const userId = responsibleConnectionUser(actor);
+  if (!userId) throw forbidden("An authenticated connection owner is required to install phone tools");
+  // Decide on the request actor, never on the user id: a restricted board key
+  // has less authority than its user.
   const decision = await authorizationService(tx).decide({
-    actor: {type: "board", userId, source: allowLocalBoard && userId === "local-board" ? "local_implicit" : "session", isInstanceAdmin: Boolean(admin)},
-    action: "agent_config:update", resource: {type: "agent", companyId: endpoint.companyId, agentId: endpoint.assignedAgentId},
+    actor, action: "agent_config:update",
+    resource: {type: "agent", companyId: endpoint.companyId, agentId: endpoint.assignedAgentId},
   });
   if (!decision.allowed) throw forbidden("Editing this agent is required to install Speko phone tools");
   const [connection] = await tx
