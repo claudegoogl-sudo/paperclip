@@ -28,13 +28,13 @@ that request. Shutdown cancels local timers; restart reconstructs durable work.
 ## Temporary refusals
 
 A scheduled tick can find that the wake is not allowed now. The monitor stays
-scheduled when the refusal ends by itself or by an operator action on the agent
-or budget:
+scheduled when the refusal ends by itself or by an operator action on the agent,
+project, company, or budget:
 
 | Refusal | `issue.monitor_deferred` reason |
 | --- | --- |
 | The agent is `paused` or `pending_approval` | `agent_not_invokable` |
-| The budget gate refuses (company, agent, or project scope) | `budget_blocked` |
+| The invocation gate refuses: a budget stop, or a paused company or project | `invocation_blocked` |
 
 The scheduler releases its claim and tries again with a backoff from 30 seconds
 to 60 minutes. The attempt count does not change. After the block ends, the next
@@ -43,7 +43,9 @@ try queues the wake, so the wake can be up to 60 minutes late.
 Other client errors, for example a `terminated` agent or an invalid reporting
 chain, still clear the monitor with `dispatch_skipped` and record
 `issue.monitor_skipped`. The manual "Check now" action and the `timeoutAt` and
-`maxAttempts` limits did not change.
+`maxAttempts` limits did not change. If `timeoutAt` passes during a block, the
+`wake_owner` recovery wake fails and is tried again with the same backoff. The
+activity log then shows `issue.monitor_dispatch_failed` until the block ends.
 
 This differs from upstream Paperclip, which also clears the monitor for a paused
 agent. Keep this behavior in upstream syncs.

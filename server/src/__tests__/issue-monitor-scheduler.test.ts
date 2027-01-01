@@ -23,6 +23,7 @@ import {
   issueRecoveryActions,
   issueDocuments,
   issues,
+  projects,
   workspaceRuntimeServices,
 } from "@paperclipai/db";
 import {
@@ -137,6 +138,7 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
     await db.delete(workspaceRuntimeServices);
     await db.delete(issues);
     await db.delete(costEvents);
+    await db.delete(projects);
     await db.delete(budgetIncidents);
     await db.delete(budgetPolicies);
     await db.delete(heartbeatRuns);
@@ -836,6 +838,13 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
     });
   }
 
+  async function pauseIssueProject(companyId: string, issueId: string) {
+    const [project] = await db.insert(projects)
+      .values({ companyId, name: "Paused project", pauseReason: "manual", pausedAt: new Date() })
+      .returning();
+    await db.update(issues).set({ projectId: project.id }).where(eq(issues.id, issueId));
+  }
+
   async function expectMonitorKept(issueId: string, nextCheckAt: Date, reason: string) {
     const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
     expect(issue).toMatchObject({ monitorNextCheckAt: nextCheckAt, monitorWakeRequestedAt: null, monitorAttemptCount: 0 });
@@ -847,18 +856,20 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
   }
 
   it.each([
-    { name: "the agent is paused", agentStatus: "paused", budget: false, reason: "agent_not_invokable" },
-    { name: "the agent waits for approval", agentStatus: "pending_approval", budget: false, reason: "agent_not_invokable" },
-    { name: "the budget paused the agent", agentStatus: "paused", budget: true, reason: "budget_blocked" },
-    { name: "the budget hard stop is reached", agentStatus: "active", budget: true, reason: "budget_blocked" },
-  ] as const)("keeps a due monitor while $name and dispatches once afterwards", async ({ agentStatus, budget, reason }) => {
+    { name: "the agent is paused", agentStatus: "paused", block: null, reason: "agent_not_invokable" },
+    { name: "the agent waits for approval", agentStatus: "pending_approval", block: null, reason: "agent_not_invokable" },
+    { name: "the budget paused the agent", agentStatus: "paused", block: "budget", reason: "invocation_blocked" },
+    { name: "the budget hard stop is reached", agentStatus: "active", block: "budget", reason: "invocation_blocked" },
+    { name: "the project is paused", agentStatus: "active", block: "project", reason: "invocation_blocked" },
+  ] as const)("keeps a due monitor while $name and dispatches once afterwards", async ({ agentStatus, block, reason }) => {
     const { issueId, agentId, companyId, nextCheckAt } = await seedFixture({ agentStatus });
-    if (budget) {
+    if (block === "budget") {
       await reachAgentBudget(companyId, agentId);
       if (agentStatus === "paused") {
         await db.update(agents).set({ pauseReason: "budget", pausedAt: new Date() }).where(eq(agents.id, agentId));
       }
     }
+    if (block === "project") await pauseIssueProject(companyId, issueId);
     const heartbeat = heartbeatService(db);
     const tickAt = new Date("2026-04-11T12:31:00.000Z");
     const monitorRuns = () => db.select().from(heartbeatRuns).where(and(
@@ -871,7 +882,9 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
     expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId))).toHaveLength(0);
 
     // The block ends, but the backoff still holds this tick.
+    await db.delete(budgetIncidents).where(eq(budgetIncidents.companyId, companyId));
     await db.delete(budgetPolicies).where(eq(budgetPolicies.scopeId, agentId));
+    await db.update(projects).set({ pauseReason: null, pausedAt: null }).where(eq(projects.companyId, companyId));
     await db.update(agents).set({ status: "active", pauseReason: null, pausedAt: null }).where(eq(agents.id, agentId));
     await heartbeat.tickTimers(new Date(tickAt.getTime() + 10_000));
     expect(await monitorRuns()).toHaveLength(0);

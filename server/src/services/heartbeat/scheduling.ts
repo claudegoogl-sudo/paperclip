@@ -140,9 +140,10 @@ const TEMPORARY_AGENT_BLOCKS = ["paused", "pending_approval"];
 function temporaryMonitorRefusalReason(err: HttpError) {
   const details = parseObject(err.details);
   if (TEMPORARY_AGENT_BLOCKS.includes(String(details.reason))) return "agent_not_invokable";
-  // Only the invocation budget gate refuses with a budget scope.
+  // Only the invocation gate refuses with a scope: a budget stop, or a paused
+  // company or project.
   if (["company", "agent", "project"].includes(String(details.scopeType)) && readNonEmptyString(details.scopeId)) {
-    return "budget_blocked";
+    return "invocation_blocked";
   }
   return null;
 }
