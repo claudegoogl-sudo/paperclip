@@ -10,6 +10,8 @@ const repoRoot = fileURLToPath(new URL("../../../../..", import.meta.url));
 const fixture = path.join(repoRoot, "scripts/mcp-fixtures/servers/acp-echo-agent.mjs");
 const roots: string[] = [];
 const now = new Date("2026-07-15T20:00:00.000Z");
+// Cases that start the echo agent process need more than the 5 s default on a loaded host.
+const AGENT_PROCESS_TIMEOUT_MS = 30_000;
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
@@ -69,7 +71,7 @@ it.each([
   });
   expect(JSON.stringify(result)).not.toContain(title);
   expect(logs).not.toContain(title);
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
 
 it("classifies quota without a reset time for the existing recovery backoff", async () => {
   const title = "You've hit your usage limit. Visit https://example.invalid/usage for account details.";
@@ -78,7 +80,7 @@ it("classifies quota without a reset time for the existing recovery backoff", as
   expect(result.retryNotBefore).toBeUndefined();
   expect(JSON.stringify(result)).not.toContain(title);
   expect(logs).not.toContain(title);
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
 
 it.each([
   ["Context window limit exceeded", "limit"],
@@ -97,7 +99,7 @@ it.each([
   expect(result.retryNotBefore).toBeUndefined();
   expect(JSON.stringify(result)).not.toContain(title);
   expect(logs).not.toContain(title);
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
 
 it("does not infer quota from the historical generic terminal-limit error", () => {
   expect(classifyCodexTerminalSessionFailure({
@@ -186,7 +188,7 @@ it("requires sign-in for a typed Codex credential rejection instead of a turn fa
     resultJson: { terminalSessionFailure: { category: "access" } },
   });
   expect(result.errorFamily).toBeUndefined();
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
 
 it("arms the bounded transient retry for a typed Codex model capacity failure", async () => {
   const title = "Selected model is at capacity. Please try a different model.";
@@ -198,4 +200,4 @@ it("arms the bounded transient retry for a typed Codex model capacity failure", 
     resultJson: { errorFamily: "transient_upstream", terminalSessionFailure: { category: "service" } },
   });
   expect(result.retryNotBefore).toBeUndefined();
-});
+}, AGENT_PROCESS_TIMEOUT_MS);
