@@ -151,13 +151,13 @@ export function decisionService(db: Db, options: DecisionServiceOptions) {
     return { run, issueId };
   }
 
-  async function recoveryActor(companyId: string, userId: string): Promise<AuthorizationActor> {
+  async function recoveryActor(companyId: string, userId: string, ignoreInstanceAdmin: boolean): Promise<AuthorizationActor> {
     const membership = await db.select({ companyId: companyMemberships.companyId, membershipRole: companyMemberships.membershipRole,
       status: companyMemberships.status }).from(companyMemberships).where(and(eq(companyMemberships.companyId, companyId),
       eq(companyMemberships.principalType, "user"), eq(companyMemberships.principalId, userId), eq(companyMemberships.status, "active")))
       .then((rows) => rows[0] ?? null);
     if (!membership) return { type: "none", source: "none" };
-    return { type: "board", userId, companyIds: [companyId], memberships: [membership], source: "session" };
+    return { type: "board", userId, companyIds: [companyId], memberships: [membership], source: "session", ignoreInstanceAdmin };
   }
 
   async function collectDescendantIds(companyId: string, rootId: string, dbOrTx: Db) {
@@ -595,7 +595,8 @@ export function decisionService(db: Db, options: DecisionServiceOptions) {
       }
       // Recovery derives authority from the current claim inside the shared flight.
       const actor = userActor ?? (current.decidedByUserId
-        ? await recoveryActor(current.companyId, current.decidedByUserId)
+        ? await recoveryActor(current.companyId, current.decidedByUserId,
+          (current.metadata as Record<string, unknown>).decidedIgnoringInstanceAdmin === true)
         : { type: "none" as const, source: "none" as const });
       return { outcome: await executeDecisionEffects(current, actor), resumed: true };
     })().finally(() => { executing.delete(id); });
@@ -729,6 +730,10 @@ export function decisionService(db: Db, options: DecisionServiceOptions) {
     const [claimed] = await writeDecisionChange(db, async tx => tx.update(decisions).set({ status: "decided", executionStatus: "running", chosenOptionId: input.optionId, inputValues: values,
       decidedByUserId: input.decidedByUserId, decidedAt: new Date(), updatedAt: new Date(), metadata: { ...metadata,
         decideIdempotencyKey: input.idempotencyKey ?? null,
+        // Recovery must not give more than this request had. A restricted key, a cloud
+        // tenant and an MCP grant never read the instance-admin role table.
+        ...(input.userActor.ignoreInstanceAdmin || input.userActor.source === "cloud_tenant" || input.userActor.source === "mcp_oauth"
+          ? { decidedIgnoringInstanceAdmin: true } : {}),
         ...(current.continuationPolicy === "wake_origin_agent" ? { continuationPending: true } : {}),
         ...(input.dismissed ? { dismissed: true, dismissReason: input.dismissReason ?? null } : {}) } })
       .where(and(eq(decisions.id, current.id), eq(decisions.status, "open"))).returning(), { companyId: current.companyId, sourceId: current.id });
