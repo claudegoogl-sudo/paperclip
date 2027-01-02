@@ -347,6 +347,7 @@ import {
 import {
   assertNoAgentHostWorkspaceCommandMutation,
   assertNonBoardTaskAdapterOverridesAllowed,
+  assertNonBoardTaskWorkspaceSettingsAllowed,
   collectIssueWorkspaceCommandPaths,
 } from "./workspace-command-authz.js";
 import { shouldWakeAssigneeOnCheckout } from "./issues-checkout-wakeup.js";
@@ -13884,6 +13885,7 @@ export function issueRoutes(
         collectIssueWorkspaceCommandPaths(req.body),
       );
       assertNonBoardTaskAdapterOverridesAllowed(req, req.body.assigneeAdapterOverrides);
+      assertNonBoardTaskWorkspaceSettingsAllowed(req, req.body.executionWorkspaceSettings);
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
         req,
@@ -14504,6 +14506,7 @@ export function issueRoutes(
         collectIssueWorkspaceCommandPaths(req.body),
       );
       assertNonBoardTaskAdapterOverridesAllowed(req, req.body.assigneeAdapterOverrides);
+      assertNonBoardTaskWorkspaceSettingsAllowed(req, req.body.executionWorkspaceSettings);
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
         req,
@@ -14834,6 +14837,7 @@ export function issueRoutes(
           collectIssueWorkspaceCommandPaths(childBody),
         );
         assertNonBoardTaskAdapterOverridesAllowed(req, childBody.assigneeAdapterOverrides);
+        assertNonBoardTaskWorkspaceSettingsAllowed(req, childBody.executionWorkspaceSettings);
         if (childBody.assigneeAgentId || childBody.assigneeUserId) {
           await assertCanAssignTasks(req, sourceIssue.companyId, {
             projectId: childBody.projectId ?? sourceIssue.projectId ?? null,
@@ -15692,6 +15696,7 @@ export function issueRoutes(
         collectIssueWorkspaceCommandPaths(req.body),
       );
       assertNonBoardTaskAdapterOverridesAllowed(req, req.body.assigneeAdapterOverrides);
+      assertNonBoardTaskWorkspaceSettingsAllowed(req, req.body.executionWorkspaceSettings);
 
       if (req.actor.type === "agent" && req.body.onBehalfOfUserId != null) {
         await auditAgentIssueCommentAttributionSpoof({

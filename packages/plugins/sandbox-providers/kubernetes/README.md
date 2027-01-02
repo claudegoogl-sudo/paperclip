@@ -79,7 +79,7 @@ Full JSON Schema in `src/manifest.ts`.
 
 ### Task-scoped egress grants
 
-Keep provider-level egress defaults narrow, then grant only the destinations a task needs through its execution workspace settings:
+Keep provider-level egress defaults narrow, then grant only the destinations a task needs through its execution workspace settings. Only a board user can set `networkEgress`; the server refuses it from agents and plugins:
 
 ```json
 {
