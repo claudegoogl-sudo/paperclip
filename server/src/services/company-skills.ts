@@ -12,6 +12,7 @@ import { measureRunPhase } from "./execution-preparation-timing.js";
 import { verifyExistingBundledSkillRelease } from "./bundled-skill-release-validation.js";
 import { retainProjectSkillAccess, skillAccessService } from "./skill-access.js";
 import { assertLocalImportOutsideSkillPackageCache } from "./skill-local-import-boundary.js";
+import { workspaceRootPolicy } from "./workspace-root-policy.js";
 import type { AuthorizationActor } from "./authorization.js";
 import { updateAgentConfigurationInTransaction } from "./agent-configuration-transaction.js";
 import { logger } from "../middleware/logger.js";
@@ -3045,17 +3046,21 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     }
     await assertLocalImportOutsideSkillPackageCache(sourceRealPath, resolveManagedSkillsRoot(companyId));
     const projectRows = await projects.list(companyId);
-    const configuredRoots = [
-      resolveManagedSkillsRoot(companyId),
+    const workspaceRoots = [
       ...projectRows.flatMap((project) => project.workspaces.map((workspace) => workspace.cwd)),
       // Include server-derived managed-checkout dirs for projects with no registered workspace cwd.
       // Uses managedFolder (not effectiveLocalFolder) to stay server-controlled; user-registered
       // localFolder paths are already covered by workspaces[].cwd above.
       ...projectRows.map((project) => project.codebase.managedFolder),
     ].filter((root): root is string => typeof root === "string" && root.trim().length > 0);
-    const approvedRoots = (await Promise.all(
-      configuredRoots.map((root) => fs.realpath(path.resolve(root)).catch(() => null)),
-    )).filter((root): root is string => Boolean(root));
+    const rootPolicy = workspaceRootPolicy(db);
+    const approvedRoots = (await Promise.all([
+      fs.realpath(path.resolve(resolveManagedSkillsRoot(companyId))).catch(() => null),
+      ...workspaceRoots.map(async (root) => {
+        const real = await fs.realpath(path.resolve(root)).catch(() => null);
+        return real && await rootPolicy.isAllowed(real, companyId) ? real : null;
+      }),
+    ])).filter((root): root is string => Boolean(root));
     const allowed = approvedRoots.some(
       (root) => sourceRealPath === root || sourceRealPath.startsWith(`${root}${path.sep}`),
     );
@@ -5237,6 +5242,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     if (!normalizedPath) throw unprocessable("Project workspace path is invalid.");
     const workspaceRoot = await fs.realpath(path.resolve(workspaceCwd)).catch(() => null);
     if (!workspaceRoot) throw unprocessable("Project workspace is not available locally.");
+    await workspaceRootPolicy(db).assertAllowed(workspaceRoot, companyId);
     const targetPath = await fs.realpath(path.resolve(workspaceRoot, normalizedPath)).catch(() => null);
     if (!targetPath) throw notFound("Project workspace folder not found");
     const relativeTarget = path.relative(workspaceRoot, targetPath);
@@ -5312,6 +5318,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     const rediscoveredSelections = new Set<string>();
     const scannedProjectIds = new Set<string>();
     let discovered = 0;
+    const rootPolicy = workspaceRootPolicy(db);
 
     for (const selection of input.selection ?? []) {
       const normalizedPath = normalizeProjectScanSelectionPath(selection.path);
@@ -5379,6 +5386,17 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
             workspaceName: workspace.name,
             path: workspaceCwd,
             reason: trackWarning(`Skipped ${project.name} / ${workspace.name}: local workspace path is not available at ${workspaceCwd}.`),
+          });
+          continue;
+        }
+        if (!await rootPolicy.isAllowed(workspaceCwd, companyId)) {
+          skipped.push({
+            projectId: project.id,
+            projectName: project.name,
+            workspaceId: workspace.id,
+            workspaceName: workspace.name,
+            path: workspaceCwd,
+            reason: trackWarning(`Skipped ${project.name} / ${workspace.name}: this folder is not allowed as a workspace root.`),
           });
           continue;
         }

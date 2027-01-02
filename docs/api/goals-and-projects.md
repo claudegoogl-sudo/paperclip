@@ -118,7 +118,7 @@ value instead.
 
 ## Project Workspaces
 
-Workspaces link a project to a repository and directory:
+Workspaces link a project to a repository and directory. Some local folders cannot be a `cwd` and get `422`. See [Which folders can be a workspace root](/guides/board-operator/execution-workspaces-and-runtime-services#which-folders-can-be-a-workspace-root).
 
 ```
 POST /api/projects/{projectId}/workspaces

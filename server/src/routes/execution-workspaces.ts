@@ -63,6 +63,8 @@ import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { runExclusiveWorkspaceRuntimeControl } from "../services/workspace-operations.js";
 import { withExecutionWorkspaceLifecycleLock } from "../services/execution-workspace-lifecycle-lock.js";
 import { resolveManagedWorkspaceInstanceId } from "../services/managed-workspace-identity.js";
+import { assertWritableWorkspaceRoot } from "../services/workspace-root-policy.js";
+import { expandHomePrefix } from "../home-paths.js";
 import { isVerifiedWorktreeSeedManifest } from "../worktree-seed-manifest.js";
 import {
   issueWorkspaceLoginHandoff,
@@ -1205,6 +1207,12 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
         metadata: req.body.metadata,
       }),
     );
+    await assertWritableWorkspaceRoot(db, existing.companyId, req.body.cwd);
+    // A provider reference is an opaque id unless it is a local path, which is the root fallback.
+    const providerRef: unknown = req.body.providerRef;
+    if (typeof providerRef === "string" && path.isAbsolute(expandHomePrefix(providerRef.trim()))) {
+      await assertWritableWorkspaceRoot(db, existing.companyId, providerRef);
+    }
     const patch: Record<string, unknown> = {
       ...(req.body.name === undefined ? {} : { name: req.body.name }),
       ...(req.body.cwd === undefined ? {} : { cwd: req.body.cwd }),
