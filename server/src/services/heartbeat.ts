@@ -94,6 +94,7 @@ import {
   terminateHeartbeatRunProcess,
   providerResourceDispositionForTerminalRun,
   createHeartbeatRunControl,
+  stopRecordedRunProcess,
   type CancelRunOptions,
 } from "./heartbeat/run-control.js";
 export {
@@ -1193,6 +1194,8 @@ export function heartbeatService(
     activeRunExecutionPromises,
     cancelHeartbeatNativeRun,
     terminateHeartbeatRunProcess,
+    stopRecordedRunProcess,
+    stopCancelledRunProcess,
     setRunStatusIfRunning,
     mergeRunStopMetadataForAgent,
     setWakeupStatus,
@@ -1674,6 +1677,10 @@ export function heartbeatService(
 
   function cancelRunInternal(...args: Parameters<typeof runControl.cancelRunInternal>) {
     return runControl.cancelRunInternal(...args);
+  }
+
+  function stopCancelledRunProcess(...args: Parameters<typeof runControl.stopCancelledRunProcess>) {
+    return runControl.stopCancelledRunProcess(...args);
   }
 
   function resumeExecutionWaitComments(...args: Parameters<typeof runControl.resumeExecutionWaitComments>) {
@@ -3968,18 +3975,28 @@ export function heartbeatService(
             cancelRunInternal,
             enqueueWakeup,
             persistRunProcessMetadata: async (processRunId, meta) => {
-              if (!issueId || (executionTarget && executionTarget.kind !== "local")) {
-                return persistRunProcessMetadata(processRunId, meta);
+              const persisted = !issueId || (executionTarget && executionTarget.kind !== "local")
+                ? await persistRunProcessMetadata(processRunId, meta)
+                // Bind cleanup intent to this exact process generation in the
+                // same commit as its host-observed PID/group/start identity.
+                : await retryTransientRunWrite(() => db.transaction(async transaction => {
+                  const tx = transaction as unknown as Db;
+                  const saved = await persistHeartbeatRunProcessMetadata(tx, processRunId, meta);
+                  await recordLegacyCaseHandoffCleanupIntent(tx, { runId: processRunId, issueId,
+                    controllerBootId: legacyControllerBootId, scratch: runScratch });
+                  return saved;
+                }));
+              // A Stop that committed before this identity found no PID. Stop the
+              // group before the adapter gets control back: runChildProcess writes
+              // the prompt only after this callback resolves. Either this read or
+              // that Stop's own write returns both facts.
+              if (persisted?.status === "cancelled") await runControl.stopLateSpawnOfCancelledRun(processRunId);
+              // The same holds for a shutdown that already interrupted the run.
+              else if (persisted?.status === "interrupted" && persisted.errorCode === "server_shutdown_interrupted") {
+                await stopRecordedRunProcess(persisted)
+                  .catch((err) => logger.warn({ err, runId: processRunId }, "failed to stop a late process of an interrupted run"));
               }
-              // Bind cleanup intent to this exact process generation in the
-              // same commit as its host-observed PID/group/start identity.
-              return retryTransientRunWrite(() => db.transaction(async transaction => {
-                const tx = transaction as unknown as Db;
-                const persisted = await persistHeartbeatRunProcessMetadata(tx, processRunId, meta);
-                await recordLegacyCaseHandoffCleanupIntent(tx, { runId: processRunId, issueId,
-                  controllerBootId: legacyControllerBootId, scratch: runScratch });
-                return persisted;
-              }));
+              return persisted;
             },
             recordCurrentHeartbeatRunRuntimeProgress,
             dispatchPendingNativeStatusWakeups,
@@ -4590,6 +4607,9 @@ export function heartbeatService(
         // It is never retained beyond the active execution's cleanup.
         failedProcessCancellationSeen ||= failedProcessRunCancellations.has(run.id);
         failedProcessRunCancellations.delete(run.id);
+        // A settled Stop is retained until here, so completion can record the
+        // stopped run's usage and session.
+        processRunCancellationSettlements.delete(run.id);
         executionControl.finish();
         if (adapterExecutionControls.get(run.id) === executionControl) {
           adapterExecutionControls.delete(run.id);

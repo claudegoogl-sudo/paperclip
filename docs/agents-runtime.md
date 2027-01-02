@@ -104,6 +104,34 @@ For each heartbeat run you get:
 - token usage/cost when available from the adapter
 - full logs (stored outside core run rows, optimized for large output)
 
+## 5.1 How a Stop reaches the process
+
+Pause, task cancel, reassignment and a budget hard stop cancel the run. For a
+local run the server then stops the process:
+
+- If the server has a live handle for the process, it signals that handle.
+- If it has no handle (the adapter keeps its own process registry, for example
+  `prime_local`, or the server restarted), it signals the process group saved on
+  the run. It signals only a process of this host whose start time matches the
+  saved one, and never its own process group.
+- If the Stop arrives before the process is saved, the server stops the group
+  when the adapter reports it (`onSpawn`). An adapter must report every process
+  it spawns with `onSpawn`. Without that report the server cannot stop it.
+
+`resultJson.executionCancellation.state` is `acknowledged` only when the process
+group is proven gone. A periodic check tries the other cancelled runs again. It
+takes a run only when all of these are true:
+
+- it is a legacy run with a saved process or process group of this host,
+- it was cancelled less than 24 hours ago,
+- after a server restart, it was also created less than 7 days ago.
+
+It cannot retry a run without a saved process. A Stop that does not end the
+process logs `recorded run process is not confirmed stopped`, or
+`failed to stop the process of a cancelled run` when a database call failed. A
+Stop of a saved process that succeeds logs `cancelled run process is stopped`.
+
+
 In local/dev setups, full logs are stored on disk under the configured run-log path.
 
 ## 6. Live updates in the UI

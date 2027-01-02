@@ -117,11 +117,13 @@ import {
 } from "../services/server-shutdown-state.js";
 import {
   readHotRestartIntent,
+  readProcessStartedAt,
   resolveLegacyHotRestartIntentPath,
   resolveHotRestartReportPath,
   writeHotRestartIntent,
 } from "../services/hot-restart.ts";
 import { secretService } from "../services/secrets.ts";
+import { currentProcessSpaceHash } from "../services/controller-process-identity.js";
 import {
   SUCCESSFUL_RUN_HANDOFF_EXHAUSTED_NOTICE_BODY,
   SUCCESSFUL_RUN_HANDOFF_REQUIRED_NOTICE_BODY,
@@ -1519,6 +1521,33 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(runs.find((row) => row.id === runId)).toMatchObject({
       status: "running",
       errorCode: "process_detached",
+    });
+  });
+
+  // PLA-16026: fork.68/69 signalled the saved PID when a Stop had no live handle.
+  // The v2026.1019.1 sync dropped that call and `prime_local` runs went on after
+  // a pause or cancel. This test fails if a sync drops the fallback again.
+  it.skipIf(process.platform !== "linux")("cancel signals the saved process group of a run without a live handle", async () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+    cleanupPids.add(child.pid!);
+    const { runId } = await seedRunFixture({
+      adapterType: "prime_local",
+      agentStatus: "idle",
+      processPid: child.pid!,
+      processGroupId: child.pid!,
+    });
+    await db.update(heartbeatRuns).set({
+      processStartedAt: new Date((await readProcessStartedAt(child.pid!))!),
+      processHostHash: currentProcessSpaceHash(),
+    }).where(eq(heartbeatRuns.id, runId));
+    expect(runningProcesses.has(runId)).toBe(false);
+
+    const cancelled = await heartbeatService(db).cancelRun(runId);
+
+    expect(await waitForPidExit(child.pid!)).toBe(true);
+    expect(cancelled).toMatchObject({
+      status: "cancelled",
+      resultJson: { executionCancellation: { state: "acknowledged" } },
     });
   });
 

@@ -96,6 +96,8 @@ function callbacks(db: Db) {
     scheduleNativeSessionResumeDispatch: vi.fn(),
     cancelHeartbeatNativeRun: vi.fn(async () => undefined),
     terminateHeartbeatRunProcess: vi.fn(async () => undefined),
+    stopRecordedRunProcess: vi.fn<HeartbeatRecoveryDependencies["stopRecordedRunProcess"]>(async () => "no_process"),
+    stopCancelledRunProcess: vi.fn<HeartbeatRecoveryDependencies["stopCancelledRunProcess"]>(async () => ({ outcome: "no_process" })),
     mergeRunStopMetadataForAgent: vi.fn<HeartbeatRecoveryDependencies["mergeRunStopMetadataForAgent"]>((_agent, _outcome, options) => options?.resultJson ?? null),
     classifyAndPersistRunLiveness: vi.fn<HeartbeatRecoveryDependencies["classifyAndPersistRunLiveness"]>(async run => run),
     releaseEnvironmentLeasesForRun: vi.fn<HeartbeatRecoveryDependencies["releaseEnvironmentLeasesForRun"]>(async () => undefined),

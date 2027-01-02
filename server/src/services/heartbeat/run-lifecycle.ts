@@ -667,8 +667,15 @@ export async function persistHeartbeatRunProcessMetadata(
         processStartedAt,
       },
     });
-    return tx.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId))
+    const saved = await tx.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId))
       .then((rows) => rows[0] ?? null);
+    // A Stop that committed first found no process. Commit the periodic check's
+    // hint with the identity, so a failed late Stop is tried again.
+    if (saved?.status === "cancelled" && saved.runtimeMode === "legacy") {
+      await notifyDeliveryWork(tx, DELIVERY_QUEUES.cancelledRunProcesses,
+        JSON.stringify({ companyId: saved.companyId, runId }));
+    }
+    return saved;
   }));
 }
 
@@ -1138,6 +1145,12 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
       if (previous && isHeartbeatRunTerminalStatus(status))
         await notifyRetainedNativeSessionCleanup(tx, { companyId: previous.companyId, runId: previous.id });
       if (isHeartbeatRunTerminalStatus(status)) await notifyDeliveryWork(tx, DELIVERY_QUEUES.accounting, companyId);
+      // Commit the periodic check's hint with the cancel. The Stop that follows
+      // can fail, and nothing else looks for the process while the server runs.
+      if (previous && status === "cancelled" && previous.runtimeMode === "legacy") {
+        await notifyDeliveryWork(tx, DELIVERY_QUEUES.cancelledRunProcesses,
+          JSON.stringify({ companyId: previous.companyId, runId: previous.id }));
+      }
       const runIssueId = previous ? previous.nativeIssueId ?? previous.issueId ?? readNonEmptyString(parseObject(previous.contextSnapshot).issueId) : null;
       if (previous && isHeartbeatRunTerminalStatus(status) && runIssueId) await notifyTerminalWorkspaceWork(tx, `issue:${runIssueId}`);
       await notifyExecutionRunWork(tx, previous ? { companyId: previous.companyId, runId: previous.id,

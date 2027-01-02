@@ -13,6 +13,8 @@ import { pendingFailedNativeRetryCancellationCondition } from "../native-runtime
 import { readTaskRetryIntent, reconcileTaskChatRetryReceipts } from "../task-retry.js";
 import { PROCESS_IDENTITY_RECORDED, PROCESS_START_REQUESTED, readNativeLocalProcessStop, recordedLocalExecutionStopped } from "../native-local-process-stop.js";
 import { isHeartbeatRunTerminalStatus } from "./run-lifecycle.js";
+import { currentProcessSpaceHash, UNKNOWN_PROCESS_SPACE } from "../controller-process-identity.js";
+import { proveRunProcessGone } from "../run-process-owner.js";
 import { pendingCaseHandoffForRun, cancelCaseHandoffsForIssue, isCaseHandoffSourceReleased } from "./case-handoff-lifecycle.js";
 import { publishActivity, type ActivityPublication } from "../activity-log.js";
 import { buildHeartbeatRunStatusLiveEventPayload } from "../heartbeat-run-status-payload.js";
@@ -83,6 +85,7 @@ import { notifyBudgetStopsSettled } from "../budget-resume-continuation.js";
 import { withBudgetSpan } from "../budget-tracing.js";
 import { captureException } from "../../sentry.js";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   and,
   asc,
@@ -252,6 +255,23 @@ function isProcessAlive(pid: number | null | undefined) {
 
 type TerminateHeartbeatRunOutcome = "terminated" | "skipped_identity_unverified" | "no_process";
 
+/** The server's own process group. Null where it cannot be read (no /proc). */
+export function hostProcessGroupId(): number | null {
+  try {
+    const stat = readFileSync("/proc/self/stat", "utf8");
+    // "pid (comm) state ppid pgrp ..."; comm may contain spaces and parentheses.
+    const group = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
+    return Number.isSafeInteger(group) && group > 1 ? group : null;
+  } catch {
+    return null;
+  }
+}
+
+/** kill(0) and kill(-1) reach far more than one run. */
+function isRunProcessId(id: number | null | undefined): id is number {
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 1;
+}
+
 export async function terminateHeartbeatRunProcess(input: {
   pid: number | null | undefined;
   processGroupId: number | null | undefined;
@@ -280,9 +300,13 @@ export async function terminateHeartbeatRunProcess(input: {
   expectedProcessStartedAt?: Date | number | null;
   runId?: string;
 }): Promise<TerminateHeartbeatRunOutcome> {
-  const pid = input.pid ?? null;
-  const processGroupId = input.processGroupId ?? null;
-  if (typeof pid !== "number" && typeof processGroupId !== "number") return "no_process";
+  // No stop signals the server or its process group, whatever a run recorded.
+  const pid = isRunProcessId(input.pid) && input.pid !== process.pid ? input.pid : null;
+  const processGroupId =
+    isRunProcessId(input.processGroupId) && input.processGroupId !== hostProcessGroupId()
+      ? input.processGroupId
+      : null;
+  if (pid === null && processGroupId === null) return "no_process";
 
   if (!input.trustedHandle) {
     const identityMode = input.identityMode ?? "process";
@@ -352,6 +376,74 @@ export async function terminateHeartbeatRunProcess(input: {
   }
 
   return "terminated";
+}
+
+export type RecordedProcessStop =
+  /** No process was recorded, or only the server's own. */
+  | "no_process"
+  /** A sandbox or another host owns the PID. It means nothing here. */
+  | "not_local"
+  /** The process and its group are gone. */
+  | "stopped"
+  /** The identity cannot be proven either way. Nothing is signalled. */
+  | "unprovable"
+  /** Still running after the signals. */
+  | "alive";
+
+/**
+ * Stops the local process group a legacy run recorded, without a live child
+ * handle. An adapter that keeps its own process registry (`prime_local` on a
+ * separate adapter-utils copy), or a server that restarted, leaves no handle, so
+ * the saved PID and group are the only way to stop it. The shared prover binds
+ * them to this PID space and start time: a recycled PID gets no signal, and a
+ * group whose leader already exited is still stopped.
+ */
+export async function stopRecordedRunProcess(
+  run: Pick<typeof heartbeatRuns.$inferSelect,
+    "id" | "processPid" | "processGroupId" | "processStartedAt" | "processHostHash">,
+  options: {
+    graceMs?: number;
+    signal?: NodeJS.Signals;
+    /** Called once, only when a signal is about to be sent. */
+    beforeSignal?: () => Promise<void>;
+  } = {},
+): Promise<RecordedProcessStop> {
+  if (run.processPid === null && run.processGroupId === null) return "no_process";
+  const space = currentProcessSpaceHash();
+  if (space === UNKNOWN_PROCESS_SPACE || run.processHostHash !== space) return "not_local";
+  const identity = {
+    ...run,
+    processPid: run.processPid === process.pid ? null : run.processPid,
+    processGroupId: run.processGroupId === hostProcessGroupId() ? null : run.processGroupId,
+  };
+  const prove = () => proveRunProcessGone(identity, "cancelled_run_stop");
+  let proof = await prove();
+  if (!proof) return "no_process";
+  if (proof.verdict === "alive") {
+    await options.beforeSignal?.();
+    try {
+      await terminateHeartbeatRunProcess({
+        pid: identity.processPid,
+        processGroupId: identity.processGroupId,
+        expectedProcessStartedAt: identity.processStartedAt,
+        identityMode: proof.reason === "process_group_alive" ? "descendant-group" : "process",
+        graceMs: options.graceMs,
+        signal: options.signal,
+        runId: run.id,
+      });
+    } catch (err) {
+      logger.warn({ err, runId: run.id }, "failed to stop the recorded run process");
+    }
+    proof = await prove();
+  }
+  const outcome = proof?.verdict === "gone" ? "stopped" : proof?.verdict === "alive" ? "alive" : "unprovable";
+  if (outcome !== "stopped") {
+    logger.warn(
+      { runId: run.id, processPid: run.processPid, processGroupId: run.processGroupId, outcome, reason: proof?.reason },
+      "recorded run process is not confirmed stopped",
+    );
+  }
+  return outcome;
 }
 
 export async function cancelHeartbeatNativeRun(input: {
@@ -1430,6 +1522,118 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
     await startNextQueuedRunForAgent(run.agentId);
   }
 
+  /**
+   * Stops the recorded process of a cancelled legacy run that has no live handle,
+   * and records whether it is proven stopped. Never throws: a run that stays
+   * unproven keeps `executionCancellation` unacknowledged and is left to the
+   * periodic check. Returns the latest row.
+   */
+  async function stopCancelledRunProcess(
+    runId: string,
+    // The periodic check keeps its own retry deadline, so it sends no hint.
+    stopOptions: { graceMs?: number; fromPeriodicCheck?: boolean } = {},
+  ): Promise<{ run: typeof heartbeatRuns.$inferSelect | null; outcome: RecordedProcessStop }> {
+    let outcome: RecordedProcessStop = "no_process";
+    try {
+      const run = await getRun(runId, { unsafeFullResultJson: true });
+      if (!run || run.status !== "cancelled" || run.runtimeMode !== "legacy") return { run, outcome };
+      const agent = await getAgent(run.agentId);
+      // The same process identity only: a newer spawn owes its own proof.
+      const sameProcess = and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.companyId, run.companyId),
+        eq(heartbeatRuns.status, "cancelled"),
+        sql`${heartbeatRuns.processPid} is not distinct from ${run.processPid}`,
+        sql`${heartbeatRuns.processGroupId} is not distinct from ${run.processGroupId}`,
+        sql`${heartbeatRuns.processStartedAt} is not distinct from ${run.processStartedAt?.toISOString() ?? null}::timestamptz`);
+      const record = (receipt: Record<string, unknown>, extra: Record<string, unknown> = {}) => db.transaction(async tx => {
+        const [updated] = await tx.update(heartbeatRuns).set({
+          resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify(extra)}::jsonb
+            || jsonb_build_object('executionCancellation',
+              coalesce(${heartbeatRuns.resultJson}->'executionCancellation', '{}'::jsonb) || ${JSON.stringify(receipt)}::jsonb)`,
+          updatedAt: new Date(),
+        }).where(sameProcess).returning();
+        // An earlier hint can have seen "acknowledged" and dropped the run.
+        // The periodic check sends itself no hint: it keeps its own deadline.
+        if (updated && receipt.state === "requested" && !stopOptions.fromPeriodicCheck) {
+          await notifyDeliveryWork(tx, DELIVERY_QUEUES.cancelledRunProcesses,
+            JSON.stringify({ companyId: run.companyId, runId: run.id }));
+        }
+        return updated ?? null;
+      });
+      const previous = parseObject(run.resultJson?.executionCancellation);
+      const requested = {
+        state: "requested",
+        requestedAt: readNonEmptyString(previous.requestedAt) ?? new Date().toISOString(),
+      };
+      let receiptReopened = false;
+      outcome = await stopRecordedRunProcess(run, {
+        graceMs: stopOptions.graceMs,
+        // Codex cancels its tool sessions on SIGINT, not on SIGTERM.
+        signal: agent?.adapterType === "codex_local" ? "SIGINT" : undefined,
+        beforeSignal: async () => {
+          receiptReopened = true;
+          await record(requested);
+        },
+      });
+      // A live handle whose leader already exited can have recorded the Stop as
+      // acknowledged while descendants still ran; it is then proven again.
+      if (outcome === "stopped" && (receiptReopened || previous.state !== "acknowledged")) {
+        const receipt = { state: "acknowledged", acknowledgedAt: new Date().toISOString(), proof: "local_process_exit" };
+        // A proven Stop earns the same conversation continuation as a Stop through a live handle.
+        const continuation = agent ? mergeRunStopMetadataForAgent(agent, "cancelled", {
+          resultJson: { ...parseObject(run.resultJson), executionCancellation: receipt },
+          errorCode: run.errorCode, errorMessage: run.error,
+        }).conversationContinuation : undefined;
+        const updated = await record(receipt, continuation ? { conversationContinuation: continuation } : {});
+        if (updated) {
+          logger.info({ runId: run.id, processPid: run.processPid, processGroupId: run.processGroupId },
+            "cancelled run process is stopped");
+          return { run: updated, outcome };
+        }
+      }
+      if ((outcome === "alive" || outcome === "unprovable") && !receiptReopened && previous.state !== "requested") {
+        await record(requested);
+      }
+      return { run: await getRun(runId, { unsafeFullResultJson: true }), outcome };
+    } catch (err) {
+      logger.warn({ err, runId }, "failed to stop the process of a cancelled run");
+      return { run: null, outcome: "unprovable" };
+    }
+  }
+
+  function openProcessStopSettlement(runId: string) {
+    let release!: () => void;
+    const settlement = {
+      settled: new Promise<void>((resolve) => { release = resolve; }),
+      failed: false,
+      error: undefined as unknown,
+    };
+    processRunCancellationSettlements.set(runId, settlement);
+    return {
+      settlement,
+      /** The executor's completion reads a retained settlement and then records
+       * the stopped run's usage and session; its cleanup removes the entry. */
+      close(retainForExecutor: boolean) {
+        if (processRunCancellationSettlements.get(runId) === settlement && !(retainForExecutor && activeRunExecutions.has(runId))) {
+          processRunCancellationSettlements.delete(runId);
+        }
+        // Always settle waiters, including termination and DB errors. A
+        // failed Stop remains an error to its caller, never a cancellation
+        // receipt; the signal-bearing executor may then record failure.
+        release();
+      },
+    };
+  }
+
+  /** A Stop that committed before this process was saved had no PID to signal. */
+  async function stopLateSpawnOfCancelledRun(runId: string) {
+    const stop = openProcessStopSettlement(runId);
+    try {
+      await stopCancelledRunProcess(runId);
+    } finally {
+      stop.close(true);
+    }
+  }
+
   async function cancelRun(
     runId: string,
     reason: string,
@@ -1663,26 +1867,16 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
       : options.resultJson), cancellation };
 
     try {
-      let releaseProcessCancellation: (() => void) | undefined;
-      const processCancellationSettlement =
+      // No await between joining an existing owner above and registering ours.
+      // An executor without a handle in this registry also waits for this Stop.
+      const processStop =
         run.runtimeMode !== "native" &&
         !control &&
-        running
-          ? {
-              settled: new Promise<void>((resolve) => {
-                releaseProcessCancellation = resolve;
-              }),
-              failed: false,
-              error: undefined as unknown,
-            }
+        (running || activeRunExecutions.has(run.id))
+          ? openProcessStopSettlement(run.id)
           : undefined;
-      if (processCancellationSettlement) {
-        // No await between joining an existing owner above and registering ours.
-        processRunCancellationSettlements.set(
-          run.id,
-          processCancellationSettlement,
-        );
-      }
+      const processCancellationSettlement = processStop?.settlement;
+      let cancelledByThisStop = false;
       const stopRequestedAt = Date.now();
       const cancellation = await (async () => {
         try {
@@ -1807,7 +2001,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
             persistedCancellationRun = await getRun(run.id);
           }
           const persistedCancellationResult = parseObject(persistedCancellationRun?.resultJson);
-          return await setRunStatusFromLive(
+          const written = await setRunStatusFromLive(
             run.id,
             "cancelled",
             pendingNativeRetry
@@ -1868,11 +2062,24 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                 : undefined,
               run.runtimeMode === "native" ? sql`coalesce(${heartbeatRuns.resultJson}->'nativeStartupCleanup'->>'state', '') <> 'pending'` : undefined),
           );
+          cancelledByThisStop = written.run?.status === "cancelled";
+          // No live handle reached the process: signal what the written row
+          // records. A spawn saved after this write sees the cancelled row and
+          // stops itself (stopLateSpawnOfCancelledRun).
+          if (cancelledByThisStop && !control && written.run?.runtimeMode === "legacy") {
+            const stopped = await stopCancelledRunProcess(run.id, {
+              graceMs: options.terminationGraceMs === undefined
+                ? undefined : cancellationTerminationGraceMs(1, options.terminationGraceMs),
+            });
+            if (stopped.run) return { ...written, run: stopped.run };
+          }
+          return written;
         } catch (error) {
           if (processCancellationSettlement) {
             processCancellationSettlement.failed = true;
             processCancellationSettlement.error = error;
-            if (activeRunExecutions.has(run.id)) {
+            // Keep the failure for the executor only when a process was signalled.
+            if (running && activeRunExecutions.has(run.id)) {
               failedProcessRunCancellations.set(
                 run.id,
                 processCancellationSettlement,
@@ -1888,18 +2095,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
           }
           throw error;
         } finally {
-          if (processCancellationSettlement) {
-            if (
-              processRunCancellationSettlements.get(run.id) ===
-              processCancellationSettlement
-            ) {
-              processRunCancellationSettlements.delete(run.id);
-            }
-            // Always settle waiters, including termination and DB errors. A
-            // failed Stop remains an error to its caller, never a cancellation
-            // receipt; the signal-bearing executor may then record failure.
-            releaseProcessCancellation?.();
-          }
+          processStop?.close(cancelledByThisStop);
         }
       })();
       const cancelled = cancellation.run;
@@ -2114,6 +2310,8 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
     acknowledgeRemoteStop,
     resumeRemoteStopComments,
     cancelRunInternal,
+    stopCancelledRunProcess,
+    stopLateSpawnOfCancelledRun,
     resumeExecutionWaitComments,
     resumeQueuedCommentInterrupt,
     resumeSavedLegacyComments: resumeSavedComments,

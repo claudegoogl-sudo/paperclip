@@ -12,6 +12,7 @@ export const DELIVERY_QUEUES = {
   nativeProcessSessions: "native-process-sessions",
   nativeQuestionCancellations: "native-question-cancellations",
   activeExecutionRecovery: "active-execution-recovery",
+  cancelledRunProcesses: "cancelled-run-processes",
   ownershipInvariantReport: "ownership-invariant-report",
   settledNativeProcesses: "settled-native-processes",
   orphanActiveLeases: "orphan-active-leases",
