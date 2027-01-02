@@ -101,6 +101,7 @@ import {
   touchChannelsLastActivity,
 } from "../services/headless-common.js";
 import { executeCoalescedHeadlessComment } from "../services/headless-comment-group-commit.js";
+import { NO_REOPEN_ACTIVITY_DETAIL, noReopenCommentProfile } from "../services/comment-reopen-suppression.js";
 import { emitChatStartedIfFirstOwnerTurn } from "../services/product-telemetry.js";
 import {
   createBatchIssuesPlan,
@@ -697,6 +698,7 @@ export function headlessChannelsSchemasRoutes(
             mergedKvLabels,
             validatedBlocks,
             internal: Boolean(b.internal),
+            noReopenProfile: noReopenCommentProfile(req.actor),
           },
         );
         res.status(coalesced.created ? 201 : 200).json(coalesced.comment);
@@ -704,6 +706,7 @@ export function headlessChannelsSchemasRoutes(
       }
 
       const activityRedactor = await createActivityDetailsRedactor(db);
+      const noReopenProfile = noReopenCommentProfile(req.actor);
       const publications: ActivityPublication[] = [];
       let committedEvent: BoardEventView | null = null;
 
@@ -845,6 +848,7 @@ export function headlessChannelsSchemasRoutes(
               internal: Boolean(b.internal),
               source: "headless",
               ...(actor.actorProfile ? { actorProfile: actor.actorProfile } : {}),
+              ...(noReopenProfile ? { [NO_REOPEN_ACTIVITY_DETAIL]: noReopenProfile } : {}),
             },
           },
           publications,

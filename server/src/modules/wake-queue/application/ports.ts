@@ -194,7 +194,15 @@ export interface WakeQueueTransaction {
     issueId: string;
     finishingRunId: string;
     commentIds: string[];
-  }): Promise<{ allSelfAuthored: boolean; includesPersonComment: boolean }>;
+  }): Promise<{
+    allSelfAuthored: boolean;
+    includesPersonComment: boolean;
+    /** Comments of an automation key that never reopens a task. The other fields leave them out. */
+    noReopenCommentIds: string[];
+    /** A comment posted under a user, not an agent. */
+    includesUserComment: boolean;
+    agentAuthorIds: string[];
+  }>;
   /** Proves all candidate comments only report completed child work in the finishing parent's own run. */
   isCompletedDelegationMention(input: {
     companyId: string;

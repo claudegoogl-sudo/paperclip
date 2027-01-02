@@ -36,6 +36,7 @@ import {
   type AppendBoardEventInput,
   type HeadlessActorContext,
 } from "./headless-common.js";
+import { NO_REOPEN_ACTIVITY_DETAIL } from "./comment-reopen-suppression.js";
 
 export interface CoalescedCommentInput {
   actor: HeadlessActorContext;
@@ -52,6 +53,8 @@ export interface CoalescedCommentInput {
   mergedKvLabels: Record<string, string>;
   validatedBlocks: SchemaBlock[];
   internal: boolean;
+  /** Locked profile of an automation key whose comments never reopen a task. */
+  noReopenProfile?: string | null;
 }
 
 export interface CoalescedCommentResult {
@@ -277,6 +280,7 @@ async function runCoalescedCommentsBatch(
               ...(item.actor.actorProfile
                 ? { actorProfile: item.actor.actorProfile }
                 : {}),
+              ...(item.noReopenProfile ? { [NO_REOPEN_ACTIVITY_DETAIL]: item.noReopenProfile } : {}),
             },
           };
         },

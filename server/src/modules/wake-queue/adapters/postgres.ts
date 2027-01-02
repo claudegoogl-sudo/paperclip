@@ -1,3 +1,4 @@
+import { readNoReopenCommentIds } from "../../../services/comment-reopen-suppression.js";
 import { notifyStrandedAgentStatus } from "../../../services/live-run-recovery-notifications.js";
 import { notifyDeferredExecutionWork } from "../../../services/deferred-execution-notifications.js";
 import { writeDeferredExecutionWait } from "../../../services/deferred-execution-wait.js";
@@ -491,15 +492,21 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
     },
 
     async getCommentSelfAuthorship({ companyId, issueId, finishingRunId, commentIds }) {
-      const rows = await tx
+      const allRows = await tx
         .select({
+          id: issueComments.id,
           createdByRunId: issueComments.createdByRunId, authorType: issueComments.authorType,
           authorUserId: issueComments.authorUserId, authorAgentId: issueComments.authorAgentId,
           derivedAuthorAgentId: issueComments.derivedAuthorAgentId, deletedAt: issueComments.deletedAt,
         })
         .from(issueComments)
         .where(and(eq(issueComments.companyId, companyId), eq(issueComments.issueId, issueId), inArray(issueComments.id, commentIds)));
+      const noReopen = await readNoReopenCommentIds(tx, { companyId, issueId, commentIds });
+      const rows = allRows.filter((row) => !noReopen.has(row.id));
       return {
+        noReopenCommentIds: [...noReopen],
+        includesUserComment: rows.some((row) => !row.deletedAt && row.authorUserId !== null && row.authorAgentId === null),
+        agentAuthorIds: rows.flatMap((row) => !row.deletedAt && row.authorAgentId !== null ? [row.authorAgentId] : []),
         allSelfAuthored: rows.length > 0 && rows.every((row) => row.createdByRunId === finishingRunId),
         includesPersonComment: rows.some((row) => !row.deletedAt && row.authorUserId !== null && row.createdByRunId === null &&
           row.authorAgentId === null && row.derivedAuthorAgentId === null && (row.authorType === "user" || row.authorType === null)),
