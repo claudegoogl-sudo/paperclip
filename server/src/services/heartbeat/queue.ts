@@ -204,6 +204,7 @@ import { readContinuationAttempt } from "../recovery/index.js";
 import { AI_CONNECTION_POOL_WAIT_RETRY_REASON, allowsDependencyBlockedWake, extractWakeCommentIds, wakeChatConversationsConflict } from "../../modules/run-dispatch/index.js";
 import { releaseProviderLimitWaits } from "./provider-limit-wait.js";
 import { dispatchForAgent, outsideAgentDispatch } from "../agent-start-lock.js";
+import { createRunSlotHandOut, outsideDispatchPass, runInDispatchPass, type RunSlotRequest } from "./run-slot-handout.js";
 import { AgentRunSlotsFull, assertAgentRunSlotFree } from "./run-slot-admission.js";
 import {
   evaluateAgentInvokability,
@@ -235,7 +236,8 @@ type HeartbeatRun = typeof heartbeatRuns.$inferSelect;
 type QueuedRunCandidate = Pick<HeartbeatRun, "id" | "companyId" | "agentId" | "status" | "invocationSource" | "createdAt"
   | "startedAt" | "wakeupRequestId" | "retryOfRunId" | "scheduledRetryAt" | "scheduledRetryAttempt" | "scheduledRetryReason"
   | "contextSnapshot">;
-type QueuedDispatchRequest = { attachSetupRequest: boolean; retryRefused: boolean; continuesChain: boolean; triedRunIds: ReadonlySet<string> };
+type QueuedDispatchRequest = { attachSetupRequest: boolean; retryRefused: boolean; continuesChain: boolean; triedRunIds: ReadonlySet<string>;
+  maxClaims?: number };
 type HeartbeatRunState = ReturnType<typeof createHeartbeatRunState>;
 type RunPreparation = ReturnType<typeof createHeartbeatRunPreparation>;
 
@@ -250,7 +252,7 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
     "resolveSessionBeforeForWakeup" | "hasResolvablePriorSessionWorkspaceForWake">,
   Pick<HeartbeatRecoveryDependencies, "setRunStatusFromLive"> {
   sweepPendingCleanupLeases: ReturnType<typeof createHeartbeatRecovery>["sweepPendingCleanupLeases"];
-  options: Pick<HeartbeatServiceOptions, "beforeChatControlRecoveryCheck">;
+  options: Pick<HeartbeatServiceOptions, "beforeChatControlRecoveryCheck" | "ownsRunSlotHandOut">;
   issuesSvc: Pick<ReturnType<typeof issueService>, "getDependencyReadiness" | "listDependencyReadiness" | "updateForCompany">;
   treeControlSvc: Pick<ReturnType<typeof issueTreeControlService>, "getActivePauseHoldGate">;
   budgets: Pick<ReturnType<typeof budgetService>, "getInvocationBlock">;
@@ -2398,28 +2400,14 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
 
   // Release admission promptly without first scanning unrelated recovery work.
   // Every run still passes the ordinary per-agent claim and dispatch gates.
-  async function resumeQueuedRunsAfterDrain(scope?: { companyId: string }) {
+  // The free slots are host-wide, so they are ranked across all companies even
+  // when the caller saw work of one company only.
+  // A periodic pass keeps the claim backoff of refused runs; an event retries them at once.
+  async function resumeQueuedRunsAfterDrain(scope?: { companyId?: string; periodic?: boolean }) {
     const refreshing = refreshRunAdmission();
     if (refreshing) await refreshing;
     if (isRunAdmissionClosed() || (await getSchedulingSuppression()).suppressed) return;
-    const cutoff = await getWorktreeExecutionCutoff();
-    const queuedRuns = await db
-      .select({ agentId: heartbeatRuns.agentId })
-      .from(heartbeatRuns)
-      .innerJoin(companies, eq(companies.id, heartbeatRuns.companyId))
-      .where(
-        and(
-          eq(heartbeatRuns.status, "queued"),
-          scope ? eq(heartbeatRuns.companyId, scope.companyId) : undefined,
-          eq(companies.status, "active"),
-          cutoff ? gte(heartbeatRuns.createdAt, cutoff) : undefined,
-        ),
-      );
-
-    const agentIds = [...new Set(queuedRuns.map((r) => r.agentId))];
-    for (const agentId of agentIds) {
-      await startNextQueuedRunForAgent(agentId, true, true);
-    }
+    await runSlotHandOut.handOut({ attachSetupRequest: true, retryRefused: !scope?.periodic });
   }
 
   // Startup fast path: start queued turns that never executed, on agents with
@@ -2449,8 +2437,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           )`,
         ),
       );
-    for (const { agentId } of rows) {
-      await startNextQueuedRunForAgent(agentId, true);
+    if (rows.length > 0) {
+      await runSlotHandOut.handOut({ attachSetupRequest: true, only: new Set(rows.map(row => row.agentId)) });
     }
     return { agents: rows.length };
   }
@@ -2582,8 +2570,57 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     };
   }
 
+  const runSlotHandOut = createRunSlotHandOut<QueuedRunCandidate>(db, {
+    isOpen: async () => {
+      const refreshing = refreshRunAdmission();
+      if (refreshing) await refreshing;
+      return !isRunAdmissionClosed() && !(await getSchedulingSuppression()).suppressed;
+    },
+    isBlocked: async () => Boolean(isAdmissionBlocked && (await isAdmissionBlocked())),
+    dispatch: (agentId, request) => dispatchQueuedRuns(agentId, request),
+    probeSlots: () => hostRunAdmission.probe(),
+    recordDeferral: (agentId, details) => hostRunAdmission.recordProbeDeferral(agentId, details),
+    ownsHandOut: options.ownsRunSlotHandOut === true,
+    getAgent,
+    getAgentInvokability,
+    maxConcurrentRuns: agent => parseHeartbeatPolicy(agent).maxConcurrentRuns,
+    getCutoff: getWorktreeExecutionCutoff,
+    listQueuedRuns: (agentId, cutoff) => listQueuedRunCandidates(agentId, cutoff),
+    listDependencyReadiness: (companyId, runs) => listQueuedRunDependencyReadiness(companyId, runs),
+    // The same wakes as the dependency gate in claimQueuedRun. This only ranks; the claim decides.
+    mayRunWhileBlocked: async (run) => {
+      const [row] = await db.select({ context: heartbeatRuns.contextSnapshot, actor: agentWakeupRequests.requestedByActorType })
+        .from(heartbeatRuns).leftJoin(agentWakeupRequests, eq(agentWakeupRequests.id, heartbeatRuns.wakeupRequestId))
+        .where(eq(heartbeatRuns.id, run.id));
+      const context = parseObject(row?.context);
+      const issueId = readNonEmptyString(context.issueId);
+      if (!issueId) return false;
+      const scope = { companyId: run.companyId, issueId };
+      return allowsDependencyBlockedWake(
+        context,
+        ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
+        await verifyBlockerStallWake(db, { ...scope, contextSnapshot: context, requestedByActorType: row?.actor ?? null }),
+        await isVerifiedDependencyInteractionResponse(db, { ...scope, agentId: run.agentId, context }),
+        await verifyIssueMonitorWake(db, { ...scope, agentId: run.agentId, contextSnapshot: context,
+          wakeupRequestId: run.wakeupRequestId }),
+      );
+    },
+    claimRefusal: (run, issueById) => {
+      const backedOff = claimBackedOff(run.id, new Date(), queuedRunTaskStamp(run, issueById));
+      return { backedOff, shareDeferred: backedOff || declinedAgedClaimAt.has(run.id) };
+    },
+    track: (promise) => {
+      activeRunExecutionPromises.add(promise);
+      void promise.finally(() => activeRunExecutionPromises.delete(promise)).catch(() => undefined);
+    },
+  });
+
   function startNextQueuedRunForAgent(agentId: string, attachSetupRequest = false, retryRefused = false) {
-    return requestQueuedDispatch(agentId, { attachSetupRequest, retryRefused, continuesChain: false, triedRunIds: new Set() });
+    return runSlotHandOut.startForAgent(agentId, { attachSetupRequest, retryRefused });
+  }
+
+  function dispatchQueuedRuns(agentId: string, request: RunSlotRequest & { maxClaims?: number }) {
+    return requestQueuedDispatch(agentId, { ...request, continuesChain: false, triedRunIds: new Set() });
   }
 
   function requestQueuedDispatch(agentId: string, request: QueuedDispatchRequest) {
@@ -2596,6 +2633,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         continuesChain: current.continuesChain && next.continuesChain,
         triedRunIds: current.continuesChain && next.continuesChain
           ? new Set([...current.triedRunIds, ...next.triedRunIds]) : new Set<string>(),
+        // A hand-out's one-slot request stays one slot when another request joins it.
+        maxClaims: current.maxClaims === undefined ? next.maxClaims
+          : next.maxClaims === undefined ? current.maxClaims : Math.min(current.maxClaims, next.maxClaims),
       }),
       run: (request, signal) => runQueuedDispatchPass(agentId, request, signal),
       track: (pass) => {
@@ -2606,7 +2646,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     });
   }
 
-  async function runQueuedDispatchPass(agentId: string, { attachSetupRequest, retryRefused, triedRunIds }: QueuedDispatchRequest,
+  async function runQueuedDispatchPass(agentId: string,
+    { attachSetupRequest, retryRefused, triedRunIds, maxClaims = Number.POSITIVE_INFINITY }: QueuedDispatchRequest,
     signal: AbortSignal) {
     // Cancelled after the pass ends: cancelRunInternal promotes the agent's
     // next queued run, which asks for another pass of this agent.
@@ -2614,7 +2655,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     const deferredPostCommitEffects: WakeQueuePostCommitEffect[] = [];
     const deferredCancellations: Array<() => Promise<void>> = [];
     let cancellationReason: string | undefined;
-    const settle = async () => {
+    const settle = () => runInDispatchPass(async () => {
       // Dispatch promoted inputs after the pass has ended.
       try {
         await applyWakeQueuePostCommitEffects(deferredPostCommitEffects);
@@ -2626,9 +2667,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             "queued heartbeat run refused by a pause hold could not be cancelled; the next claim retries it"));
         }
       }
-    };
+    });
     try {
-      return { value: await claimQueuedRunsForAgent(), settle };
+      return { value: await runInDispatchPass(claimQueuedRunsForAgent), settle };
     } catch (err) {
       await settle();
       throw err;
@@ -2683,7 +2724,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       // starvation actually matters; with a single contender it is a no-op.
       const contendingAgentCount = await hostRunAdmission.countAgentsWithQueuedRuns();
       const fairShareSlots = Math.max(1, Math.floor(hostRunAdmission.hostRunCeiling.value / Math.max(1, contendingAgentCount)));
-      const grantedSlots = Math.min(availableSlots, fairShareSlots);
+      const grantedSlots = Math.min(availableSlots, fairShareSlots, maxClaims);
 
       const claimedRuns: Array<typeof heartbeatRuns.$inferSelect> = [];
       const slots = { full: false };
@@ -2696,7 +2737,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         const taskStamp = queuedRunTaskStamp(candidate, issueById);
         if (triedRunIds.has(candidate.id) || (!retryRefused && claimBackedOff(candidate.id, new Date(), taskStamp))) continue;
         if (claimAttempts >= QUEUED_RUN_CLAIM_ATTEMPTS_PER_PASS) {
-          void requestQueuedDispatch(agentId, { attachSetupRequest: false, retryRefused,
+          void requestQueuedDispatch(agentId, { attachSetupRequest: false, retryRefused, maxClaims,
             continuesChain: true, triedRunIds: new Set([...triedRunIds, ...triedThisPass]) });
           break;
         }
@@ -2786,7 +2827,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     }
 
     function startClaimedRun(claimedRun: typeof heartbeatRuns.$inferSelect) {
-      const execution = outsideAgentDispatch(() => executeRun(claimedRun.id, { hostReservationHeld: true })).catch((err) => {
+      const execution = outsideAgentDispatch(() => outsideDispatchPass(() =>
+        executeRun(claimedRun.id, { hostReservationHeld: true }))).catch((err) => {
         logger.error(
           { err, runId: claimedRun.id },
           "queued heartbeat execution failed",

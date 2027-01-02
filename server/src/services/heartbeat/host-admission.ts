@@ -12,6 +12,16 @@ import {
   resolveRunAdmissionMemoryPct,
 } from "../run-admission-memory-pressure.js";
 
+// One reservation count per database: every heartbeat service instance of a server must see the
+// slots the others are about to fill.
+export type HostRunReservations = { count: number };
+const reservationsByDb = new WeakMap<Db, HostRunReservations>();
+export function sharedHostRunReservations(db: Db): HostRunReservations {
+  let reservations = reservationsByDb.get(db);
+  if (!reservations) reservationsByDb.set(db, reservations = { count: 0 });
+  return reservations;
+}
+
 /**
  * Host-wide run admission (fork carryover): the concurrent-run ceiling, the in-flight
  * reservation that closes the claim race, the cgroup memory-pressure backoff, fair-share
@@ -27,6 +37,7 @@ export function createHostRunAdmission(input: {
     processGroupId: number | null;
     adapterType: string;
   }) => boolean;
+  reservations?: HostRunReservations;
 }) {
   const { db, runtimeEnv, runOccupiesHostSlot } = input;
   const hostRunCeiling = resolveHostRunCeiling(runtimeEnv[HOST_MAX_CONCURRENT_RUNS_ENV_VAR]);
@@ -45,7 +56,7 @@ export function createHostRunAdmission(input: {
   // run visible as `running` in the DB. Held only across `claimQueuedRun` and always released
   // in a `finally`, so a crashed or cancelled claim cannot leak a slot; a process restart
   // drops them entirely and the DB count becomes authoritative again.
-  let inFlightHostRunReservations = 0;
+  const reservations = input.reservations ?? { count: 0 };
   let hostCeilingDeferralCount = 0;
   // Insertion-ordered, so draining it after a slot frees rotates through the deferred agents
   // instead of always re-offering the slot to whoever asked most recently.
@@ -107,9 +118,22 @@ export function createHostRunAdmission(input: {
    * claim itself.
    */
   async function reserve() {
+    return decide(true);
+  }
+
+  /** Free slots right now, without taking one. `details` says why there are none. */
+  async function probe() {
+    const decision = await decide(false);
+    return decision.granted
+      ? { free: hostRunCeiling.value - decision.hostInUse, details: {} }
+      : { free: 0, details: { hostRunningCount: decision.hostRunningCount,
+        ...memoryPressureDeferralDetails(decision) } };
+  }
+
+  async function decide(take: boolean) {
     return withHostAdmissionLock(async () => {
       const hostRunningCount = await countRunningRunsHostWide();
-      const hostInUse = hostRunningCount + inFlightHostRunReservations;
+      const hostInUse = hostRunningCount + reservations.count;
       if (hostInUse >= hostRunCeiling.value) {
         return { granted: false as const, reason: "host_ceiling" as const, hostRunningCount, hostInUse };
       }
@@ -122,7 +146,7 @@ export function createHostRunAdmission(input: {
         memoryPressure.memoryPressurePct !== null &&
         memoryPressure.memoryPressurePct >= runAdmissionMemoryPct.value
       ) {
-        runAdmissionMemoryDeferralCount += 1;
+        if (take) runAdmissionMemoryDeferralCount += 1;
         return {
           granted: false as const,
           reason: "memory_pressure" as const,
@@ -139,12 +163,12 @@ export function createHostRunAdmission(input: {
           cgroupDir: memoryPressure.cgroupDir,
         };
       }
-      inFlightHostRunReservations += 1;
+      if (take) reservations.count += 1;
       return { granted: true as const, reason: "granted" as const, hostRunningCount, hostInUse };
     });
   }
 
-  type Reservation = Awaited<ReturnType<typeof reserve>>;
+  type Reservation = Awaited<ReturnType<typeof decide>>;
 
   // Details the deferral logger emits for a memory-pressure refusal so the one warn per
   // deferral carries the numbers an operator needs to tell memory backoff from ceiling throttling.
@@ -165,7 +189,7 @@ export function createHostRunAdmission(input: {
   }
 
   function release() {
-    inFlightHostRunReservations = Math.max(0, inFlightHostRunReservations - 1);
+    reservations.count = Math.max(0, reservations.count - 1);
   }
 
   function recordDeferral(agentId: string, details: Record<string, unknown>, opts?: { message?: string }) {
@@ -176,7 +200,7 @@ export function createHostRunAdmission(input: {
         agentId,
         hostMaxConcurrentRuns: hostRunCeiling.value,
         hostCeilingSource: hostRunCeiling.source,
-        inFlightHostRunReservations,
+        inFlightHostRunReservations: reservations.count,
         hostCeilingDeferralCount,
         deferredAgentCount: hostCeilingDeferredAgentIds.size,
         ...details,
@@ -185,13 +209,23 @@ export function createHostRunAdmission(input: {
     );
   }
 
+  /** A refusal that `probe` reported: `reserve` never ran, so count it here. */
+  function recordProbeDeferral(agentId: string, details: Record<string, unknown>) {
+    const memory = details.deferralReason === "memory_pressure";
+    if (memory) runAdmissionMemoryDeferralCount += 1;
+    recordDeferral(agentId, details,
+      memory ? { message: "heartbeat dispatch deferred by cgroup memory pressure" } : undefined);
+  }
+
   return {
     hostRunCeiling,
     countAgentsWithQueuedRuns,
     countRunningRunsHostWide,
     reserve,
+    probe,
     release,
     recordDeferral,
+    recordProbeDeferral,
     memoryPressureDeferralDetails,
     deferredAgentIds: hostCeilingDeferredAgentIds,
     getState: async () => {
@@ -201,7 +235,7 @@ export function createHostRunAdmission(input: {
         source: hostRunCeiling.source,
         vcpuCount: hostRunCeiling.vcpuCount,
         hostRunningCount: await countRunningRunsHostWide(),
-        inFlightReservations: inFlightHostRunReservations,
+        inFlightReservations: reservations.count,
         deferralCount: hostCeilingDeferralCount,
         deferredAgentIds: [...hostCeilingDeferredAgentIds],
         // Memory-pressure admission backoff observability: the last sampled cgroup reading

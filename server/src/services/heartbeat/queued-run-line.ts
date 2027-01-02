@@ -128,12 +128,14 @@ export async function queuedRunDispatchFacts<R extends QueuedRunDispatchRun>(
     dependencyReadiness: Map<string, { isDependencyReady: boolean }>;
     issueById: Map<string, { status: string; priority: string | null; createdByUserId?: string | null }>;
     shareDeferred?: (runId: string) => boolean;
+    /** Resolve who asked even for a single run; its own order does not need it, ranking across agents does. */
+    checkPersonOrigin?: boolean;
     now: Date;
   },
 ): Promise<{ facts: Array<QueuedRunDispatchFacts & { run: R }>; dispatchInput: QueuedRunDispatchInput; personOriginChecked: boolean }> {
   const { agent, queuedRuns, dependencyReadiness, issueById, now } = input;
   const wakeReasonOf = (run: R) => readNonEmptyString(parseObject(run.contextSnapshot).wakeReason);
-  const personOriginChecked = queuedRuns.length > 1;
+  const personOriginChecked = Boolean(input.checkPersonOrigin) || queuedRuns.length > 1;
   const requestIds = [...new Set(queuedRuns.flatMap(run => run.wakeupRequestId ? [run.wakeupRequestId] : []))];
   const userRequests = personOriginChecked && requestIds.length
     ? await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(

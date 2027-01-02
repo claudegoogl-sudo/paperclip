@@ -86,7 +86,7 @@ import {
   createHeartbeatScheduling,
   formatIssueIdentifierLink,
 } from "./heartbeat/scheduling.js";
-import { createHostRunAdmission } from "./heartbeat/host-admission.js";
+import { createHostRunAdmission, sharedHostRunReservations } from "./heartbeat/host-admission.js";
 import { canApplyTaskWorkspaceSelectionAtAdmission, taskWorkspaceRuntimeSelectionEnabled } from "./execution-workspace-policy.js";
 import { agentExecutionStopBlocker } from "./agent-execution-stop.js";
 import {
@@ -878,6 +878,8 @@ export interface HeartbeatServiceOptions {
     stage: "claim" | "dispatch";
   }) => Promise<void>;
   pluginWorkerManager?: PluginWorkerManager;
+  /** Fork: this instance runs the run slot hand-outs of the server (see run-slot-handout.ts). */
+  ownsRunSlotHandOut?: boolean;
   environmentRuntime?: HeartbeatEnvironmentRuntime;
   runtimeEnv?: Record<string, string | undefined>;
   /**
@@ -1415,6 +1417,7 @@ export function heartbeatService(
     db,
     runtimeEnv,
     runOccupiesHostSlot: (row) => runOccupiesHostSlot(row),
+    reservations: sharedHostRunReservations(db),
   });
   const heartbeatQueue = createHeartbeatQueue(db, {
     hostRunAdmission,

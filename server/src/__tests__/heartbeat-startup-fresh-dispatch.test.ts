@@ -21,6 +21,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { heartbeatService, startTaskDrain, stopTaskDrain } from "../services/heartbeat.ts";
+import { resetStartupRecoveryStateForTests, setStartupRecoveryPhase } from "../startup-recovery-state.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -49,6 +50,7 @@ describeEmbeddedPostgres("heartbeat startup dispatch of queued runs without prio
   afterEach(async () => {
     stopTaskDrain();
     await heartbeatService(db).drainActiveRunExecutions();
+    resetStartupRecoveryStateForTests();
     await db.delete(heartbeatRunEvents);
     await db.delete(activityLog);
     await db.delete(costEvents);
@@ -147,6 +149,8 @@ describeEmbeddedPostgres("heartbeat startup dispatch of queued runs without prio
       { status: "failed", startedAt: new Date(Date.now() - 120_000), finishedAt: new Date(Date.now() - 90_000) });
     const retryRunId = await seedQueuedRun(companyId, retrying.agentId, retrying.issueId, { retryOfRunId: failedRunId });
 
+    // As at boot: until recovery has run, a run that ends gives no slot to another agent.
+    setStartupRecoveryPhase("recovering");
     const heartbeat = heartbeatService(db);
     const result = await heartbeat.resumeFreshQueuedRunsAtStartup();
     await heartbeat.drainActiveRunExecutions();

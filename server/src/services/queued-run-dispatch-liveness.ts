@@ -3,8 +3,8 @@ import { agents, companies, heartbeatRuns, type Db } from "@paperclipai/db";
 import { instanceSettingsService, isTruthyRuntimeEnvValue, resolveWorktreeRunExecutionActivation } from "./instance-settings.js";
 import { maxConcurrentRunsSql } from "./heartbeat/timer-policy.js";
 
-export const QUEUED_RUN_REDRIVE_AFTER_MS = 60_000;
-export const QUEUED_RUN_REDRIVE_MAX_INTERVAL_MS = 15 * 60_000;
+/** A queued run with a free slot and no new event starts within 60 s: re-drive every 45 s. */
+export const QUEUED_RUN_REDRIVE_INTERVAL_MS = 45_000;
 export const QUEUED_RUN_REDRIVE_DELAY_MS = 1_000;
 export const QUEUED_RUN_NOT_DISPATCHED = "queued_run_not_dispatched";
 
@@ -100,7 +100,7 @@ export type QueuedRunRedrivePlan = { companyIds: string[]; nextAt: number | null
  * after an instance-wide pass) and keeps the others, so a company-scoped pass
  * never reads another company's queue. */
 export function createQueuedRunRedriveSchedule(now: () => number = Date.now) {
-  const tracked = new Map<string, { run: UndispatchedQueuedRun; count: number; dueAt: number }>();
+  const tracked = new Map<string, { run: UndispatchedQueuedRun; dueAt: number }>();
   return {
     refresh(scope: "all" | ReadonlySet<string>, runs: readonly UndispatchedQueuedRun[]): QueuedRunRedrivePlan {
       const current = now();
@@ -111,7 +111,7 @@ export function createQueuedRunRedriveSchedule(now: () => number = Date.now) {
       for (const run of runs) {
         const prior = tracked.get(run.runId);
         tracked.set(run.runId, prior ? { ...prior, run }
-          : { run, count: 0, dueAt: run.createdAt.getTime() + QUEUED_RUN_REDRIVE_AFTER_MS });
+          : { run, dueAt: run.createdAt.getTime() + QUEUED_RUN_REDRIVE_INTERVAL_MS });
       }
       const companyIds = new Set<string>();
       let nextAt: number | null = null;
@@ -119,8 +119,7 @@ export function createQueuedRunRedriveSchedule(now: () => number = Date.now) {
         let dueAt = entry.dueAt;
         if (entry.dueAt <= current) {
           companyIds.add(entry.run.companyId);
-          tracked.set(runId, { ...entry, count: entry.count + 1,
-            dueAt: current + Math.min(QUEUED_RUN_REDRIVE_AFTER_MS * 2 ** entry.count, QUEUED_RUN_REDRIVE_MAX_INTERVAL_MS) });
+          tracked.set(runId, { ...entry, dueAt: current + QUEUED_RUN_REDRIVE_INTERVAL_MS });
           dueAt = current + QUEUED_RUN_REDRIVE_DELAY_MS;
         }
         nextAt = nextAt === null ? dueAt : Math.min(nextAt, dueAt);

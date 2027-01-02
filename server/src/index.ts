@@ -1175,10 +1175,11 @@ async function startServerWithDatabaseTeardown(
       }
     },
   });
+  const mainHeartbeatOptions = { pluginWorkerManager, ownsRunSlotHandOut: true };
   const heartbeat = config.heartbeatSchedulerEnabled
-    ? heartbeatService(db as any, { pluginWorkerManager })
+    ? heartbeatService(db as any, mainHeartbeatOptions)
     : null;
-  const accountingHeartbeat = heartbeat ?? heartbeatService(db as any, { pluginWorkerManager });
+  const accountingHeartbeat = heartbeat ?? heartbeatService(db as any, mainHeartbeatOptions);
   // A native run whose controller the ownership reconciler proves gone is re-checked here,
   // so a crashed old server's runs end or resume without another server boot.
   if (heartbeat) registerNativeRestartRecheck(runIds => heartbeat.recoverNativeRunsAfterRestart(new Date(), runIds));

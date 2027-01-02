@@ -6,12 +6,16 @@ import { DELIVERY_QUEUES } from "../delivery-work-notifications.js";
 import { createQueuedRunRedriveSchedule, type QueuedRunRedrivePlan, type UndispatchedQueuedRun } from "../queued-run-dispatch-liveness.js";
 import { nextAutomaticRunWakeAt, takeDueAutomaticRunWakes } from "../recovery/automatic-run-brake.js";
 
+// The re-drive of runs no event started. One pass serves them all: free slots are host-wide.
+const PERIODIC_SCOPE = JSON.stringify({ periodic: true });
+type DispatchScope = Partial<RunDispatchScope> & { periodic?: boolean };
+
 export function registerRunDispatchWork(
   coordinator: ReturnType<typeof createDeliveryWorkCoordinator>,
   owner: {
     promoteDueScheduledRetries(): Promise<unknown>;
     nextScheduledRetryAt(): Promise<number | null>;
-    resumeQueuedRunsAfterDrain(scope?: RunDispatchScope): Promise<unknown>;
+    resumeQueuedRunsAfterDrain(scope?: DispatchScope): Promise<unknown>;
     listUndispatchedQueuedRuns?(scope?: RunDispatchScope): Promise<UndispatchedQueuedRun[]>;
     schedulingSuppressed(): Promise<boolean>;
   },
@@ -52,9 +56,9 @@ export function registerRunDispatchWork(
           return;
         }
         try {
-          const scope = requested[index] === "*" ? undefined : JSON.parse(requested[index]) as RunDispatchScope;
+          const scope = requested[index] === "*" ? undefined : JSON.parse(requested[index]) as DispatchScope;
           await owner.resumeQueuedRunsAfterDrain(scope);
-          if (!scope) dispatched = "all";
+          if (!scope?.companyId) dispatched = "all";
           else if (dispatched !== "all") dispatched.add(scope.companyId);
         } catch (error) {
           for (const hint of requested.slice(index)) scopes.add(hint);
@@ -81,7 +85,7 @@ export function registerRunDispatchWork(
         keep();
         throw error;
       }
-      for (const companyId of plan.companyIds) scopes.add(JSON.stringify({ companyId }));
+      if (plan.companyIds.length > 0) scopes.add(PERIODIC_SCOPE);
       const wakeAt = nextAutomaticRunWakeAt();
       return plan.nextAt === null ? wakeAt : wakeAt === null ? plan.nextAt : Math.min(plan.nextAt, wakeAt);
     },

@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { agents, companies, createDb, heartbeatRuns } from "@paperclipai/db";
+import { agents, authUsers, companies, companyMemberships, createDb, heartbeatRuns } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -65,32 +68,55 @@ if (!embeddedPostgresSupport.supported) {
   );
 }
 
+// A process-adapter run stays `running` until the test writes the stop file.
+const WAIT_FOR_STOP = `
+  const fs = require("fs");
+  setInterval(() => { if (fs.existsSync(process.argv[1])) process.exit(0); }, 20);
+`;
+
 describeEmbeddedPostgres("host-wide concurrent-run ceiling", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
+  const services: Array<ReturnType<typeof heartbeatService>> = [];
+  let stopDir = "";
+
   beforeAll(async () => {
+    stopDir = await mkdtemp(join(tmpdir(), "host-run-ceiling-"));
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-host-run-ceiling-");
     db = createDb(tempDb.connectionString);
   }, 45_000);
 
+  // A run that ends gives its slot to any waiting agent, so no execution may outlive its test.
   afterEach(async () => {
+    await db.update(heartbeatRuns).set({ status: "cancelled", finishedAt: new Date() })
+      .where(inArray(heartbeatRuns.status, ["queued", "scheduled_retry"]));
+    await writeFile(join(stopDir, "stop"), "");
+    for (const service of services.splice(0)) await service.drainActiveRunExecutions();
+    await rm(join(stopDir, "stop"));
     await resetEmbeddedPostgresTestDatabase(db);
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await tempDb?.cleanup();
+    await rm(stopDir, { recursive: true, force: true });
   });
 
   function buildHeartbeat(hostCeiling: number) {
-    return heartbeatService(db, {
+    const heartbeat = heartbeatService(db, {
       runtimeEnv: { [HOST_MAX_CONCURRENT_RUNS_ENV_VAR]: String(hostCeiling) },
     });
+    services.push(heartbeat);
+    return heartbeat;
   }
 
-  async function seedAgent(input: { maxConcurrentRuns?: number } = {}) {
+  // `occupant`: holds a slot through a seeded `running` row and never executes. The host count
+  // believes a pid only for a local child adapter, so it needs one.
+  async function seedAgent(input: { maxConcurrentRuns?: number; occupant?: boolean } = {}) {
     const companyId = randomUUID();
     const agentId = randomUUID();
+    await db.insert(authUsers).values({ id: "responsible-user", name: "Sponsor", email: "sponsor@example.test",
+      createdAt: new Date(), updatedAt: new Date() }).onConflictDoNothing();
     await db.insert(companies).values({
       id: companyId,
       name: `Company ${companyId.slice(0, 8)}`,
@@ -98,14 +124,17 @@ describeEmbeddedPostgres("host-wide concurrent-run ceiling", () => {
       requireBoardApprovalForNewAgents: false,
       defaultResponsibleUserId: "responsible-user",
     });
+    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "responsible-user",
+      membershipRole: "operator", status: "active" });
     await db.insert(agents).values({
       id: agentId,
       companyId,
       name: `Agent${agentId.slice(0, 8)}`,
       role: "engineer",
       status: "active",
-      adapterType: "claude_local",
-      adapterConfig: {},
+      adapterType: input.occupant ? "claude_local" : "process",
+      adapterConfig: input.occupant ? {}
+        : { command: process.execPath, args: ["-e", WAIT_FOR_STOP, join(stopDir, "stop")] },
       runtimeConfig: {
         heartbeat: { wakeOnDemand: true, maxConcurrentRuns: input.maxConcurrentRuns ?? 20 },
       },
@@ -173,7 +202,7 @@ describeEmbeddedPostgres("host-wide concurrent-run ceiling", () => {
 
   it("AC2: a run refused by the ceiling stays queued, is observable, and is dispatched once a slot frees", async () => {
     const heartbeat = buildHeartbeat(1);
-    const occupant = await seedAgent();
+    const occupant = await seedAgent({ occupant: true });
     const occupantRunId = await seedRun({ ...occupant, status: "running", live: true });
 
     const waiting = await seedAgent();
@@ -203,7 +232,7 @@ describeEmbeddedPostgres("host-wide concurrent-run ceiling", () => {
 
   it("AC5: repeated deferred dispatch passes converge and leak no slots", async () => {
     const heartbeat = buildHeartbeat(1);
-    const occupant = await seedAgent();
+    const occupant = await seedAgent({ occupant: true });
     await seedRun({ ...occupant, status: "running", live: true });
 
     const waiting = await seedAgent();
@@ -241,7 +270,7 @@ describeEmbeddedPostgres("host-wide concurrent-run ceiling", () => {
 
   it("AC1: the ceiling is enforced across companies, not just within one", async () => {
     const heartbeat = buildHeartbeat(1);
-    const first = await seedAgent();
+    const first = await seedAgent({ occupant: true });
     const second = await seedAgent();
     expect(first.companyId).not.toBe(second.companyId);
 
@@ -258,7 +287,7 @@ describeEmbeddedPostgres("host-wide concurrent-run ceiling", () => {
     // toward the host ceiling, or a couple of orphans would stall every agent on a low ceiling.
     const heartbeat = buildHeartbeat(1);
 
-    const orphanAgent = await seedAgent();
+    const orphanAgent = await seedAgent({ occupant: true });
     await seedRun({ ...orphanAgent, status: "running" }); // no `live` -> no pid -> orphan
 
     const state = await heartbeat.getHostRunCeilingState();
