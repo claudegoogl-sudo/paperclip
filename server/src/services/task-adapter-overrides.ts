@@ -45,9 +45,12 @@ function isOverrideValue(key: string, value: unknown): value is string {
   return parts.every(isSafeTaskArgument);
 }
 
-/** Key names are caller input: bound them before they go into an error or a log line. */
+/**
+ * Key names are caller input: bound them before they go into an error or a log
+ * line. The bound leaves room for a full setting path with its prefix.
+ */
 function printableKeys(keys: string[]): string[] {
-  return keys.sort().slice(0, 20).map((key) => key.replace(/\p{Cc}/gu, "").slice(0, 64));
+  return keys.sort().slice(0, 20).map((key) => key.replace(/\p{Cc}/gu, "").slice(0, 128));
 }
 
 export function describeKeys(keys: string[]) {
