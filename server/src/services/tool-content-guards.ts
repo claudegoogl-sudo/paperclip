@@ -48,6 +48,66 @@ function scanPromptInjection(value: unknown): string[] {
     .map((pattern) => pattern.code);
 }
 
+// Oversized results must not silently drop the model check: the size is chosen
+// by whoever controls part of the tool output. Screen them in overlapping
+// windows, each sized to fit the classifier request limit.
+const PROMPT_INJECTION_WINDOW_CHARS = 96 * 1024;
+const PROMPT_INJECTION_MIN_WINDOW_CHARS = 8 * 1024;
+const PROMPT_INJECTION_WINDOW_OVERLAP_CHARS = 4 * 1024;
+const PROMPT_INJECTION_MAX_WINDOWS = 24;
+
+function promptInjectionWindows(text: string, windowChars: number): string[] {
+  const windows: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(text.length, start + windowChars);
+    // Never cut between the halves of a surrogate pair.
+    if (end < text.length && /[\ud800-\udbff]/.test(text[end - 1] ?? "")) end -= 1;
+    windows.push(text.slice(start, end));
+    if (end >= text.length) break;
+    start = end - PROMPT_INJECTION_WINDOW_OVERLAP_CHARS;
+  }
+  return windows;
+}
+
+type WindowedClassification =
+  | { kind: "classified"; findings: string[]; metadata: PromptInjectionDetectorMetadata }
+  | { kind: "fallback"; outcome: Extract<PromptInjectionModelOutcome, { status: "unavailable" | "failed" }> }
+  | { kind: "unscreened"; windows: number };
+
+async function classifyInWindows(
+  text: string,
+  classifier: (content: string) => Promise<PromptInjectionModelOutcome>,
+): Promise<WindowedClassification> {
+  for (let size = PROMPT_INJECTION_WINDOW_CHARS; size >= PROMPT_INJECTION_MIN_WINDOW_CHARS; size = Math.floor(size / 2)) {
+    const windows = promptInjectionWindows(text, size);
+    if (windows.length > PROMPT_INJECTION_MAX_WINDOWS) break;
+    const findings = new Set<string>();
+    let metadata: PromptInjectionDetectorMetadata | undefined;
+    let tooLarge = false;
+    for (const window of windows) {
+      const outcome = await classifier(window);
+      if (outcome.status !== "classified") {
+        // A window the request limit rejects (escaping can inflate it) is retried
+        // smaller. Any other failure is an outage: same regex fallback as before.
+        if (outcome.reason === "input_too_large") { tooLarge = true; break; }
+        return { kind: "fallback", outcome };
+      }
+      metadata ??= { detector: "model", model: outcome.model, invocationId: outcome.invocationId, policyVersion: outcome.policyVersion, windows: windows.length };
+      if (outcome.violation || outcome.findings.length > 0) {
+        for (const finding of outcome.findings) findings.add(finding);
+        return {
+          kind: "classified",
+          findings: [...findings],
+          metadata: { detector: "model", model: outcome.model, invocationId: outcome.invocationId, policyVersion: outcome.policyVersion, windows: windows.length },
+        };
+      }
+    }
+    if (!tooLarge) return { kind: "classified", findings: [], metadata: metadata! };
+  }
+  return { kind: "unscreened", windows: promptInjectionWindows(text, PROMPT_INJECTION_MIN_WINDOW_CHARS).length };
+}
+
 export class ToolActionSigningSecretMissingError extends Error {
   constructor(cause?: unknown) {
     super(
@@ -325,6 +385,17 @@ export function summarizeToolValue(value: unknown) {
   };
 }
 
+// Redaction can only hide text from the model. Normalise both sides through one
+// JSON round trip so key order and whitespace never count as hidden text.
+function normalizeJsonText(text: string | undefined): string {
+  if (text === undefined) return "";
+  try { return JSON.stringify(JSON.parse(text)); } catch { return text; }
+}
+
+function deliveredDiffersFromScreened(delivered: unknown, screened: string): boolean {
+  return normalizeJsonText(stableSerialize(delivered)) !== normalizeJsonText(screened);
+}
+
 export async function validateToolContent(input: {
   value: unknown;
   direction: "arguments" | "result";
@@ -351,20 +422,73 @@ export async function validateToolContent(input: {
     // Wrapping allows the existing recursive redactor to handle root arrays and
     // strings, without changing the tool return value or its historical hash.
     const outbound = redactSensitiveText(stableSerialize(redactEventPayload({ value: input.value })?.value));
-    // A verdict cannot cover text hidden from the model but still delivered to
-    // the caller by the legacy return contract. Fall back before dispatch, so a
-    // secret-named field cannot conceal instructions behind a safe verdict.
-    const outcome: PromptInjectionModelOutcome | undefined = input.classifier
-      ? outbound !== stableSerialize(redactedValue)
-        ? { status: "unavailable", reason: "input_redaction_mismatch" }
-        : await input.classifier(outbound)
+    // The model always sees the redacted text. Redaction can make `outbound`
+    // differ from what the caller receives (root strings/arrays are returned raw;
+    // integer-like object keys reorder under JSON.parse), and that difference is
+    // reachable by whoever controls part of the tool output, so it must never
+    // switch the model check off (PLA-14364). The regex scan below always runs
+    // over the complete original value, so instructions inside a redacted field
+    // are still caught when a regex matches. Residual: a paraphrase that sits
+    // only inside a redacted field is not seen by the model. PLA-14367: that case
+    // is flagged `prompt_injection_partially_screened` and blocked in block mode.
+    let outcome: PromptInjectionModelOutcome | undefined = input.classifier
+      ? await input.classifier(outbound)
       : undefined;
-    if (outcome?.status === "classified") {
-      promptFindings = outcome.findings;
+    let modelFindings: string[] | undefined;
+    if (outcome && outcome.status !== "classified" && outcome.reason === "input_too_large" && input.classifier) {
+      // The guard is configured and reachable; only the size is a problem. Do not
+      // let size switch the model check off: screen in windows, else fail closed.
+      const windowed = await classifyInWindows(outbound, input.classifier);
+      if (windowed.kind === "classified") {
+        modelFindings = windowed.findings;
+        detectorMetadata = windowed.metadata;
+        outcome = undefined;
+      } else if (windowed.kind === "fallback") {
+        outcome = windowed.outcome;
+      } else {
+        detectorMetadata = { detector: "regex", fallbackReason: "input_too_large", windows: windowed.windows };
+        findings.push("prompt_injection_unscreened");
+        if (promptInjectionMode === "block") {
+          throw new ToolContentValidationError(
+            "Tool result is too large to screen for prompt injection and was blocked",
+            "prompt_injection_unscreened",
+            ["prompt_injection_unscreened"],
+            detectorMetadata,
+          );
+        }
+        outcome = undefined;
+      }
+    }
+    // The regex scan always runs. A model verdict adds to it and never replaces
+    // it, so a model false negative cannot clear text the regexes catch.
+    const regexFindings = scanPromptInjection(input.value);
+    // PLA-14367: the model saw `outbound`. If the caller receives text that
+    // differs from it (root strings/arrays are returned raw), the part the model
+    // did not see is delivered unscreened by the model. Only the regexes cover it.
+    const modelRan = Boolean(modelFindings) || outcome?.status === "classified";
+    const partiallyScreened = modelRan && deliveredDiffersFromScreened(redactedValue, outbound);
+    if (modelFindings) {
+      promptFindings = [...new Set([...modelFindings, ...regexFindings])];
+    } else if (outcome?.status === "classified") {
+      promptFindings = [...new Set([...outcome.findings, ...regexFindings])];
       detectorMetadata = { detector: "model", model: outcome.model, invocationId: outcome.invocationId, policyVersion: outcome.policyVersion };
     } else {
-      promptFindings = scanPromptInjection(input.value);
-      detectorMetadata = { detector: "regex", ...(outcome ? { fallbackReason: outcome.reason, model: outcome.model, invocationId: outcome.invocationId } : {}) };
+      promptFindings = regexFindings;
+      detectorMetadata ??= { detector: "regex", ...(outcome ? { fallbackReason: outcome.reason, model: outcome.model, invocationId: outcome.invocationId } : {}) };
+    }
+    if (partiallyScreened) {
+      detectorMetadata = { ...detectorMetadata!, detector: "model", partiallyScreened: true };
+      findings.push("prompt_injection_partially_screened");
+      // Fail secure: in block mode a result that carries text the model did not
+      // see is treated as unscreened, unless a regex already blocks it below.
+      if (promptInjectionMode === "block" && promptFindings.length === 0) {
+        throw new ToolContentValidationError(
+          "Tool result carries content that was redacted from the prompt-injection check and was blocked",
+          "prompt_injection_unscreened",
+          ["prompt_injection_partially_screened"],
+          detectorMetadata,
+        );
+      }
     }
   }
   if (promptFindings.length > 0) {
