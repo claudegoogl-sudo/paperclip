@@ -390,6 +390,7 @@ import {
   STALE_REOPEN_PENDING_CONSUMPTION_GRACE_MS,
 } from "../services/execution-workspaces.js";
 import { decisionTrainingService } from "../services/decision-training.js";
+import { assertCheckoutRunOfAgent } from "../services/issue-lock-run.js";
 import { feedbackService } from "../services/feedback.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import {
@@ -18509,6 +18510,15 @@ export function issueRoutes(
       const checkoutRunId = requireAgentRunId(req, res);
       if (req.actor.type === "agent" && !checkoutRunId) return;
       if (req.body.expectedStatuses.includes("blocked") && !(await assertAgentMayLeaveBlocked(req, res, issue, "in_progress"))) return;
+      // svc.checkout refuses a foreign run too, but only after the reopen below.
+      if (closedExecutionWorkspace && checkoutRunId) {
+        await assertCheckoutRunOfAgent(db, {
+          issueId: issue.id,
+          companyId: issue.companyId,
+          agentId: req.body.agentId,
+          runId: checkoutRunId,
+        });
+      }
 
       // Reopen the closed isolated workspace only after the run-id gate passes. A
       // rejected checkout must not rebuild and republish the workspace as active.
