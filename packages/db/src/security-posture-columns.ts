@@ -2192,6 +2192,376 @@ export const SECURITY_POSTURE_COLUMNS = [
     column: "status",
     reason: "State of a remote MCP task read by tool-gateway.ts before results are returned or polling continues. Dangerous value: a live state on a closed task.",
   },
+  {
+    table: "agents",
+    column: "created_by_user_id",
+    reason: "Creator-owner shortcut: a board user who created an agent draft may configure it via assertCanCreateAgentsForCompany instead of the update check (routes/agents.ts:1894-1898); flatten hands setup rights to another user.",
+  },
+  {
+    table: "case_access_sources",
+    column: "case_id",
+    reason: "Scope of the trust sources: assertCaseTrustedForExecution reads sources by caseId (case-access.ts:61); deleting/re-pointing rows hides a low-trust source from the check.",
+  },
+  {
+    table: "case_access_sources",
+    column: "source_id",
+    reason: "Issue/project whose trust and policy the case inherits and is checked for (case-access.ts:85,90); flatten removes it from the trust check (fail-open).",
+  },
+  {
+    table: "case_access_sources",
+    column: "source_kind",
+    reason: "Selects whether sourceId is checked as an issue or a project (case-access.ts:85,90); flatten skips the check.",
+  },
+  {
+    table: "case_handoffs",
+    column: "actor_context",
+    reason: "Stored snapshot of the original actor's authority (source, key id, session id, scope, on-behalf-of); restoreCaseHandoffActor re-validates against it at delivery (case-handoff-authority.ts:35-107). Flatten widens or swaps the restored authority. Holds ids, not secret values.",
+  },
+  {
+    table: "case_handoffs",
+    column: "actor_id",
+    reason: "Identity of the actor whose authority is restored; must equal actor_context.actorId (case-handoff-authority.ts:59) and the agent key owner (:98); also idempotency scope (case-handoffs.ts:351).",
+  },
+  {
+    table: "case_handoffs",
+    column: "actor_type",
+    reason: "Selects the user vs agent restore path (case-handoff-authority.ts:64,93); flatten routes an agent handoff through the user path or the reverse.",
+  },
+  {
+    table: "case_handoffs",
+    column: "applied_issue_status_version",
+    reason: "Stale-state fence: delivery requires issue.statusVersion equal to the version recorded at assignment (case-handoff-delivery.ts:90).",
+  },
+  {
+    table: "case_handoffs",
+    column: "case_id",
+    reason: "Scope of a handoff: current-handoff lookups for a case filter on it (case-context.ts:80,98).",
+  },
+  {
+    table: "case_handoffs",
+    column: "destination_kind",
+    reason: "Selects agent vs other destination paths and the authority branch (case-handoff-delivery.ts:130,139; case-handoff-authority.ts:113); flatten reroutes delivery.",
+  },
+  {
+    table: "case_handoffs",
+    column: "expected_issue_status_version",
+    reason: "Stale-state fence: handoff applies only if issue.statusVersion equals it (case-handoffs.ts:244; case-handoff-delivery.ts:94).",
+  },
+  {
+    table: "case_handoffs",
+    column: "from_agent_id",
+    reason: "Source agent that must still be the assignee (case-handoff-delivery.ts:94) and run owner (case-handoff-authority.ts:128); flatten changes whose authority the handoff carries.",
+  },
+  {
+    table: "case_handoffs",
+    column: "input_fingerprint",
+    reason: "Replay integrity: same idempotency key with a different fingerprint is refused (case-handoffs.ts:354); flatten lets a reused key carry other input.",
+  },
+  {
+    table: "case_handoffs",
+    column: "issue_id",
+    reason: "Binds the handoff to its task; delivery and supersede logic key on eq(issueId) and compare with case.workIssueId (case-handoffs.ts:221; case-handoff-delivery.ts:88).",
+  },
+  {
+    table: "case_handoffs",
+    column: "responsible_user_id",
+    reason: "Delivery requires issue.responsibleUserId equal to the recorded user (case-handoffs.ts:244); agent key responsibleUserId must match on-behalf-of (case-handoff-authority.ts:102).",
+  },
+  {
+    table: "case_handoffs",
+    column: "source_run_id",
+    reason: "Origin run whose agent and pinned authority are re-checked at delivery (case-handoff-authority.ts:94,113,128); cancel logic keys on it (agent-run-cancellation.ts:34).",
+  },
+  {
+    table: "case_handoffs",
+    column: "state",
+    reason: "State machine gate: only PENDING states (awaiting_release/pending_dispatch/delivered) are delivered or injected into context (case-handoff-delivery.ts:130,139; case-context.ts:82); flatten revives a cancelled handoff.",
+  },
+  {
+    table: "case_handoffs",
+    column: "to_agent_id",
+    reason: "Target agent: context is injected only for eq(toAgentId, agentId) at the current version (case-context.ts:81); flatten shows a handoff to another agent.",
+  },
+  {
+    table: "case_handoffs",
+    column: "version",
+    reason: "Current-handoff fence compared with cases.handoff_version (case-context.ts:81; case-handoff-delivery.ts:88).",
+  },
+  {
+    table: "cases",
+    column: "handoff_version",
+    reason: "Stale-handoff fence: a handoff is current only if its version equals cases.handoff_version (case-context.ts:81; case-handoff-delivery.ts:88); flatten revives or kills a handoff.",
+  },
+  {
+    table: "cases",
+    column: "work_issue_id",
+    reason: "Binds the case to its work issue; case read access and the trust check run against that issue (case-access.ts:85; case-context.ts:38-39; case-handoff-delivery.ts:88).",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "access_secret_id",
+    reason: "Reference to the Slack access-token secret resolved for API calls (manager-grants.ts:170,196); flatten points the grant at another secret. Reference only.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "manager_app_id",
+    reason: "Grant scope: grants are matched on eq(managerAppId) for the Paperclip Slack manager app (manager-grants.ts:52,131); flatten moves a grant to another app.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "refresh_secret_id",
+    reason: "Reference to the Slack refresh-token secret used to re-mint access (manager-grants.ts:170,226); flatten swaps the refresh credential. Reference only.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "revision",
+    reason: "CAS fence for re-authorize/revoke transitions (manager-grants.ts:136,198,208,223): a stale authorization must fail with conflict.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "slack_user_id",
+    reason: "Identity binding: install is refused when existing.slackUserId differs from the authenticated Slack user (manager-grants.ts:124; test-message.ts:83).",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "status",
+    reason: "Grant state gate: only status='active' grants are used (manager-grants.ts:52; test-message.ts:84); reauthorize/revoked block use.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "user_id",
+    reason: "Ownership: grants are used only for eq(userId, actor.userId) (manager-grants.ts:52,63); flatten lends a grant to another Paperclip user.",
+  },
+  {
+    table: "chat_slack_manager_grants",
+    column: "workspace_id",
+    reason: "Workspace scope matched against the Slack identity (manager-grants.ts:124,131,247); flatten applies a grant to another workspace.",
+  },
+  {
+    table: "chat_slack_registrations",
+    column: "manager_grant_id",
+    reason: "Links a Slack registration to the manager grant that holds its credentials; restart/reauthorize logic and failed-state handling key on it (manager-grants.ts:146; endpoints.ts:420). Flatten re-attaches a registration to another user's grant.",
+  },
+  {
+    table: "company_secrets",
+    column: "owner_agent_id",
+    reason: "Instance-secret ownership: resolve allowed only when owner agent/project/plugin equal the requester (secrets.ts:1509-1511) and read/set filter on them (secrets.ts:3659-3660,3676); flatten hands a plugin-owned instance secret to another owner.",
+  },
+  {
+    table: "company_secrets",
+    column: "owner_plugin_id",
+    reason: "Instance-secret ownership: resolve allowed only when owner agent/project/plugin equal the requester (secrets.ts:1509-1511) and read/set filter on them (secrets.ts:3659-3660,3676); flatten hands a plugin-owned instance secret to another owner.",
+  },
+  {
+    table: "company_secrets",
+    column: "owner_project_id",
+    reason: "Instance-secret ownership: resolve allowed only when owner agent/project/plugin equal the requester (secrets.ts:1509-1511) and read/set filter on them (secrets.ts:3659-3660,3676); flatten hands a plugin-owned instance secret to another owner.",
+  },
+  {
+    table: "issues",
+    column: "workspace_binding_revision",
+    reason: "CAS fence on task workspace selection: stale changes fail with conflict (execution-workspaces.ts:1687,1704); flatten re-opens stale selections.",
+  },
+  {
+    table: "mcp_attachment_uploads",
+    column: "grant_id",
+    reason: "Ownership binding of an upload to its OAuth grant: a ticket is refused when upload.grantId differs from the ticket's grant (file-transfers.ts:164); flatten (NULL) skips the grant match.",
+  },
+  {
+    table: "mcp_attachment_uploads",
+    column: "work_session_id",
+    reason: "Session binding: upload.workSessionId must equal the ticket's (file-transfers.ts:164); also joined to the Dot assignment for feedback (native-deliverable-feedback.ts:54,57).",
+  },
+  {
+    table: "mcp_file_tickets",
+    column: "work_session_id",
+    reason: "Session gate: tickets with no work session are refused for session transfers and tickets with one are refused for non-session paths (file-transfers.ts:141,147,164).",
+  },
+  {
+    table: "company_observability",
+    column: "capture",
+    reason: "Data-egress policy: what is exported (userPrompts, assistantResponses, toolDetails; DEFAULT_AGENT_OBSERVABILITY_CAPTURE in agent-observability.ts); flatten to all-true widens exported content.",
+  },
+  {
+    table: "company_observability",
+    column: "credentials_secret_id",
+    reason: "Secret reference for the export credentials (agent-observability.ts:52,90); flatten re-points the exporter at another secret. Reference only.",
+  },
+  {
+    table: "company_observability",
+    column: "destination",
+    reason: "Where telemetry is sent (provider/URL) and which credentials it needs (agent-observability.ts:53,68); flatten redirects exported prompts and tool details to another sink.",
+  },
+  {
+    table: "company_observability",
+    column: "enabled",
+    reason: "Master switch for exporting agent observability (agent-observability.ts:125,151); flatten to true starts an export.",
+  },
+  {
+    table: "company_observability",
+    column: "header_names",
+    reason: "Names of credential headers the exporter requires (agent-observability.ts:53,85); flatten changes which headers are applied or trips the credential guard.",
+  },
+  {
+    table: "company_prompt_injection_prevention",
+    column: "connection_id",
+    reason: "Selects the classifier AI connection; resolve() throws not_configured when NULL and re-validates the connection/grant (prompt-injection-prevention.ts:82,108); flatten disarms or redirects the guard.",
+  },
+  {
+    table: "company_prompt_injection_prevention",
+    column: "enabled",
+    reason: "On/off switch of the prompt-injection guard: resolve() throws 'disabled' when false (prompt-injection-prevention.ts:83); default false; flatten to false disarms the control.",
+  },
+  {
+    table: "company_prompt_injection_prevention",
+    column: "grant_id",
+    reason: "Grant authorising use of the classifier connection, re-validated per call (prompt-injection-prevention.ts:72,108); flatten breaks or redirects authorisation.",
+  },
+  {
+    table: "company_prompt_injection_prevention",
+    column: "model",
+    reason: "Selects the classifier model and its input-size check (prompt-injection-prevention.ts:167,189); flatten to a weaker model degrades detection.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "access_scope",
+    reason: "Visibility policy: 'company' vs 'projects' decides who may see/use skills of this source (skill-access.ts:83; skill-source-sync.ts:270); flatten to 'company' widens access.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "automatic_updates",
+    reason: "Switch for unattended pulls of remote repository content into the skill library (skill-source-sync.ts:268; skill-source-idle-schedule.ts:57); flatten to true enables supply-chain ingestion.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "import_new_skills",
+    reason: "Auto-import of newly appearing skills from a remote repo (skill-sources.ts:324); flatten to true admits unreviewed skills.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "package_mode",
+    reason: "Selects whether the whole repository or only skills are delivered to agents (skill-sources.ts:53; skill-source-sync.ts:243); flatten widens the delivered file set. Low.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "refresh_agent_id",
+    reason: "Stored refresh authority: agent on whose behalf automatic updates run, re-validated against agents (skill-source-sync.ts:116-120); flatten substitutes another agent's authority.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "refresh_grant_id",
+    reason: "Stored refresh authority: GitHub connection grant used for automatic reads (skill-source-sync.ts:120,135); flatten swaps the grant.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "refresh_local_trusted",
+    reason: "Stored refresh authority: lets automatic updates run as the local trusted board without a user (skill-source-sync.ts:108-109); flatten to true skips the connection requirement.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "refresh_user_id",
+    reason: "Stored refresh authority: user on whose behalf the sync acts (skill-source-sync.ts:104,191); flatten impersonates another user's connection.",
+  },
+  {
+    table: "company_skill_sources",
+    column: "removed_at",
+    reason: "Soft delete: removedAt not null excludes the source from sync and visibility (skill-source-sync.ts:35,212; skill-access.ts:83); NULL flatten resurrects a removed source.",
+  },
+  {
+    table: "company_skills",
+    column: "access_source_id",
+    reason: "Visibility gate: skills with accessSourceId are shown only to projects granted that source; NULL means unrestricted (company-skills.ts:3433; skill-access.ts:47). Flatten to NULL exposes a project-scoped skill company-wide.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "catalog_repository_id",
+    reason: "Low-trust gate: assertAcquisitionReceipt forbids a catalog-backed receipt in anonymous-only mode (execution-workspace-repositories.ts:94,423) and decides catalog re-resolution (:424); flatten to NULL bypasses the check.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "execution_workspace_id",
+    reason: "Scope: receipts are looked up and owner-verified per execution workspace and company (execution-workspace-repositories.ts:182,227,386); flatten attaches a receipt to another workspace.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "failure_code",
+    reason: "Gate for ref correction: a ref may be corrected only when failure_code = REPOSITORY_REF_NOT_FOUND and no pin exists (execution-workspace-repositories.ts:83).",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "pinned_commit",
+    reason: "Integrity pin of the published checkout: mismatch with the ownership marker raises a conflict (execution-workspace-repositories.ts:394); NULL allows ref correction (:83,191).",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "relative_path",
+    reason: "Filesystem path joined under workspace cwd (execution-workspace-repositories.ts:87) and compared to the derived path (:390,426); flatten to a crafted path is a path-traversal input.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "repo_url",
+    reason: "Clone source re-resolved at use (execution-workspace-repositories.ts:424-426,336); a flatten (with identity) points the receipt at another repository.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "repository_identity",
+    reason: "Identity compared with the resolved source and the owner receipt before reuse (execution-workspace-repositories.ts:182,390,426).",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "requested_by_issue_id",
+    reason: "Ownership of a receipt by the requesting task: task-workspace-tools lists repositories with eq(requestedByIssueId) (task-workspace-tools.ts:14); flatten shows another task's repositories.",
+  },
+  {
+    table: "execution_workspace_repositories",
+    column: "state",
+    reason: "Receipt state machine: needs_repair/pending/ready gate repair, retry and tool listing (execution-workspace-repositories.ts:83,190; task-workspace-tools.ts:15).",
+  },
+  {
+    table: "project_skill_sources",
+    column: "active",
+    reason: "Binding on/off: only active bindings count for access and sync (skill-source-idle-schedule.ts:50; skill-source-import-budget.ts:12); flatten re-enables a retired binding.",
+  },
+  {
+    table: "project_skill_sources",
+    column: "connection_id",
+    reason: "GitHub connection used to read the repository for this binding (project-skill-source-bindings.ts:20-27); flatten swaps the credential source.",
+  },
+  {
+    table: "project_skill_sources",
+    column: "project_id",
+    reason: "Project that receives the skill source: access computation and joins key on it (skill-access.ts:26-27; skill-sources.ts:72); flatten grants another project the source.",
+  },
+  {
+    table: "project_skill_sources",
+    column: "refresh_agent_id",
+    reason: "Stored refresh authority (agent) for automatic updates (project-skill-source-bindings.ts:26; skill-source-sync.ts:116); same class as company_skill_sources.refresh_*.",
+  },
+  {
+    table: "project_skill_sources",
+    column: "refresh_grant_id",
+    reason: "Stored refresh authority (GitHub grant) for automatic updates (project-skill-source-bindings.ts:21,27; skill-source-sync.ts:135).",
+  },
+  {
+    table: "project_skill_sources",
+    column: "refresh_local_trusted",
+    reason: "Stored refresh authority: lets updates run as local trusted board (project-skill-source-bindings.ts:27; skill-source-sync.ts:108).",
+  },
+  {
+    table: "project_skill_sources",
+    column: "refresh_user_id",
+    reason: "Stored refresh authority (user) for automatic updates (project-skill-source-bindings.ts:26; skill-source-sync.ts:104).",
+  },
+  {
+    table: "project_skill_sources",
+    column: "repository_url",
+    reason: "Repository the binding pulls from; bindings are matched and conflict-checked on it (project-skill-source-bindings.ts:50,52); flatten re-points a project at another repository.",
+  },
+  {
+    table: "project_skill_sources",
+    column: "source_id",
+    reason: "Links the project to the company skill source it may use: skill-access.ts:26-27 builds the project's allowed source set from it; flatten grants or removes access.",
+  },
 ] as const satisfies readonly (SecurityPostureColumn & RegisteredPostureColumn)[];
 
 const POSTURE_COLUMNS_BY_TABLE = new Map<string, Set<string>>();
