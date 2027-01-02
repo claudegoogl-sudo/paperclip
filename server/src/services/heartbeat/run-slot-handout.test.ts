@@ -64,6 +64,7 @@ function handOutDeps(overrides: Partial<Parameters<typeof createRunSlotHandOut>[
     getCutoff: async () => null,
     listQueuedRuns: async () => [],
     listDependencyReadiness: async () => new Map(),
+    mayRunWhileBlocked: async () => false,
     claimRefusal: () => ({ backedOff: false, shareDeferred: false }),
     track: () => undefined,
     ...overrides,

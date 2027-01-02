@@ -15,6 +15,7 @@ import {
   issueComments,
   issueRelations,
   issues,
+  issueThreadInteractions,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -337,6 +338,35 @@ describeEmbeddedPostgres("ranked hand-out of free host run slots", { timeout: 12
 
     await vi.waitFor(async () => expect(await statusOf(nextRun)).toBe("running"), WAIT);
     expect(await statusOf(blockedRun)).not.toBe("running");
+  });
+
+  it("ranks a person's answer on a dependency-blocked task as person work", async () => {
+    const heartbeat = await buildHeartbeat(1);
+    const companyId = await seedCompany();
+    const free = await occupySlot(companyId);
+    const olderWork = await queueRun(await seedAgent(companyId), { minutesOld: 30 });
+    // One queued run on an agent-made task: only its wake request says that a person asked.
+    const asker = await seedAgent(companyId);
+    const blockedId = await seedIssue(asker);
+    const blockerId = await seedIssue(await seedAgent(companyId));
+    await db.insert(issueRelations).values({ companyId, issueId: blockerId, relatedIssueId: blockedId, type: "blocks" });
+    const answerRun = await queueRun(asker, { issueId: blockedId, minutesOld: 1 });
+    const [interaction] = await db.insert(issueThreadInteractions).values({ companyId, issueId: blockedId,
+      kind: "ask_user_questions", status: "answered", createdByAgentId: asker.agentId,
+      resolvedByUserId: "responsible-user", resolvedAt: new Date(), payload: { version: 1, questions: [] } })
+      .returning({ id: issueThreadInteractions.id });
+    const [{ wakeupRequestId }] = await db.update(heartbeatRuns).set({ contextSnapshot: { issueId: blockedId,
+      wakeReason: "issue_commented", mutation: "interaction", interactionId: interaction!.id,
+      interactionStatus: "answered", interactionKind: "ask_user_questions" } })
+      .where(eq(heartbeatRuns.id, answerRun)).returning({ wakeupRequestId: heartbeatRuns.wakeupRequestId });
+    await db.update(agentWakeupRequests).set({ requestedByActorType: "user", requestedByActorId: "responsible-user" })
+      .where(eq(agentWakeupRequests.id, wakeupRequestId!));
+
+    await free();
+    await heartbeat.resumeQueuedRunsAfterDrain();
+
+    await vi.waitFor(async () => expect(await statusOf(answerRun)).toBe("running"), WAIT);
+    expect(await statusOf(olderWork)).toBe("queued");
   });
 
   it("AC6: a free slot with a claimable queued run and no new event is used within 60 seconds", async () => {

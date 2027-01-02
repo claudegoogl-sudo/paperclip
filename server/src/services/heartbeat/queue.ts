@@ -2587,6 +2587,24 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     getCutoff: getWorktreeExecutionCutoff,
     listQueuedRuns: (agentId, cutoff) => listQueuedRunCandidates(agentId, cutoff),
     listDependencyReadiness: (companyId, runs) => listQueuedRunDependencyReadiness(companyId, runs),
+    // The same wakes as the dependency gate in claimQueuedRun. This only ranks; the claim decides.
+    mayRunWhileBlocked: async (run) => {
+      const [row] = await db.select({ context: heartbeatRuns.contextSnapshot, actor: agentWakeupRequests.requestedByActorType })
+        .from(heartbeatRuns).leftJoin(agentWakeupRequests, eq(agentWakeupRequests.id, heartbeatRuns.wakeupRequestId))
+        .where(eq(heartbeatRuns.id, run.id));
+      const context = parseObject(row?.context);
+      const issueId = readNonEmptyString(context.issueId);
+      if (!issueId) return false;
+      const scope = { companyId: run.companyId, issueId };
+      return allowsDependencyBlockedWake(
+        context,
+        ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
+        await verifyBlockerStallWake(db, { ...scope, contextSnapshot: context, requestedByActorType: row?.actor ?? null }),
+        await isVerifiedDependencyInteractionResponse(db, { ...scope, agentId: run.agentId, context }),
+        await verifyIssueMonitorWake(db, { ...scope, agentId: run.agentId, contextSnapshot: context,
+          wakeupRequestId: run.wakeupRequestId }),
+      );
+    },
     claimRefusal: (run, issueById) => {
       const backedOff = claimBackedOff(run.id, new Date(), queuedRunTaskStamp(run, issueById));
       return { backedOff, shareDeferred: backedOff || declinedAgedClaimAt.has(run.id) };

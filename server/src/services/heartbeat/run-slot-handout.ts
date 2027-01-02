@@ -130,6 +130,8 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
   getCutoff: () => Promise<Date | null>;
   listQueuedRuns: (agentId: string, cutoff: Date | null) => Promise<R[]>;
   listDependencyReadiness: (companyId: string, runs: R[]) => Promise<Map<string, { isDependencyReady: boolean }>>;
+  /** Whether the claim gate lets this run start although its task's dependencies are blocked. */
+  mayRunWhileBlocked: (run: R) => Promise<boolean>;
   /** What the agent's own pass knows about refused claims of this run. */
   claimRefusal: (run: R, issueById: Map<string, IssueRow>) => { backedOff: boolean; shareDeferred: boolean };
   track: (promise: Promise<void>) => void;
@@ -214,11 +216,16 @@ export function createRunSlotHandOut<R extends QueuedRunDispatchRun>(db: Db, dep
         const issueById = new Map(issueRows.map(row => [row.id, row]));
         const { facts } = await queuedRunDispatchFacts(db, { agent, queuedRuns, dependencyReadiness, issueById, now,
           checkPersonOrigin: true });
+        // A blocked run that the claim gate lets run (a person's answer, for one) is ready for the rank.
+        const permitted = new Set<string>();
+        for (const entry of facts) {
+          if (entry.readinessRank === 3 && await deps.mayRunWhileBlocked(entry.run)) permitted.add(entry.id);
+        }
         // A run whose claim is backed off cannot lift its agent's rank: it ranks as not ready.
         const ranked = facts.map(entry => {
           const refusal = deps.claimRefusal(entry.run, issueById);
           return { ...entry, shareDeferred: refusal.shareDeferred,
-            readinessRank: refusal.backedOff ? 3 : entry.readinessRank };
+            readinessRank: refusal.backedOff ? 3 : permitted.has(entry.id) ? 1 : entry.readinessRank };
         });
         candidates.push(runSlotCandidate(agent, ranked, { runningCount, justEnded: agent.id === endedAgentId, now }));
       } catch (err) {
