@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Agent } from "@paperclipai/shared";
 
 import { createTestHarness } from "../src/testing.js";
 import type { PaperclipPluginManifestV1 } from "../src/types.js";
@@ -114,6 +115,14 @@ describe("createTestHarness issue interactions", () => {
     const harness = createTestHarness({
       manifest,
       capabilities: ["issues.create", "issue.interactions.create"],
+    });
+    // Only a managed (or the invoking) agent may be named as the author.
+    harness.seed({
+      agents: [{
+        id: "agent-1",
+        companyId: "company-1",
+        metadata: { paperclipManagedResource: { pluginKey: manifest.id, resourceKind: "agent", resourceKey: "helper" } },
+      } as unknown as Agent],
     });
     const issue = await harness.ctx.issues.create({
       companyId: "company-1",

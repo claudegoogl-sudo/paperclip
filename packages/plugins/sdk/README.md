@@ -1535,6 +1535,32 @@ await plugin.definition.setup(harness.ctx);
 await harness.emit("issue.created", { issueId: "iss_1" }, { entityId: "iss_1", entityType: "issue" });
 ```
 
+### Agent and user ids in the harness
+
+The harness applies the host rules in
+[Who a plugin may write as](#who-a-plugin-may-write-as). Set up the identity
+that a test names:
+
+| Identity | How the test provides it |
+|----------|--------------------------|
+| Invoking agent | `executeTool` or `executeConnectorTool` (`runCtx.agentId`, `runCtx.companyId`), or `performAction` with `actor.type: "agent"` |
+| Managed agent | `ctx.agents.managed.reconcile`, or `seed` an agent with the `paperclipManagedResource` marker of your plugin |
+| Board user | the `issue.comments.create_human_attributed` capability and an active, non-viewer entry in `seed({ accessMembers })` |
+
+Events, jobs and data handlers have no invoking agent. The agent identity ends
+when the tool or action handler returns.
+
+```ts
+await harness.executeTool("report", {}, { agentId: "agent-1", companyId: "company-1" });
+// The handler may write as "agent-1". Any other unmanaged agent id throws.
+```
+
+`issues.update` rejects patch fields outside the documented type. The worker SDK
+does not send unknown `issues.create` fields, so the harness ignores them.
+
+The harness checks ids. It does not add the invoking agent as the author or
+creator of a record, as the host does.
+
 ## Bundler presets
 
 ```ts

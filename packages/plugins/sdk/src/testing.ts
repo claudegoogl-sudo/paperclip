@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { createIssueThreadInteractionSchema, pluginOperationIssueOriginKind } from "@paperclipai/shared";
 import type {
@@ -51,6 +52,8 @@ import type {
   PrincipalType,
   StreamDropNotice,
   PluginIssueWakeupRequest,
+  PluginIssueMutationActor,
+  PluginIssuesClient,
 } from "./types.js";
 import {
   NOOP_PLUGIN_TRACER,
@@ -527,10 +530,49 @@ function isLowTrustDeclaration(permissions: Record<string, unknown> | null | und
 }
 
 /**
+ * Every key an `issues.update` patch may hold, as in the host: the fields of the
+ * `ctx.issues.update` patch type and the actor fields. The `Record` type keeps
+ * this list equal to the SDK types.
+ */
+const PLUGIN_ISSUE_PATCH_FIELDS: Record<
+  keyof Parameters<PluginIssuesClient["update"]>[1] | keyof PluginIssueMutationActor,
+  true
+> = {
+  title: true,
+  description: true,
+  status: true,
+  priority: true,
+  assigneeAgentId: true,
+  assigneeUserId: true,
+  billingCode: true,
+  originKind: true,
+  originId: true,
+  originRunId: true,
+  requestDepth: true,
+  executionWorkspaceId: true,
+  executionWorkspacePreference: true,
+  executionWorkspaceSettings: true,
+  blockedByIssueIds: true,
+  labelIds: true,
+  actorAgentId: true,
+  actorUserId: true,
+  actorRunId: true,
+};
+
+/**
  * Create an in-memory host harness for plugin worker tests.
  *
  * The harness enforces declared capabilities and simulates host APIs, so tests
  * can validate plugin behavior without spinning up the Paperclip server runtime.
+ *
+ * It applies the host identity rules on issue writes:
+ * - An agent id must be the invoking agent (`executeTool`,
+ *   `executeConnectorTool`, or `performAction` with an agent actor) in the same
+ *   company, or a seeded or reconciled agent that this plugin manages there.
+ * - A user id needs `issue.comments.create_human_attributed` and an active,
+ *   non-viewer member (seed `accessMembers`). `respondInteraction` and
+ *   `approvals.respond` need the member only.
+ * - An `issues.update` patch may hold only the documented fields.
  */
 export function createTestHarness(options: TestHarnessOptions): TestHarness {
   const manifest = options.manifest;
@@ -623,6 +665,61 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     if (member.membershipRole === "viewer") {
       throw new Error(`actorUserId "${actorUserId}" has viewer (read-only) access and cannot take this write action`);
     }
+  }
+
+  /**
+   * The agent whose tool call or `performAction` the current code belongs to.
+   * `active` ends with the handler, so detached work cannot keep the identity.
+   */
+  const agentInvocation = new AsyncLocalStorage<{ companyId: string; agentId: string; active: boolean }>();
+
+  async function runInvocation<T>(
+    origin: { companyId: string; agentId: string } | null,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    // No agent origin: also hide the origin of an outer invocation.
+    if (!origin) return agentInvocation.exit(fn);
+    const store = { ...origin, active: true };
+    try {
+      return await agentInvocation.run(store, fn);
+    } finally {
+      store.active = false;
+    }
+  }
+
+  function isAgentManagedByPlugin(companyId: string, agentId: string) {
+    const agent = agents.get(agentId);
+    if (!isInCompany(agent, companyId)) return false;
+    const marker = agent.metadata?.paperclipManagedResource as Record<string, unknown> | undefined;
+    return marker?.pluginKey === manifest.id && marker.resourceKind === "agent";
+  }
+
+  function assertPluginActorAgent(companyId: string, agentId: unknown, field: "actorAgentId" | "authorAgentId") {
+    if (agentId === undefined || agentId === null) return;
+    const origin = agentInvocation.getStore();
+    if (origin?.active && origin.companyId === companyId && origin.agentId === agentId) return;
+    if (typeof agentId === "string" && isAgentManagedByPlugin(companyId, agentId)) return;
+    throw new Error(
+      `${field} "${String(agentId)}" is neither the invoking agent nor an agent managed by this plugin in this company`,
+    );
+  }
+
+  function requireHumanAttribution(userId: unknown) {
+    if (userId === undefined || userId === null) return;
+    requireCapability(manifest, capabilitySet, "issue.comments.create_human_attributed");
+  }
+
+  function assertPluginActorUser(companyId: string, userId: unknown) {
+    if (userId === undefined || userId === null) return;
+    if (typeof userId !== "string" || userId.length === 0) {
+      throw new Error("A plugin-supplied user id must be a non-empty string");
+    }
+    assertActiveHumanMemberCanWrite(companyId, userId);
+  }
+
+  function assertPluginIssueActor(companyId: string, actor: PluginIssueMutationActor | undefined) {
+    assertPluginActorAgent(companyId, actor?.actorAgentId, "actorAgentId");
+    assertPluginActorUser(companyId, actor?.actorUserId);
   }
   const projectWorkspaces = new Map<string, PluginWorkspace[]>();
   const executionWorkspaces = new Map<string, PluginExecutionWorkspaceMetadata>();
@@ -1751,6 +1848,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       },
       async create(input) {
         requireCapability(manifest, capabilitySet, "issues.create");
+        requireHumanAttribution(input.actor?.actorUserId);
+        assertPluginIssueActor(input.companyId, input.actor);
         const now = new Date();
         const originKind = normalizePluginOriginKind(
           input.surfaceVisibility === "plugin_operation" && !input.originKind
@@ -1803,11 +1902,30 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         if (input.blockedByIssueIds) blockedByIssueIds.set(record.id, [...new Set(input.blockedByIssueIds)]);
         return record;
       },
-      async update(issueId, patch, companyId) {
+      async update(issueId, patch, companyId, actor) {
         requireCapability(manifest, capabilitySet, "issues.update");
+        // As the SDK worker does: the actor argument replaces actor keys in the patch.
+        // As JSON over RPC does: a key with an undefined value never reaches the host.
+        const wirePatch: Record<string, unknown> = Object.fromEntries(
+          Object.entries({
+            ...patch,
+            actorAgentId: actor?.actorAgentId,
+            actorUserId: actor?.actorUserId,
+            actorRunId: actor?.actorRunId,
+          }).filter(([, value]) => value !== undefined),
+        );
+        requireHumanAttribution(wirePatch.actorUserId);
         const record = issues.get(issueId);
         if (!isInCompany(record, companyId)) throw new Error(`Issue not found: ${issueId}`);
-        const { blockedByIssueIds: nextBlockedByIssueIds, ...issuePatch } = patch;
+        const unknownFields = Object.keys(wirePatch).filter((key) => !Object.hasOwn(PLUGIN_ISSUE_PATCH_FIELDS, key));
+        if (unknownFields.length > 0) {
+          throw new Error(`Plugin issues.update does not accept these fields: ${unknownFields.join(", ")}`);
+        }
+        assertPluginIssueActor(companyId, actor);
+        delete wirePatch.actorAgentId;
+        delete wirePatch.actorUserId;
+        delete wirePatch.actorRunId;
+        const { blockedByIssueIds: nextBlockedByIssueIds, ...issuePatch } = wirePatch as typeof patch;
         if (issuePatch.originKind !== undefined) {
           issuePatch.originKind = normalizePluginOriginKind(issuePatch.originKind);
         }
@@ -1826,6 +1944,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         requireCapability(manifest, capabilitySet, "issues.checkout");
         const record = issues.get(input.issueId);
         if (!isInCompany(record, input.companyId)) throw new Error(`Issue not found: ${input.issueId}`);
+        assertPluginActorAgent(input.companyId, input.actorAgentId, "actorAgentId");
         if (
           record.status !== "in_progress" ||
           record.assigneeAgentId !== input.actorAgentId ||
@@ -1862,8 +1981,10 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
             id, issueId, agentId, status, reason, source, requestedAt,
           }));
       },
-      async requestWakeup(issueId, companyId) {
+      async requestWakeup(issueId, companyId, options) {
         requireCapability(manifest, capabilitySet, "issues.wakeup");
+        requireHumanAttribution(options?.actorUserId);
+        assertPluginIssueActor(companyId, options);
         const record = issues.get(issueId);
         if (!isInCompany(record, companyId)) throw new Error(`Issue not found: ${issueId}`);
         if (!record.assigneeAgentId) throw new Error("Issue has no assigned agent to wake");
@@ -1874,8 +1995,10 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         if (unresolved.length > 0) throw new Error("Issue is blocked by unresolved blockers");
         return { queued: true, runId: randomUUID() };
       },
-      async requestWakeups(issueIds, companyId) {
+      async requestWakeups(issueIds, companyId, options) {
         requireCapability(manifest, capabilitySet, "issues.wakeup");
+        requireHumanAttribution(options?.actorUserId);
+        assertPluginIssueActor(companyId, options);
         const results = [];
         for (const issueId of issueIds) {
           const record = issues.get(issueId);
@@ -1899,9 +2022,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       },
       async createComment(issueId, body, companyId, options) {
         requireCapability(manifest, capabilitySet, "issue.comments.create");
-        if (options?.actorUserId) {
-          requireCapability(manifest, capabilitySet, "issue.comments.create_human_attributed");
-        }
+        requireHumanAttribution(options?.actorUserId);
         let parentIssue = issues.get(issueId);
         if (!parentIssue && options?.identifier) {
           parentIssue = [...issues.values()].find((candidate) => candidate.identifier === options.identifier);
@@ -1913,9 +2034,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         if (options?.refuseClosed && (parentIssue.status === "done" || parentIssue.status === "cancelled")) {
           throw new Error("Issue is closed");
         }
-        if (options?.actorUserId) {
-          assertActiveHumanMemberCanWrite(companyId, options.actorUserId);
-        }
+        assertPluginActorUser(companyId, options?.actorUserId);
+        assertPluginActorAgent(companyId, options?.authorAgentId, "authorAgentId");
         const now = new Date();
         const comment: IssueComment = {
           id: randomUUID(),
@@ -1942,6 +2062,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         if (!isInCompany(parentIssue, companyId)) {
           throw new Error(`Issue not found: ${issueId}`);
         }
+        assertPluginActorAgent(companyId, options?.authorAgentId, "authorAgentId");
         if (interaction.kind === "ask_user_questions") {
           interaction = createIssueThreadInteractionSchema.parse(interaction);
         }
@@ -2136,22 +2257,28 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           if (!isInCompany(issues.get(issueId), companyId)) throw new Error(`Issue not found: ${issueId}`);
           return issueRelationSummary(issueId);
         },
-        async setBlockedBy(issueId, nextBlockedByIssueIds, companyId) {
+        async setBlockedBy(issueId, nextBlockedByIssueIds, companyId, actor) {
           requireCapability(manifest, capabilitySet, "issue.relations.write");
+          requireHumanAttribution(actor?.actorUserId);
+          assertPluginIssueActor(companyId, actor);
           if (!isInCompany(issues.get(issueId), companyId)) throw new Error(`Issue not found: ${issueId}`);
           blockedByIssueIds.set(issueId, [...new Set(nextBlockedByIssueIds)]);
           return issueRelationSummary(issueId);
         },
-        async addBlockers(issueId, blockerIssueIds, companyId) {
+        async addBlockers(issueId, blockerIssueIds, companyId, actor) {
           requireCapability(manifest, capabilitySet, "issue.relations.write");
+          requireHumanAttribution(actor?.actorUserId);
+          assertPluginIssueActor(companyId, actor);
           if (!isInCompany(issues.get(issueId), companyId)) throw new Error(`Issue not found: ${issueId}`);
           const next = new Set(blockedByIssueIds.get(issueId) ?? []);
           for (const blockerIssueId of blockerIssueIds) next.add(blockerIssueId);
           blockedByIssueIds.set(issueId, [...next]);
           return issueRelationSummary(issueId);
         },
-        async removeBlockers(issueId, blockerIssueIds, companyId) {
+        async removeBlockers(issueId, blockerIssueIds, companyId, actor) {
           requireCapability(manifest, capabilitySet, "issue.relations.write");
+          requireHumanAttribution(actor?.actorUserId);
+          assertPluginIssueActor(companyId, actor);
           if (!isInCompany(issues.get(issueId), companyId)) throw new Error(`Issue not found: ${issueId}`);
           const removals = new Set(blockerIssueIds);
           blockedByIssueIds.set(
@@ -2641,7 +2768,9 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         },
         async set(input) {
           requireCapability(manifest, capabilitySet, "authorization.grants.write");
+          requireHumanAttribution(input.grantedByUserId);
           const cid = requireCompanyId(input.companyId);
+          assertPluginActorUser(cid, input.grantedByUserId);
           return setPrincipalGrants(cid, input.principalType, input.principalId, input.grants);
         },
       },
@@ -2880,23 +3009,23 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           && String(event.eventType).startsWith(String(handler.name).slice(0, -1));
         if (!exactMatch && !wildcardPluginAll && !wildcardPluginOne) continue;
         if (!allowsEvent(handler.filter, event)) continue;
-        await handler.fn(event);
+        await runInvocation(null, () => handler.fn(event));
       }
     },
     async runJob(jobKey, partial = {}) {
       const handler = jobs.get(jobKey);
       if (!handler) throw new Error(`No job handler registered for '${jobKey}'`);
-      await handler({
+      await runInvocation(null, () => handler({
         jobKey,
         runId: partial.runId ?? randomUUID(),
         trigger: partial.trigger ?? "manual",
         scheduledAt: partial.scheduledAt ?? new Date().toISOString(),
-      });
+      }));
     },
     async getData<T = unknown>(key: string, params: Record<string, unknown> = {}) {
       const handler = dataHandlers.get(key);
       if (!handler) throw new Error(`No data handler registered for '${key}'`);
-      return await handler(params) as T;
+      return await runInvocation(null, () => handler(params)) as T;
     },
     async performAction<T = unknown>(
       key: string,
@@ -2906,7 +3035,12 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       const handler = actionHandlers.get(key);
       if (!handler) throw new Error(`No action handler registered for '${key}'`);
       const context = actionContextFor(params, options);
-      return await handler(paramsWithHostCompanyScope(params, context, options), context) as T;
+      const { type, agentId, companyId } = context.actor;
+      const origin = type === "agent" && agentId && companyId ? { companyId, agentId } : null;
+      return await runInvocation(
+        origin,
+        () => handler(paramsWithHostCompanyScope(params, context, options), context),
+      ) as T;
     },
     async executeTool<T = ToolResult>(name: string, params: unknown, runCtx: Partial<ToolRunContext> = {}) {
       const handler = toolHandlers.get(name);
@@ -2934,7 +3068,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           },
         },
       };
-      return await handler(params, ctxToPass) as T;
+      return await runInvocation(ctxToPass, () => handler(params, ctxToPass)) as T;
     },
     async executeConnectorTool<T = ToolResult>(
       appSlug: string,
@@ -2945,7 +3079,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     ) {
       const handler = connectorToolHandlers.get(`${appSlug}\u0000${toolName}`);
       if (!handler) throw new Error(`No connector tool handler registered for '${appSlug}/${toolName}'`);
-      return await handler(params, {
+      const ctxToPass: ConnectorToolRunContext = {
         agentId: runCtx.agentId ?? "agent-test",
         runId: runCtx.runId ?? randomUUID(),
         companyId: runCtx.companyId ?? "company-test",
@@ -2958,18 +3092,20 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           settings: connection.settings ?? {},
           ...(connection.credential ? { credential: connection.credential } : {}),
         },
-      }) as T;
+      };
+      return await runInvocation(ctxToPass, () => handler(params, ctxToPass)) as T;
     },
     async listConnectorTools(appSlug: string, connection: Partial<ConnectorToolListConnection> = {}) {
       const lister = connectorToolListers.get(appSlug);
       if (!lister) throw new Error(`No connector tool list handler registered for '${appSlug}'`);
-      return lister({
+      // The host lists tools in its own call, with no invoking agent.
+      return runInvocation(null, () => lister({
         id: connection.id ?? "connection-test",
         appSlug,
         methodKey: connection.methodKey ?? "default",
         settings: connection.settings ?? {},
         ...(connection.credential ? { credential: connection.credential } : {}),
-      });
+      }));
     },
     getState(input) {
       return state.get(stateMapKey(input));

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { Issue, PaperclipPluginManifestV1 } from "@paperclipai/shared";
+import type { Agent, Issue, PaperclipPluginManifestV1 } from "@paperclipai/shared";
 import { createTestHarness } from "../../../packages/plugins/sdk/src/testing.js";
 
 function manifest(capabilities: PaperclipPluginManifestV1["capabilities"]): PaperclipPluginManifestV1 {
@@ -176,6 +176,18 @@ describe("plugin SDK orchestration contract", () => {
       manifest: manifest(["issues.checkout", "issues.wakeup", "issues.read"]),
     });
     harness.seed({
+      // As on the host, only a managed (or the invoking) agent may be named.
+      agents: [{
+        id: agentId,
+        companyId,
+        metadata: {
+          paperclipManagedResource: {
+            pluginKey: "paperclip.test-orchestration",
+            resourceKind: "agent",
+            resourceKey: "owner",
+          },
+        },
+      } as unknown as Agent],
       issues: [
         issue({
           id: checkedOutIssueId,
