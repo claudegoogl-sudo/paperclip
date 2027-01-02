@@ -4568,6 +4568,17 @@ export function heartbeatService(
         await db.update(heartbeatRuns).set({
           executionStage: sql`case when ${heartbeatRuns.status} = 'cancelled' then 'settled' else ${heartbeatRuns.executionStage} end`,
           controllerLeaseExpiresAt: null,
+          // A cancelled run that this executor never sent to its adapter keeps a
+          // receipt, also when the settlement above had no reason to write one
+          // (for example a retry of a conversation run). The agent pause check
+          // needs it. Runs with an execution recovery receipt keep it as it is.
+          ...(!legacyAdapterEntered && !nativeDispatchStarted && !nativeOwnershipHeld ? {
+            usageJson: sql`case when ${heartbeatRuns.status} = 'cancelled'
+              and ${heartbeatRuns.resultJson}->'executionRecovery' is null
+              and ${heartbeatRuns.usageJson}#>'{budgetDispatch,handedOffAt}' is null
+              then coalesce(${heartbeatRuns.usageJson}, '{}'::jsonb) || '{"accountingProviderWorkStarted":false}'::jsonb
+              else ${heartbeatRuns.usageJson} end`,
+          } : {}),
         }).where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.runtimeMode, "legacy"),
           eq(heartbeatRuns.controllerBootId, legacyControllerBootId),
           inArray(heartbeatRuns.status, ["succeeded", "failed", "cancelled", "timed_out", "interrupted"])));
