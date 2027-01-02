@@ -1012,6 +1012,7 @@ Identity on plugin issue writes:
 - A user id from a plugin (`actorUserId`, `grantedByUserId`) requires `issue.comments.create_human_attributed` and an active, non-viewer member of the company. `respondInteraction` is the exception: its `actorUserId` requires `issue.interactions.respond` and an active, non-viewer member.
 - While the worker handles an agent's tool call or `performAction`, the host records that agent as the creator of a new issue and the author of a new comment, whatever ids the plugin sends.
 - `issues.create` and `issues.update` accept only their documented fields.
+- `issues.createInteraction` accepts `interaction.sourceRunId` only when it is the run of the current agent invocation in the same company and a run of the invoking agent. A card without `sourceRunId` carries no source identity. The host refuses `interaction.payload.toolAction` and `interaction.payload.secretProposal`, which only server flows set.
 - A call that the host refuses because of an id or a field writes no row, no activity entry and no wake. This does not cover later checks. `requestWakeups` checks status, blockers and budget per issue, so earlier issues can already be woken when a later issue fails.
 
 Plugin-originated issue, relation, document, comment, and wakeup mutations must write activity entries with `actorType: "plugin"` and details fields for `sourcePluginId`, `sourcePluginKey`, `initiatingActorType`, `initiatingActorId`, and `initiatingRunId` when a user or agent run initiated the plugin work.
