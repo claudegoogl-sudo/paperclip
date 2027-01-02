@@ -868,6 +868,24 @@ function fallbackTextParts(message: ThreadMessage) {
   return contentLines;
 }
 
+class FallbackBodyBoundary extends Component<
+  { text: string; children: ReactNode },
+  IssueChatErrorBoundaryState
+> {
+  override state: IssueChatErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): IssueChatErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  override render() {
+    if (this.state.hasError) {
+      return <p className="whitespace-pre-wrap break-words text-sm">{this.props.text}</p>;
+    }
+    return this.props.children;
+  }
+}
+
 function IssueChatFallbackThread({
   messages,
   emptyMessage,
@@ -929,12 +947,14 @@ function IssueChatFallbackThread({
                 <div className="space-y-2">
                   {lines.length > 0 ? (
                     lines.map((line, index) => (
-                      <MarkdownBody
+                      <FallbackBodyBoundary
                         key={`${message.id}:fallback:${index}`}
-                        externalReferences={externalReferences}
+                        text={line}
                       >
-                        {line}
-                      </MarkdownBody>
+                        <MarkdownBody externalReferences={externalReferences}>
+                          {line}
+                        </MarkdownBody>
+                      </FallbackBodyBoundary>
                     ))
                   ) : (
                     <p className="text-sm text-muted-foreground">

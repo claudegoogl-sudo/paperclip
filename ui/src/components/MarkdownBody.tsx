@@ -29,7 +29,7 @@ import { LockedIssueChip } from "./LockedIssueChip";
 import { agentsApi } from "../api/agents";
 import { getCachedIssueDetail } from "../lib/issueDetailCache";
 import { queryKeys } from "../lib/queryKeys";
-import { parseIssueReferenceFromHref, remarkLinkIssueReferences } from "../lib/issue-reference";
+import { parseIssueReferenceFromHref, remarkLinkIssueReferences, safeDecodeURIComponent } from "../lib/issue-reference";
 import { remarkLinkCaseReferences } from "../lib/case-reference";
 
 const CASE_HREF_RE = /^\/cases\/([A-Z][A-Z0-9]*-C\d+)$/i;
@@ -37,7 +37,7 @@ const CASE_HREF_RE = /^\/cases\/([A-Z][A-Z0-9]*-C\d+)$/i;
 /** Recover the case identifier from a `/cases/PAP-C7` href produced by the plugin. */
 function caseIdentifierFromHref(href: string | undefined): string | null {
   if (!href) return null;
-  const match = decodeURIComponent(href.trim()).match(CASE_HREF_RE);
+  const match = safeDecodeURIComponent(href.trim())?.match(CASE_HREF_RE);
   return match ? match[1]!.toUpperCase() : null;
 }
 import {
@@ -531,11 +531,21 @@ const WIKI_LINK_SKIP_PARENT_TYPES = new Set([
   "linkReference",
 ]);
 
+function isUrlEncodable(value: string): boolean {
+  try {
+    encodeURIComponent(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function parseWikiLinkBody(body: string): ParsedWikiLink | null {
   const [rawTarget, ...rawLabelParts] = body.split("|");
   const target = rawTarget?.trim() ?? "";
   const label = rawLabelParts.length > 0 ? rawLabelParts.join("|").trim() : target;
   if (!target || target.includes("[") || target.includes("]")) return null;
+  if (!isUrlEncodable(target)) return null;
   return {
     target,
     label: label || target,
