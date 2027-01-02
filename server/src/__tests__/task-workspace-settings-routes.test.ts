@@ -127,9 +127,10 @@ describePostgres("task workspace settings use an allow-list: issue and routine r
     }).returning();
     return row!;
   }
+  // A new title each time: the create route returns an open task with the same title.
   const createTask = (body: Record<string, unknown>) =>
     asAgent(request(app).post(`/api/companies/${companyId}/issues`))
-      .send({ title: "For another agent", projectId, assigneeAgentId: targetId, ...body });
+      .send({ title: `For another agent ${randomUUID()}`, projectId, assigneeAgentId: targetId, ...body });
   function expectRefused(response: request.Response, status: number, path: string) {
     expect(response.status, JSON.stringify(response.body)).toBe(status);
     expect(response.body.error).toContain(`executionWorkspaceSettings.${path}`);
